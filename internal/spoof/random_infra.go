@@ -161,12 +161,13 @@ func randomNetwork(rng *mrand.Rand, style string) *model.Network {
 
 func makeAdapter(rng *mrand.Rand, c netAdapter) model.Adapter {
 	speed := pick(rng, c.speeds)
+	mac, permMac := randMACPairFor(rng, c.manufacturer)
 	a := model.Adapter{
 		Name:            c.name,
 		AdapterType:     c.atype,
 		Manufacturer:    c.manufacturer,
-		MAC:             randMAC(rng),
-		PermanentMAC:    randMAC(rng),
+		MAC:             mac,
+		PermanentMAC:    permMac,
 		LinkSpeedMbps:   speed,
 		Status:          "Up",
 		FirmwareVersion: fmt.Sprintf("%d.%d", 1+rng.IntN(30), rng.IntN(20)),

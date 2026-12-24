@@ -159,3 +159,78 @@ func TestRandomMACFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestRandomMACVendorOUI(t *testing.T) {
+	rng := newRNG(1234)
+	for mfr, ouis := range vendorOUIs {
+		for i := 0; i < 10; i++ {
+			mac := randMACFor(rng, mfr)
+			prefix := mac[0:8] // "XX-XX-XX"
+			found := false
+			for _, oui := range ouis {
+				if prefix == oui {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s MAC %q does not start with a registered OUI %v", mfr, mac, ouis)
+			}
+			// burned-in look: universally administered, unicast
+			first, err := hex.DecodeString(mac[0:2])
+			if err != nil || len(first) == 0 {
+				t.Fatalf("bad MAC prefix %q: %v", mac[0:2], err)
+			}
+			if first[0]&0x02 != 0 {
+				t.Errorf("%s MAC %q is locally administered, expected burned-in OUI", mfr, mac)
+			}
+			if first[0]&0x01 != 0 {
+				t.Errorf("%s MAC %q is multicast", mfr, mac)
+			}
+		}
+	}
+}
+
+func TestRandomMACUnknownVendorFallsBack(t *testing.T) {
+	rng := newRNG(7)
+	mac := randMACFor(rng, "NoSuchVendor")
+	if len(mac) != 17 {
+		t.Fatalf("MAC length = %d (%q)", len(mac), mac)
+	}
+	first, _ := hex.DecodeString(mac[0:2])
+	if len(first) == 0 || first[0]&0x02 == 0 {
+		t.Errorf("unknown-vendor MAC %q should fall back to locally administered", mac)
+	}
+}
+
+func TestRandomProfileAdaptersShareVendorOUI(t *testing.T) {
+	p, err := RandomProfile(RandomOptions{Seed: 55})
+	if err != nil {
+		t.Fatalf("RandomProfile: %v", err)
+	}
+	for _, a := range p.Network.Adapters {
+		oui, ok := vendorOUIs[a.Manufacturer]
+		if !ok {
+			continue // fallback vendor, nothing to check
+		}
+		if a.MAC == "" || a.PermanentMAC == "" {
+			t.Fatalf("adapter %q missing MAC fields: %+v", a.Name, a)
+		}
+		// MAC and PermanentMAC come from the same physical chip vendor, so
+		// their OUI prefixes must match (kernel ACs compare both).
+		if a.MAC[0:8] != a.PermanentMAC[0:8] {
+			t.Errorf("adapter %q: MAC %q and PermanentMAC %q have different OUI prefixes",
+				a.Name, a.MAC, a.PermanentMAC)
+		}
+		match := false
+		for _, o := range oui {
+			if a.MAC[0:8] == o {
+				match = true
+				break
+			}
+		}
+		if !match {
+			t.Errorf("adapter %q (%s) MAC %q prefix not in registered OUIs %v", a.Name, a.Manufacturer, a.MAC, oui)
+		}
+	}
+}
