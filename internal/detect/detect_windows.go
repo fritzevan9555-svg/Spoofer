@@ -161,9 +161,10 @@ func detectGPU(r *model.Report) {
 	if memMB <= 0 || memMB > 65536 {
 		memMB = estimateVRAM(g.Name)
 	}
+	name := clean(g.Name)
 	r.GPU = model.GPU{
-		Name:          clean(g.Name),
-		Vendor:        gpuVendor(clean(g.Name)),
+		Name:          name,
+		Vendor:        gpuVendor(name),
 		DeviceID:      pnpDeviceID(g.PNPDeviceID),
 		DriverVersion: clean(g.DriverVersion),
 		DriverDate:    clean(g.DriverDate),
@@ -171,8 +172,34 @@ func detectGPU(r *model.Report) {
 		MemoryType:    videoMemoryTypes[g.VideoMemoryType],
 		Resolution:    formatRes(g.CurrentHorizontalResolution, g.CurrentVerticalResolution),
 		Serial:        pnpDeviceID(g.PNPDeviceID),
-		Architecture:  gpuArch(clean(g.Name)),
+		Architecture:  gpuArch(name),
+		BIOSVersion:   detectVideoBIOS(name),
 	}
+}
+
+// detectVideoBIOS reads the video-BIOS version from the persistent
+// Control\Video cache; WMI's Win32_VideoController does not expose it. Each
+// {GUID} subkey is matched to the WMI adapter by its cached DriverDesc.
+func detectVideoBIOS(name string) string {
+	root := `SYSTEM\CurrentControlSet\Control\Video`
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, root, registry.QUERY_VALUE|registry.ENUMERATE_SUB_KEYS)
+	if err != nil {
+		return ""
+	}
+	guids, err := k.ReadSubKeyNames(-1)
+	k.Close()
+	if err != nil {
+		return ""
+	}
+	var entries []VideoCacheEntry
+	for _, guid := range guids {
+		path := root + `\` + guid + `\0000`
+		entries = append(entries, VideoCacheEntry{
+			DriverDesc: regString(registry.LOCAL_MACHINE, path, "DriverDesc"),
+			VideoBIOS:  regString(registry.LOCAL_MACHINE, path, "VideoBIOS"),
+		})
+	}
+	return matchVideoBIOS(entries, name)
 }
 
 func gpuVendor(name string) string {
