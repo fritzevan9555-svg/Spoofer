@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/fritzevan9555-svg/spoofer/internal/model"
@@ -88,16 +87,6 @@ func (b *fileBackend) Verify(st *State) ([]VerifyItem, []string) {
 		items = append(items, item)
 	}
 	return items, nil
-}
-
-// sortedEnvKeys returns env var names in deterministic order.
-func sortedEnvKeys(vars map[string]string) []string {
-	keys := make([]string, 0, len(vars))
-	for k := range vars {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 func (b *fileBackend) rewriteEnvSh(vars map[string]string) error {

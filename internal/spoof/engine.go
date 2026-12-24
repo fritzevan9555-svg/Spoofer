@@ -308,7 +308,14 @@ func RegistryChanges(r *model.Report) []Change {
 	add("registry", `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\Identifier`, "", r.CPU.Processor)
 	add("registry", `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\UpdateProcessorNameString`, "", r.CPU.Model)
 	if r.CPU.BaseClockMHz > 0 {
-		add("registry", `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\~MHz`, "", fmt.Sprint(int(r.CPU.BaseClockMHz)))
+		// Declared DWORD explicitly: the write heuristic also produces a DWORD
+		// for ~MHz, but verify compares types, so the builder must state it.
+		changes = append(changes, Change{
+			Target: "registry",
+			Key:    `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\~MHz`,
+			Type:   "DWORD",
+			New:    fmt.Sprint(int(r.CPU.BaseClockMHz)),
+		})
 	}
 	add("registry", `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\VendorDescription`, "", r.CPU.Vendor+" "+r.CPU.Model)
 
@@ -386,6 +393,17 @@ func RegistryChanges(r *model.Report) []Change {
 
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Key < changes[j].Key })
 	return changes
+}
+
+// sortedEnvKeys returns env var names in deterministic order. Shared by the
+// per-platform verify implementations.
+func sortedEnvKeys(vars map[string]string) []string {
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func productName(r *model.Report) string {

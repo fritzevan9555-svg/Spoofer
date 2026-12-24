@@ -90,6 +90,10 @@ func TestRegistryChangesCoverCategories(t *testing.T) {
 		Motherboard: model.Motherboard{Manufacturer: "ASUS", Model: "X670"},
 		BIOS:        model.BIOS{Vendor: "AWARD", Version: "1.0", Date: "2024-01-01", Serial: "S1"},
 		Identifiers: model.Identifiers{MachineGUID: "guid", ComputerName: "PC"},
+		Network: model.Network{Adapters: []model.Adapter{
+			{Name: "Ethernet", MAC: "AA-BB-CC-DD-EE-FF"},
+		}},
+		GPU: model.GPU{Name: "Spoofed GPU"},
 	}
 	changes := RegistryChanges(r)
 	if len(changes) == 0 {
@@ -99,9 +103,16 @@ func TestRegistryChangesCoverCategories(t *testing.T) {
 	for _, c := range changes {
 		found[c.Key] = true
 	}
+	// These keys are the core identity surfaces verify reads back; if the
+	// builder ever stops emitting one, verify would silently lose coverage.
 	for _, want := range []string{
 		`HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorNameString`,
 		`HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`,
+		`HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName\ComputerName`,
+		`HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName\ComputerName`,
+		`HKLM\SYSTEM\CurrentControlSet\Control\Class\` + classNetGUID + `\0\DriverDesc`,
+		`HKLM\SYSTEM\CurrentControlSet\Control\Class\` + classNetGUID + `\0\NetworkAddress`,
+		`HKLM\SYSTEM\CurrentControlSet\Control\Class\` + classDisplayGUID + `\0\DriverDesc`,
 	} {
 		if !found[want] {
 			t.Errorf("missing registry change %q", want)

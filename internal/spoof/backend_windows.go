@@ -185,12 +185,38 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 		return items, warnings
 	}
 
-	// 1. Read back every deterministic fingerprint target. The expected values
-	// come from the same pure change builders the apply used, run through the
-	// same device-class key resolution, so expected == written by construction.
-	expected := resolveDeviceClassKeys(append(VanguardRegistryChanges(r), FingerprintRegistryChanges(r)...))
+	// 1. Read back every deterministic registry target. RegistryChanges is the
+	// same builder the apply used (it already aggregates the Vanguard and
+	// fingerprint surfaces), run through the same device-class key resolution,
+	// so expected == written by construction. This covers the core identity
+	// keys — MachineGuid, ComputerName, class-key DriverDesc, MAC
+	// NetworkAddress — as well as the anti-cheat fingerprint targets.
+	expected := resolveDeviceClassKeys(RegistryChanges(r))
 	for _, c := range expected {
 		items = append(items, verifyRegistryChange(c))
+	}
+
+	// Machine-level environment variables: SetEnv wrote these to the HKLM
+	// Environment key at apply time; read them back so a silently reverted env
+	// (cleanup scripts, group policy) is caught.
+	for _, k := range sortedEnvKeys(st.EnvVars) {
+		item := VerifyItem{Check: "env " + k, Expected: st.EnvVars[k]}
+		val, kind, err := readRegistryReadOnly(hklmEnvPath + "\\" + k)
+		switch {
+		case err != nil:
+			item.Status = "missing"
+			item.Detail = err.Error()
+		case !typeMatches("SZ", kind):
+			item.Status = "mismatch"
+			item.Actual = kind + ":" + summarizeActual(val)
+			item.Detail = fmt.Sprintf("expected type SZ, found %s", kind)
+		case !valueMatches("SZ", st.EnvVars[k], val):
+			item.Status = "mismatch"
+			item.Actual = summarizeActual(val)
+		default:
+			item.Status = "ok"
+		}
+		items = append(items, item)
 	}
 
 	// 2. DPID blobs: structure and the embedded product key. The v3 blob must
@@ -451,7 +477,7 @@ func splitRegistryPath(full string) (registry.Key, string, error) {
 }
 
 // verifyRegistryChange reads one change's key back and compares it, the
-// shared core of the verify checks (fingerprint targets and NetworkList).
+// shared core of the verify checks (every registry target and NetworkList).
 func verifyRegistryChange(c Change) VerifyItem {
 	item := VerifyItem{Check: "registry " + c.Key, Expected: c.New}
 	val, kind, err := readRegistryReadOnly(c.Key)
@@ -459,7 +485,11 @@ func verifyRegistryChange(c Change) VerifyItem {
 	case err != nil:
 		item.Status = "missing"
 		item.Detail = err.Error()
-	case !typeMatches(c.Type, kind):
+	case c.Type != "" && !typeMatches(c.Type, kind):
+		// Typed changes pin their registry type. Untyped changes (the core
+		// builder leaves Type empty) went through the write heuristic — ~MHz
+		// as DWORD, embedded newlines as MULTI — so the stored type is an
+		// implementation detail; only value equality is meaningful for those.
 		item.Status = "mismatch"
 		item.Actual = kind + ":" + summarizeActual(val)
 		item.Detail = fmt.Sprintf("expected type %s, found %s", typeOrSZ(c.Type), kind)
