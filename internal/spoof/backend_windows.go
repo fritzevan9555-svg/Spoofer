@@ -422,6 +422,14 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 		}
 	}
 
+	// PnP Enum: same treatment — the planned instance renames were persisted
+	// in state at apply time; empty on older state files.
+	for _, rec := range st.EnumSpoofed {
+		for _, c := range enumChanges(rec) {
+			items = append(items, verifyRegistryChange(c))
+		}
+	}
+
 	// 3. Volume serials, read back from the boot sectors.
 	for _, v := range r.Storage.Volumes {
 		serial := strings.ToUpper(strings.TrimSpace(v.Serial))
@@ -764,6 +772,67 @@ func applyVideoSpoof(r *model.Report, st *State) ([]Change, []string) {
 			if err := setRegistryChange(c, st); err != nil {
 				warnings = append(warnings, fmt.Sprintf("registry %s: %v", c.Key, err))
 				continue
+			}
+			changes = append(changes, c)
+		}
+	}
+	return changes, warnings
+}
+
+// enumerateEnumInstances walks the persistent PnP Enum tree (USB, USBSTOR,
+// SCSI) and returns one entry per device-instance key with its current
+// FriendlyName. An absent enumerator (server SKUs, freshly installed
+// Windows) is normal and simply yields nothing.
+func enumerateEnumInstances() []EnumInstanceInput {
+	root := strings.TrimPrefix(enumRoot, `HKLM\`)
+	var out []EnumInstanceInput
+	for _, enc := range enumEnumerators {
+		encRoot := root + `\` + enc
+		ids, err := registrySubKeys(encRoot)
+		if err != nil {
+			continue
+		}
+		for _, id := range ids {
+			instances, err := registrySubKeys(encRoot + `\` + id)
+			if err != nil {
+				continue
+			}
+			for _, inst := range instances {
+				in := EnumInstanceInput{Enumerator: enc, ID: id, Instance: inst}
+				if k, err := registry.OpenKey(registry.LOCAL_MACHINE, encRoot+`\`+id+`\`+inst, registry.QUERY_VALUE); err == nil {
+					in.FriendlyName, _, _ = readRegistryValue(k, "FriendlyName")
+					k.Close()
+				}
+				out = append(out, in)
+			}
+		}
+	}
+	return out
+}
+
+// planEnum implements enumPlanner: it rewrites FriendlyName on device-
+// instance keys under the persistent Enum tree so the names Device Manager,
+// Win32_PnPEntity and the setup API report agree with the spoofed report.
+// Backups make the rewrite reversible through the standard restore path;
+// with write=false the same plan is reported read-only for dry-run.
+func (b *windowsBackend) planEnum(real, spoofed *model.Report, st *State, write bool) ([]Change, []string) {
+	recs := planEnumSpoof(enumerateEnumInstances(), real, spoofed)
+	if write && st != nil {
+		st.EnumSpoofed = recs
+	}
+	var changes []Change
+	var warnings []string
+	for _, rec := range recs {
+		for _, c := range enumChanges(rec) {
+			if write {
+				if err := setRegistryChange(c, st); err != nil {
+					warnings = append(warnings, fmt.Sprintf("registry %s: %v", c.Key, err))
+					continue
+				}
+			} else if old, _, err := readRegistryReadOnly(c.Key); err == nil {
+				c.Old = old
+			} else {
+				c.Old = "(new value)"
 			}
 			changes = append(changes, c)
 		}

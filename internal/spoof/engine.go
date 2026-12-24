@@ -40,6 +40,10 @@ type State struct {
 	// can read every per-adapter GPU identity value back. Empty on state
 	// files created before Control\Video spoofing existed.
 	VideoSpoofed []VideoRecord `json:"videoSpoofed,omitempty"`
+	// EnumSpoofed records what the PnP Enum FriendlyName rewrite wrote, so
+	// verify can read every device-instance name back. Empty on state files
+	// created before Enum spoofing existed.
+	EnumSpoofed []EnumRecord `json:"enumSpoofed,omitempty"`
 }
 
 // Engine applies and restores spoof profiles.
@@ -118,6 +122,13 @@ func (e *Engine) DryRun(realReport *model.Report, p *Profile) (*ApplyResult, err
 	}
 	spoofed := Apply(realReport, p)
 	changes, warnings := e.backend.DryRun(spoofed)
+	// The Enum planner runs read-only (write=false, nil state): same plan as
+	// apply, current values reported, nothing recorded.
+	if ep, ok := e.backend.(enumPlanner); ok {
+		enumChangesList, enumWarnings := ep.planEnum(realReport, spoofed, nil, false)
+		changes = append(changes, enumChangesList...)
+		warnings = append(warnings, enumWarnings...)
+	}
 	// Env changes go through a throwaway state: DryRun must not record.
 	envChanges := spoofEnv(spoofed, &State{EnvVars: map[string]string{}})
 	changes = append(changes, envChanges...)
@@ -160,6 +171,15 @@ func (e *Engine) Apply(realReport *model.Report, p *Profile) (*ApplyResult, erro
 	}
 	result.Changes = append(result.Changes, changes...)
 	result.Warnings = append(result.Warnings, warnings...)
+
+	// 1b. PnP Enum FriendlyName rewrites (platforms with a persistent Enum
+	// tree). The planner needs both reports: the real one verifies which
+	// device each Enum key belongs to, the spoofed one supplies the name.
+	if ep, ok := e.backend.(enumPlanner); ok {
+		enumChangesList, enumWarnings := ep.planEnum(realReport, spoofed, st, true)
+		result.Changes = append(result.Changes, enumChangesList...)
+		result.Warnings = append(result.Warnings, enumWarnings...)
+	}
 
 	// 2. Environment variables.
 	envChanges := spoofEnv(spoofed, st)
