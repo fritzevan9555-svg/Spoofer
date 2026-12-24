@@ -302,6 +302,12 @@ function esc(s) {
 }
 function num(v, d) { return (v == null || isNaN(v)) ? (d == null ? "?" : d) : v; }
 function fix1(v) { return (v == null || isNaN(v)) ? "?" : Number(v).toFixed(1); }
+// gb formats a disk capacity: one decimal, trailing ".0" stripped, so a real
+// 465.9200019836426 GB drive reads "465.9" and a clean 2000 reads "2000".
+function gb(v) {
+  if (v == null || isNaN(v)) return "?";
+  return (Math.round(Number(v) * 10) / 10).toFixed(1).replace(/\.0$/, "");
+}
 
 // ---- icons (inline SVG, Lucide-style; no emoji) ---------------------------
 var ICON_PATHS = {
@@ -412,8 +418,8 @@ function renderComputing() {
     for (var i = 0; i < drives.length; i++) {
       var d = drives[i], rd = rdrives[i] || {};
       rows += row(d.model || ("Drive " + i),
-        num(d.capacityGB) + " GB · " + (d.mediaType || "") + (d.serial ? " · SN " + d.serial : ""),
-        num(rd.capacityGB) + " GB · " + (rd.mediaType || "") + (rd.serial ? " · SN " + rd.serial : ""));
+        gb(d.capacityGB) + " GB · " + (d.mediaType || "") + (d.serial ? " · SN " + d.serial : ""),
+        gb(rd.capacityGB) + " GB · " + (rd.mediaType || "") + (rd.serial ? " · SN " + rd.serial : ""));
     }
     return card("disk", "Storage", rows);
   });
