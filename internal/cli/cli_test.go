@@ -135,3 +135,36 @@ func TestHelpCommand(t *testing.T) {
 		t.Error("help should print usage")
 	}
 }
+
+func TestVerifyWithNoSpoof(t *testing.T) {
+	code, out, errOut := runCLI(t, "verify")
+	if code != 0 {
+		t.Fatalf("verify failed: %s", errOut)
+	}
+	if !strings.Contains(out, "No spoof is currently applied") {
+		t.Errorf("unexpected output: %q", out)
+	}
+}
+
+func TestVerifyAfterApply(t *testing.T) {
+	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"spoofer", "spoof", "--random", "--seed", "7", "--apply"}, &out, &errBuf); code != 0 {
+		t.Fatalf("spoof --apply failed: %s", errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	code := Run([]string{"spoofer", "verify"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("verify after apply failed (code %d): %s\n%s", code, errBuf.String(), out.String())
+	}
+	if !strings.Contains(out.String(), "Verifying applied spoof") {
+		t.Errorf("missing verify header: %q", out.String())
+	}
+	if !strings.Contains(out.String(), "checks passed") {
+		t.Errorf("missing pass summary: %q", out.String())
+	}
+	if strings.Contains(out.String(), "mismatch") {
+		t.Errorf("unexpected mismatch on a fresh apply: %q", out.String())
+	}
+}

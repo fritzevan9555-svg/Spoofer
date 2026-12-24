@@ -169,6 +169,193 @@ func (b *windowsBackend) SetEnv(changes []Change, st *State) error {
 	return nil
 }
 
+// Verify reads the spoofed values back from the registry and boot sectors and
+// compares them with the applied state. It is strictly read-only: nothing is
+// written and no backups are recorded. Checks that cannot run on this system
+// (a value this Windows version does not have, a volume that needs admin to
+// open) are reported as "skipped" instead of failing.
+func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
+	var items []VerifyItem
+	var warnings []string
+	r := st.Report
+	if r == nil {
+		return items, warnings
+	}
+
+	// 1. Read back every deterministic fingerprint target. The expected values
+	// come from the same pure change builders the apply used, run through the
+	// same device-class key resolution, so expected == written by construction.
+	expected := resolveDeviceClassKeys(append(VanguardRegistryChanges(r), FingerprintRegistryChanges(r)...))
+	for _, c := range expected {
+		item := VerifyItem{Check: "registry " + c.Key, Expected: c.New}
+		val, kind, err := readRegistryReadOnly(c.Key)
+		switch {
+		case err != nil:
+			item.Status = "missing"
+			item.Detail = err.Error()
+		case !typeMatches(c.Type, kind):
+			item.Status = "mismatch"
+			item.Actual = kind + ":" + summarizeActual(val)
+			item.Detail = fmt.Sprintf("expected type %s, found %s", typeOrSZ(c.Type), kind)
+		case !valueMatches(c.Type, c.New, val):
+			item.Status = "mismatch"
+			item.Actual = summarizeActual(val)
+		default:
+			item.Status = "ok"
+		}
+		items = append(items, item)
+	}
+
+	// 2. DPID blobs: structure and the embedded product key. The v3 blob must
+	// decode to the same key the apply encoded, proving the blob patch stuck.
+	p := DPIDPatchFromReport(r)
+	wantKey := FormatProductKey(p.ProductKey)
+	checkDPID := func(path string, v3 bool) {
+		item := VerifyItem{Check: "registry " + path}
+		val, kind, err := readRegistryReadOnly(path)
+		if err != nil {
+			item.Status = "skipped"
+			item.Detail = "not present on this Windows version"
+			items = append(items, item)
+			return
+		}
+		if kind != "BINARY" {
+			item.Status = "mismatch"
+			item.Actual = kind
+			item.Detail = "expected REG_BINARY"
+			items = append(items, item)
+			return
+		}
+		blob, err := hex.DecodeString(val)
+		if err != nil {
+			item.Status = "mismatch"
+			item.Detail = "value is not valid hex"
+			items = append(items, item)
+			return
+		}
+		item.Detail = fmt.Sprintf("%d bytes", len(blob))
+		if v3 {
+			if len(blob) < dpidMinSize {
+				item.Status = "mismatch"
+				item.Detail = fmt.Sprintf("blob too short to hold a product key (%d < %d bytes)", len(blob), dpidMinSize)
+				items = append(items, item)
+				return
+			}
+			if wantKey != "" {
+				item.Expected = "product key " + wantKey
+				if got := FormatProductKey(blob[dpidOffCDKey : dpidOffCDKey+15]); got != wantKey {
+					item.Status = "mismatch"
+					item.Actual = "product key " + got
+					items = append(items, item)
+					return
+				}
+			}
+		}
+		item.Status = "ok"
+		items = append(items, item)
+	}
+	checkDPID(dpidRegPath, true)
+	checkDPID(dpid4RegPath, false)
+
+	// 3. Volume serials, read back from the boot sectors.
+	for _, v := range r.Storage.Volumes {
+		serial := strings.ToUpper(strings.TrimSpace(v.Serial))
+		if serial == "" || len(v.Drive) < 2 {
+			continue
+		}
+		item := VerifyItem{Check: "volume " + strings.ToUpper(v.Drive), Expected: serial}
+		f, err := openVolume(v.Drive)
+		if err != nil {
+			item.Status = "skipped"
+			item.Detail = "cannot open volume (administrator required?): " + err.Error()
+			items = append(items, item)
+			continue
+		}
+		sector, err := readBootSector(f)
+		f.Close()
+		if err != nil {
+			item.Status = "skipped"
+			item.Detail = err.Error()
+			items = append(items, item)
+			continue
+		}
+		got, ok := parseVolumeSerial(sector)
+		if !ok {
+			item.Status = "skipped"
+			item.Detail = "unrecognized boot sector (exFAT or raw)"
+			items = append(items, item)
+			continue
+		}
+		if got != serial {
+			item.Status = "mismatch"
+			item.Actual = got
+			items = append(items, item)
+			continue
+		}
+		item.Status = "ok"
+		items = append(items, item)
+	}
+	return items, warnings
+}
+
+// readRegistryReadOnly reads a registry value without creating the key if it
+// is absent (unlike splitRegistryPath, which auto-creates for writes).
+func readRegistryReadOnly(full string) (string, string, error) {
+	full = strings.TrimPrefix(full, "HKLM\\")
+	full = strings.TrimPrefix(full, "HKEY_LOCAL_MACHINE\\")
+	idx := strings.LastIndex(full, "\\")
+	if idx < 0 {
+		return "", "", fmt.Errorf("invalid registry path %q", full)
+	}
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, full[:idx], registry.QUERY_VALUE)
+	if err != nil {
+		return "", "", err
+	}
+	defer k.Close()
+	return readRegistryValue(k, full[idx+1:])
+}
+
+// typeOrSZ renders a change type for messages (empty type means REG_SZ).
+func typeOrSZ(t string) string {
+	if t == "" {
+		return "SZ"
+	}
+	return t
+}
+
+// typeMatches reports whether a registry value of the given kind satisfies
+// the change's expected type (empty = SZ).
+func typeMatches(want, kind string) bool {
+	if want == "" {
+		want = "SZ"
+	}
+	return want == kind
+}
+
+// valueMatches compares a registry value against the expected one. BINARY
+// values are hex strings and compared case-insensitively; DWORDs numerically;
+// everything else verbatim.
+func valueMatches(typ, want, actual string) bool {
+	switch typeOrSZ(typ) {
+	case "BINARY":
+		return strings.EqualFold(want, actual)
+	case "DWORD":
+		w, err1 := strconv.ParseUint(want, 10, 64)
+		a, err2 := strconv.ParseUint(actual, 10, 64)
+		return err1 == nil && err2 == nil && w == a
+	default:
+		return want == actual
+	}
+}
+
+// summarizeActual truncates long actual values for console output.
+func summarizeActual(s string) string {
+	if len(s) > 70 {
+		return s[:67] + "..."
+	}
+	return s
+}
+
 // resolveDeviceClassKeys rewrites template device-class keys (which use a
 // synthetic 0-based index) to real subkey names (0000, 0001, ...) that exist
 // on this machine, matched by position. Keys with no real counterpart are

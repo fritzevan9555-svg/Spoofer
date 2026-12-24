@@ -41,6 +41,7 @@ Commands:
   spoof      Generate or load a profile and apply it to the system
   restore    Revert all spoofing and restore original values
   status     Show the currently applied spoof profile
+  verify     Read spoofed values back and confirm they match the profile
   info       Show the active hardware report (real or spoofed)
   sensors    Show sensor readings (with jitter when spoofed)
   serve      Run the local HTTP API + dashboard
@@ -70,6 +71,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdRestore(fs, stdout, stderr)
 	case "status":
 		return cmdStatus(fs, stdout, stderr)
+	case "verify":
+		return cmdVerify(fs, stdout, stderr)
 	case "info":
 		return cmdInfo(fs, stdout, stderr)
 	case "sensors":
@@ -270,6 +273,53 @@ func cmdStatus(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Description:         %s\n", st.Profile.Description)
 	}
 	return 0
+}
+
+func cmdVerify(fs *flag.FlagSet, stdout, stderr io.Writer) int {
+	fs.Parse(restArgs())
+	engine, err := spoof.NewEngine()
+	if err != nil {
+		fmt.Fprintf(stderr, "engine: %v\n", err)
+		return 1
+	}
+	res, err := engine.Verify()
+	if err != nil {
+		fmt.Fprintf(stderr, "verify: %v\n", err)
+		return 1
+	}
+	if !res.Applied {
+		fmt.Fprintln(stdout, "No spoof is currently applied — nothing to verify.")
+		fmt.Fprintln(stdout, "Use: spoofer spoof --random --apply")
+		return 0
+	}
+	fmt.Fprintf(stdout, "Verifying applied spoof %q\n\n", res.ProfileName)
+	okCount, skipCount := 0, 0
+	for _, it := range res.Items {
+		fmt.Fprintln(stdout, it.String())
+		switch it.Status {
+		case "ok":
+			okCount++
+		case "skipped":
+			skipCount++
+		}
+	}
+	printWarnings(stdout, res.Warnings)
+	if len(res.Items) == 0 {
+		fmt.Fprintln(stdout, "\nNo checks ran on this platform.")
+		return 0
+	}
+	if res.VerifyOK() {
+		fmt.Fprintf(stdout, "\n%d/%d checks passed", okCount, len(res.Items))
+		if skipCount > 0 {
+			fmt.Fprintf(stdout, " (%d skipped)", skipCount)
+		}
+		fmt.Fprintln(stdout, ".")
+		fmt.Fprintln(stdout, "TIP: run this again after a reboot to confirm the spoof persisted.")
+		return 0
+	}
+	fmt.Fprintln(stdout, "\nSome values do not match the profile. Re-apply with:")
+	fmt.Fprintln(stdout, "  spoofer spoof --random --apply")
+	return 1
 }
 
 func cmdInfo(fs *flag.FlagSet, stdout, stderr io.Writer) int {

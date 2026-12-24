@@ -1,0 +1,142 @@
+package spoof
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/fritzevan9555-svg/spoofer/internal/model"
+)
+
+// fakeVerifyBackend is a Backend that also implements Verifier, so engine-level
+// tests can run on any platform.
+type fakeVerifyBackend struct {
+	items    []VerifyItem
+	warnings []string
+	called   bool
+}
+
+func (f *fakeVerifyBackend) Apply(r *model.Report, st *State) ([]Change, []string, error) {
+	return nil, nil, nil
+}
+func (f *fakeVerifyBackend) Restore(st *State) ([]Change, []string, error) { return nil, nil, nil }
+func (f *fakeVerifyBackend) SetEnv(changes []Change, st *State) error      { return nil }
+func (f *fakeVerifyBackend) Verify(st *State) ([]VerifyItem, []string) {
+	f.called = true
+	return f.items, f.warnings
+}
+
+func TestEngineVerifyNoState(t *testing.T) {
+	e := &Engine{StateDir: t.TempDir(), backend: &fakeVerifyBackend{}}
+	res, err := e.Verify()
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if res.Applied {
+		t.Error("Applied = true with no state, want false")
+	}
+	if len(res.Items) != 0 {
+		t.Errorf("items = %+v, want none", res.Items)
+	}
+}
+
+func TestEngineVerifySanityChecks(t *testing.T) {
+	dir := t.TempDir()
+	st := &State{
+		ProfileName: "broken",
+		Report:      &model.Report{}, // no MachineGUID
+		// Profile nil, no backups, no env vars
+	}
+	if err := saveStateForTest(t, dir, st); err != nil {
+		t.Fatal(err)
+	}
+	fb := &fakeVerifyBackend{}
+	e := &Engine{StateDir: dir, backend: fb}
+	res, err := e.Verify()
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if !res.Applied {
+		t.Fatal("Applied = false, want true")
+	}
+	if !fb.called {
+		t.Error("backend Verify was not called")
+	}
+	if res.VerifyOK() {
+		t.Error("VerifyOK = true with broken state, want false")
+	}
+	wantChecks := map[string]string{
+		"state.profile": "missing",
+		"state.backups": "mismatch",
+		"state.report":  "mismatch",
+	}
+	got := map[string]string{}
+	for _, it := range res.Items {
+		got[it.Check] = it.Status
+	}
+	for check, want := range wantChecks {
+		if got[check] != want {
+			t.Errorf("check %q = %q, want %q (all: %v)", check, got[check], want, got)
+		}
+	}
+}
+
+func TestEngineVerifyHealthyState(t *testing.T) {
+	dir := t.TempDir()
+	st := &State{
+		ProfileName: "good",
+		Profile:     &Profile{Name: "good"},
+		Report:      &model.Report{Identifiers: model.Identifiers{MachineGUID: "abc"}},
+		Backups:     map[string]string{`HKLM\X`: "SZ:old"},
+	}
+	if err := saveStateForTest(t, dir, st); err != nil {
+		t.Fatal(err)
+	}
+	fb := &fakeVerifyBackend{items: []VerifyItem{
+		{Check: "registry X", Status: "ok"},
+		{Check: "volume Y", Status: "skipped", Detail: "no admin"},
+	}}
+	e := &Engine{StateDir: dir, backend: fb}
+	res, err := e.Verify()
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if !res.VerifyOK() {
+		t.Errorf("VerifyOK = false for healthy state: %+v", res.Items)
+	}
+	if res.ProfileName != "good" {
+		t.Errorf("ProfileName = %q", res.ProfileName)
+	}
+}
+
+func TestVerifyResultVerifyOK(t *testing.T) {
+	r := &VerifyResult{Items: []VerifyItem{{Status: "ok"}, {Status: "skipped"}}}
+	if !r.VerifyOK() {
+		t.Error("VerifyOK = false for ok+skipped, want true")
+	}
+	r.Items = append(r.Items, VerifyItem{Status: "mismatch"})
+	if r.VerifyOK() {
+		t.Error("VerifyOK = true with a mismatch, want false")
+	}
+	r2 := &VerifyResult{Items: []VerifyItem{{Status: "missing"}}}
+	if r2.VerifyOK() {
+		t.Error("VerifyOK = true with a missing item, want false")
+	}
+}
+
+func TestVerifyItemString(t *testing.T) {
+	it := VerifyItem{Check: "registry X", Status: "mismatch", Expected: "want", Actual: "got"}
+	s := it.String()
+	if !strings.Contains(s, "registry X") || !strings.Contains(s, "want") || !strings.Contains(s, "got") {
+		t.Errorf("String() = %q, want check/expected/actual", s)
+	}
+	it2 := VerifyItem{Check: "volume Z", Status: "skipped", Detail: "needs admin"}
+	if s := it2.String(); !strings.Contains(s, "needs admin") {
+		t.Errorf("String() = %q, want detail", s)
+	}
+}
+
+func saveStateForTest(t *testing.T, dir string, st *State) error {
+	t.Helper()
+	e := &Engine{StateDir: dir}
+	return e.saveState(st)
+}

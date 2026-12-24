@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/fritzevan9555-svg/spoofer/internal/model"
@@ -47,6 +48,56 @@ func (b *fileBackend) SetEnv(changes []Change, st *State) error {
 		return b.rewriteEnvSh(nil)
 	}
 	return b.rewriteEnvSh(st.EnvVars)
+}
+
+// Verify checks that env.sh exists and every spoofed environment variable is
+// present with the value the state recorded. Registry checks are Windows-only,
+// so on this platform the env file is the whole spoof surface.
+func (b *fileBackend) Verify(st *State) ([]VerifyItem, []string) {
+	var items []VerifyItem
+	path := filepath.Join(b.stateDir, "env.sh")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		items = append(items, VerifyItem{
+			Check:  "env file " + path,
+			Status: "missing",
+			Detail: err.Error(),
+		})
+		return items, nil
+	}
+	content := string(data)
+	for _, k := range sortedEnvKeys(st.EnvVars) {
+		want := st.EnvVars[k]
+		item := VerifyItem{Check: "env " + k, Expected: want}
+		line := fmt.Sprintf("export %s=%q", k, want)
+		switch {
+		case strings.Contains(content, line+"\n"):
+			item.Status = "ok"
+		default:
+			item.Status = "mismatch"
+			if idx := strings.Index(content, "export "+k+"="); idx >= 0 {
+				end := strings.Index(content[idx:], "\n")
+				if end < 0 {
+					end = len(content) - idx
+				}
+				item.Actual = content[idx : idx+end]
+			} else {
+				item.Detail = "variable not exported"
+			}
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+// sortedEnvKeys returns env var names in deterministic order.
+func sortedEnvKeys(vars map[string]string) []string {
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func (b *fileBackend) rewriteEnvSh(vars map[string]string) error {
