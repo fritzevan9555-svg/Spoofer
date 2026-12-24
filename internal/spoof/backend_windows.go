@@ -79,6 +79,12 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 			warnings = append(warnings, fmt.Sprintf("registry %s: %v", c.Key, err))
 		}
 	}
+	// DigitalProductId blobs embed the product key and a hardware fingerprint;
+	// patch them in place so they agree with the spoofed report.
+	dpidChanges, dpidWarnings := applyDPIDPatches(report, st)
+	changes = append(changes, dpidChanges...)
+	warnings = append(warnings, dpidWarnings...)
+
 	// Volume serials live in the boot sector, not the registry; anti-cheat
 	// and disk tools read them through the volume API.
 	for _, v := range report.Storage.Volumes {
@@ -281,6 +287,93 @@ func setRegistryChange(c Change, st *State) error {
 		}
 	}
 	return writeTypedValue(k, valueName, c.Type, c.New)
+}
+
+// patchRegistryBinary reads the BINARY value at fullPath, transforms it with
+// mutate, and writes the result back, recording the original in st.Backups the
+// first time the value is touched. Returns nil (no error) when the value does
+// not exist on this system, so callers can patch optional targets uniformly.
+func patchRegistryBinary(fullPath string, mutate func([]byte) ([]byte, error), st *State) (*Change, error) {
+	k, valueName, err := splitRegistryPath(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	defer k.Close()
+
+	old, kind, err := readRegistryValue(k, valueName)
+	if err != nil {
+		return nil, nil // value not present on this system; nothing to patch
+	}
+	if kind != "BINARY" {
+		return nil, fmt.Errorf("unexpected value type %s (want BINARY)", kind)
+	}
+	blob, err := hex.DecodeString(old)
+	if err != nil {
+		return nil, fmt.Errorf("value is not valid hex: %w", err)
+	}
+	patched, err := mutate(blob)
+	if err != nil {
+		return nil, err
+	}
+	newHex := hex.EncodeToString(patched)
+	if newHex == old {
+		return nil, nil // already consistent; skip the write and the backup
+	}
+	if st != nil {
+		if _, exists := st.Backups[fullPath]; !exists {
+			st.Backups[fullPath] = kind + ":" + old
+		}
+	}
+	if err := writeTypedValue(k, valueName, "BINARY", newHex); err != nil {
+		return nil, err
+	}
+	return &Change{Target: "registry", Key: fullPath, Type: "BINARY", New: newHex}, nil
+}
+
+// applyDPIDPatches patches every DigitalProductId-shaped registry value that
+// exists on this system so the encoded product key and the embedded hardware
+// fingerprint (boot volume serial, RAM size, BIOS/video checksums) agree with
+// the spoofed report. Values absent on this Windows version are skipped;
+// individual failures are collected as warnings instead of aborting the apply.
+func applyDPIDPatches(r *model.Report, st *State) ([]Change, []string) {
+	p := DPIDPatchFromReport(r)
+	var changes []Change
+	var warnings []string
+
+	patchV3 := func(path string) {
+		ch, err := patchRegistryBinary(path, func(blob []byte) ([]byte, error) {
+			return PatchDPIDBlob(blob, p)
+		}, st)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: %v", path, err))
+			return
+		}
+		if ch != nil {
+			changes = append(changes, *ch)
+		}
+	}
+	patchV4 := func(path string) {
+		ch, err := patchRegistryBinary(path, func(blob []byte) ([]byte, error) {
+			out := PatchDPIDBlob4(blob, p.ProductKey)
+			if out == nil {
+				return nil, fmt.Errorf("blob too short for a product key (%d bytes)", len(blob))
+			}
+			return out, nil
+		}, st)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: %v", path, err))
+			return
+		}
+		if ch != nil {
+			changes = append(changes, *ch)
+		}
+	}
+
+	patchV3(dpidRegPath)
+	patchV4(dpid4RegPath)
+	patchV3(ieDpidRegPath)
+	patchV4(ieDpid4RegPath)
+	return changes, warnings
 }
 
 func writeRegistryValue(fullPath, kind, value string) error {

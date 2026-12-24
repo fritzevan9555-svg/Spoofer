@@ -23,6 +23,7 @@ const (
 	regRNGSeed      = `HKLM\SOFTWARE\Microsoft\Cryptography\RNG\Seed`
 	regSystemInfo   = `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation`
 	regDisplayClass = `HKLM\SYSTEM\CurrentControlSet\Control\Class\` + classDisplayGUID + `\0`
+	regIEProductID  = `HKLM\SOFTWARE\Microsoft\Internet Explorer\Registration\ProductId`
 )
 
 // VanguardRegistryChanges returns the typed registry changes that target
@@ -62,6 +63,11 @@ func VanguardRegistryChanges(r *model.Report) []Change {
 	// GPU driver version — cross-checked against the enumerated display
 	// adapter (DriverDesc is covered by RegistryChanges).
 	add(regDisplayClass+`\DriverVersion`, "SZ", r.GPU.DriverVersion)
+
+	// IE Registration keeps its own ProductId/DigitalProductId copies that
+	// activation-era tools cross-check; keep the string in sync (the binary
+	// blobs are patched by the Windows backend, which can read them first).
+	add(regIEProductID, "SZ", productIDValue(r))
 
 	return changes
 }
