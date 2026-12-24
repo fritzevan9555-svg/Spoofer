@@ -53,7 +53,13 @@ func VanguardRegistryChanges(r *model.Report) []Change {
 	add(regRNGSeed, "BINARY", rngSeedHex(r))
 
 	// SystemInformation — read through the SetupAPI by Vanguard and games.
+	// This key is the PERSISTENT cache the volatile HKLM\HARDWARE\...\BIOS
+	// values are rebuilt from at every boot, so the BIOS identity fields must
+	// live here or they revert after a reboot.
 	add(regSystemInfo+`\SystemManufacturer`, "SZ", r.Motherboard.Manufacturer)
+	add(regSystemInfo+`\BIOSVersion`, "SZ", r.BIOS.Version)
+	add(regSystemInfo+`\BIOSReleaseDate`, "SZ", r.BIOS.Date)
+	add(regSystemInfo+`\SystemVersion`, "SZ", r.Motherboard.Version)
 	if hwID := computerHardwareID(r); hwID != "" {
 		add(regSystemInfo+`\ComputerHardwareId`, "SZ", hwID)
 	}

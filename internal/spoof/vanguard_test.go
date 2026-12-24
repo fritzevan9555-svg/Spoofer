@@ -10,7 +10,8 @@ import (
 
 func testReport() *model.Report {
 	return &model.Report{
-		Motherboard: model.Motherboard{Manufacturer: "Acme Corp", Model: "X990E"},
+		Motherboard: model.Motherboard{Manufacturer: "Acme Corp", Model: "X990E", Version: "RGB16"},
+		BIOS:        model.BIOS{Version: "L1.22", Date: "2024-03-15"},
 		GPU:         model.GPU{DriverVersion: "32.0.101.5768"},
 		Identifiers: model.Identifiers{
 			MachineGUID:        "12345678-9abc-def0-1234-56789abcdef0",
@@ -52,6 +53,9 @@ func TestVanguardRegistryChangesTargets(t *testing.T) {
 		regInstallDate,
 		regRNGSeed,
 		regSystemInfo + `\SystemManufacturer`,
+		regSystemInfo + `\BIOSVersion`,
+		regSystemInfo + `\BIOSReleaseDate`,
+		regSystemInfo + `\SystemVersion`,
 		regSystemInfo + `\ComputerHardwareId`,
 		regSystemInfo + `\SystemSKU`,
 		regSystemInfo + `\SystemFamily`,
@@ -59,6 +63,12 @@ func TestVanguardRegistryChangesTargets(t *testing.T) {
 		if _, ok := byKey[key]; !ok {
 			t.Fatalf("missing change for %s", key)
 		}
+	}
+	if byKey[regSystemInfo+`\BIOSVersion`].New != "L1.22" {
+		t.Errorf("BIOSVersion = %q, want L1.22", byKey[regSystemInfo+`\BIOSVersion`].New)
+	}
+	if byKey[regSystemInfo+`\SystemVersion`].New != "RGB16" {
+		t.Errorf("SystemVersion = %q, want RGB16", byKey[regSystemInfo+`\SystemVersion`].New)
 	}
 	if byKey[regInstallDate].Type != "DWORD" {
 		t.Errorf("InstallDate type = %q, want DWORD", byKey[regInstallDate].Type)
