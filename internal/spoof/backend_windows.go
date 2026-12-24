@@ -124,6 +124,110 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	return changes, warnings, nil
 }
 
+// DryRun reports the changes Apply would make without writing anything: the
+// same builders and planners run in the same order, every current value is
+// read back as Old, and nothing is recorded in a State. Skips mirror apply's
+// (a value or blob absent on this system is not reported, a blob that would
+// not change is not reported).
+func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
+	var changes []Change
+	var warnings []string
+	describe := func(c Change) {
+		if old, _, err := readRegistryReadOnly(c.Key); err == nil {
+			c.Old = old
+		} else {
+			c.Old = "(new value)"
+		}
+		changes = append(changes, c)
+	}
+	for _, c := range resolveDeviceClassKeys(RegistryChanges(report)) {
+		describe(c)
+	}
+
+	// DPID blobs: run the same patch computations, report instead of write.
+	p := DPIDPatchFromReport(report)
+	v3 := func(blob []byte) ([]byte, error) { return PatchDPIDBlob(blob, p) }
+	v4 := func(blob []byte) ([]byte, error) {
+		out := PatchDPIDBlob4(blob, p.ProductKey)
+		if out == nil {
+			return nil, fmt.Errorf("blob too short for a product key (%d bytes)", len(blob))
+		}
+		return out, nil
+	}
+	patchPreview := func(path string, mutate func([]byte) ([]byte, error)) {
+		val, kind, err := readRegistryReadOnly(path)
+		if err != nil {
+			return // not present on this Windows version; apply skips it too
+		}
+		if kind != "BINARY" {
+			warnings = append(warnings, fmt.Sprintf("%s: unexpected value type %s (want BINARY)", path, kind))
+			return
+		}
+		blob, err := hex.DecodeString(val)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: value is not valid hex", path))
+			return
+		}
+		patched, err := mutate(blob)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: %v", path, err))
+			return
+		}
+		newHex := hex.EncodeToString(patched)
+		if newHex == val {
+			return // already consistent; apply skips it too
+		}
+		changes = append(changes, Change{
+			Target: "registry", Key: path, Type: "BINARY",
+			Old: fmt.Sprintf("(binary, %d bytes)", len(blob)), New: newHex,
+		})
+	}
+	patchPreview(dpidRegPath, v3)
+	patchPreview(dpid4RegPath, v4)
+	patchPreview(ieDpidRegPath, v3)
+	patchPreview(ieDpid4RegPath, v4)
+
+	// NetworkList and Control\Video: the planners are pure, so running them
+	// against the current enumeration reproduces apply's plan exactly.
+	if profs, sigs := enumerateNetworkList(); len(profs) > 0 || len(sigs) > 0 {
+		for _, rec := range planNetworkListSpoof(profs, sigs, report.Identifiers.MachineGUID, installDateUnix(report)) {
+			for _, c := range networkListChanges(rec) {
+				describe(c)
+			}
+		}
+	}
+	for _, rec := range planVideoSpoof(enumerateVideoInstances(), report) {
+		for _, c := range videoChanges(rec) {
+			describe(c)
+		}
+	}
+
+	// Volume serials: read the boot sectors, never write.
+	for _, v := range report.Storage.Volumes {
+		serial := strings.ToUpper(strings.TrimSpace(v.Serial))
+		if serial == "" || len(v.Drive) < 2 {
+			continue
+		}
+		f, err := openVolume(v.Drive)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("volume %s: %v", v.Drive, err))
+			continue
+		}
+		sector, err := readBootSector(f)
+		f.Close()
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("volume %s: %v", v.Drive, err))
+			continue
+		}
+		old, ok := parseVolumeSerial(sector)
+		if !ok || old == serial {
+			continue
+		}
+		changes = append(changes, Change{Target: "volume", Key: strings.ToUpper(v.Drive), Old: old, New: serial})
+	}
+	return changes, warnings
+}
+
 // Restore reverts registry changes and volume serial patches from backups.
 func (b *windowsBackend) Restore(st *State) ([]Change, []string, error) {
 	var changes []Change

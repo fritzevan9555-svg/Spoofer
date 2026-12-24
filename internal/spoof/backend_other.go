@@ -28,11 +28,18 @@ func newBackend() (Backend, error) {
 
 // Apply records the changes that would be made on Windows.
 func (b *fileBackend) Apply(report *model.Report, st *State) ([]Change, []string, error) {
+	changes, _ := b.DryRun(report)
+	return changes, nil, nil
+}
+
+// DryRun reports the registry changes a Windows apply would make; on this
+// platform they are display-only (the live spoof surface is the env export).
+func (b *fileBackend) DryRun(report *model.Report) ([]Change, []string) {
 	changes := RegistryChanges(report)
 	for i := range changes {
 		changes[i].Old = "(not present on this OS)"
 	}
-	return changes, nil, nil
+	return changes, nil
 }
 
 // Restore is a no-op on non-Windows platforms (nothing was written to a registry).

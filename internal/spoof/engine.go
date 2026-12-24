@@ -110,6 +110,20 @@ type ApplyResult struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
+// DryRun reports exactly what Apply would change on this system — including
+// the current values — without writing anything or touching the state file.
+func (e *Engine) DryRun(realReport *model.Report, p *Profile) (*ApplyResult, error) {
+	if p == nil || !p.Enabled {
+		return nil, fmt.Errorf("profile is nil or disabled")
+	}
+	spoofed := Apply(realReport, p)
+	changes, warnings := e.backend.DryRun(spoofed)
+	// Env changes go through a throwaway state: DryRun must not record.
+	envChanges := spoofEnv(spoofed, &State{EnvVars: map[string]string{}})
+	changes = append(changes, envChanges...)
+	return &ApplyResult{Changes: changes, Warnings: warnings}, nil
+}
+
 // Apply spoofes the system according to the profile.
 // realReport is the detected hardware; the merged result is stored in state.
 func (e *Engine) Apply(realReport *model.Report, p *Profile) (*ApplyResult, error) {

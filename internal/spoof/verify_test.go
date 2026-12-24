@@ -18,11 +18,59 @@ type fakeVerifyBackend struct {
 func (f *fakeVerifyBackend) Apply(r *model.Report, st *State) ([]Change, []string, error) {
 	return nil, nil, nil
 }
+func (f *fakeVerifyBackend) DryRun(r *model.Report) ([]Change, []string) {
+	return []Change{{Target: "registry", Key: `HKLM\TEST\DryRun`, New: "x"}}, nil
+}
 func (f *fakeVerifyBackend) Restore(st *State) ([]Change, []string, error) { return nil, nil, nil }
 func (f *fakeVerifyBackend) SetEnv(changes []Change, st *State) error      { return nil }
 func (f *fakeVerifyBackend) Verify(st *State) ([]VerifyItem, []string) {
 	f.called = true
 	return f.items, f.warnings
+}
+
+// TestEngineDryRun pins the dry-run contract: the backend's planned changes
+// plus the env changes come back, nothing is written, and no state is created.
+func TestEngineDryRun(t *testing.T) {
+	dir := t.TempDir()
+	e := &Engine{StateDir: dir, backend: &fakeVerifyBackend{}}
+	res, err := e.DryRun(&model.Report{
+		CPU: model.CPU{Model: "M"},
+	}, &Profile{Name: "dry", Enabled: true})
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	var sawRegistry, sawEnv bool
+	for _, c := range res.Changes {
+		switch c.Target {
+		case "registry":
+			sawRegistry = true
+		case "env":
+			sawEnv = true
+		}
+	}
+	if !sawRegistry {
+		t.Error("dry run did not include the backend's registry changes")
+	}
+	if !sawEnv {
+		t.Error("dry run did not include env changes")
+	}
+	st, err := (&Engine{StateDir: dir}).LoadState()
+	if err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	if st != nil {
+		t.Error("DryRun wrote a state file, want none")
+	}
+}
+
+func TestEngineDryRunRejectsBadProfile(t *testing.T) {
+	e := &Engine{StateDir: t.TempDir(), backend: &fakeVerifyBackend{}}
+	if _, err := e.DryRun(&model.Report{}, nil); err == nil {
+		t.Error("DryRun(nil profile) = nil error, want error")
+	}
+	if _, err := e.DryRun(&model.Report{}, &Profile{Name: "off"}); err == nil {
+		t.Error("DryRun(disabled profile) = nil error, want error")
+	}
 }
 
 func TestEngineVerifyNoState(t *testing.T) {

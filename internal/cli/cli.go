@@ -215,7 +215,7 @@ func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, "\nNew identity:")
 	printIdentity(stdout, merged)
 	fmt.Fprintf(stdout, "\nDone — %d changes applied.\n", len(result.Changes))
-	printWarnings(stdout, result.Warnings)
+	printWarnings(stdout, result.Warnings, "applied what was possible")
 	fmt.Fprintf(stdout, "\nState saved to %s\n", engine.StateDir)
 	fmt.Fprintln(stdout, "Reboot so kernel-level drivers see the new identity.")
 	fmt.Fprintln(stdout, "Check: spoofer verify    Undo: spoofer restore")
@@ -274,7 +274,6 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	name := fs.String("name", "", "override profile name")
 	dryRun := fs.Bool("dry-run", false, "show changes without applying (implies no --apply)")
 	fs.Parse(restArgs())
-	_ = dryRun
 
 	var p *spoof.Profile
 	var err error
@@ -317,6 +316,35 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	if *dryRun {
+		real, err := detect.Report()
+		if err != nil {
+			fmt.Fprintf(stderr, "detect: %v\n", err)
+			return 1
+		}
+		engine, err := spoof.NewEngine()
+		if err != nil {
+			fmt.Fprintf(stderr, "engine: %v\n", err)
+			return 1
+		}
+		result, err := engine.DryRun(real, p)
+		if err != nil {
+			fmt.Fprintf(stderr, "dry-run: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "\nDry run — %d change(s) this apply would make (nothing written):\n", len(result.Changes))
+		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+		for _, c := range result.Changes {
+			old := c.Old
+			if old == "" {
+				old = "(new value)"
+			}
+			fmt.Fprintf(tw, "  %s\t%s\t%s → %s\n", c.Target, c.Key, summarize(old), summarize(c.New))
+		}
+		tw.Flush()
+		printWarnings(stdout, result.Warnings, "skipped while planning")
+		return 0
+	}
 	if !*apply {
 		fmt.Fprintln(stdout, "\nPreview only. Add --apply to write changes to the system.")
 		return 0
@@ -346,7 +374,7 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		fmt.Fprintf(tw, "  %s\t%s\t%s\n", c.Target, c.Key, summarize(c.New))
 	}
 	tw.Flush()
-	printWarnings(stdout, result.Warnings)
+	printWarnings(stdout, result.Warnings, "applied what was possible")
 	fmt.Fprintf(stdout, "\nState saved to %s\n", engine.StateDir)
 	fmt.Fprintln(stdout, "NOTE: some values (WMI/SMBIOS-level) update immediately;")
 	fmt.Fprintln(stdout, "      registry and environment changes apply to NEW processes.")
@@ -354,12 +382,14 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 }
 
 // printWarnings lists non-fatal problems (a locked key, an unreadable boot
-// sector, ...) so a partial apply is visible instead of silently ignored.
-func printWarnings(w io.Writer, warnings []string) {
+// sector, ...) so a partial run is visible instead of silently ignored. verb
+// describes what the run did ("applied what was possible", ...) so the header
+// is accurate for apply, restore, dry-run and verify alike.
+func printWarnings(w io.Writer, warnings []string, verb string) {
 	if len(warnings) == 0 {
 		return
 	}
-	fmt.Fprintf(w, "\n%d warning(s) — applied what was possible:\n", len(warnings))
+	fmt.Fprintf(w, "\n%d warning(s) — %s:\n", len(warnings), verb)
 	for _, msg := range warnings {
 		fmt.Fprintf(w, "  ! %s\n", msg)
 	}
@@ -405,7 +435,7 @@ func cmdRestore(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		fmt.Fprintf(tw, "  %s\t%s\t%s\n", c.Target, c.Key, summarize(c.New))
 	}
 	tw.Flush()
-	printWarnings(stdout, result.Warnings)
+	printWarnings(stdout, result.Warnings, "restored what was possible")
 	fmt.Fprintln(stdout, "\nSystem restored to original hardware values.")
 	return 0
 }
@@ -465,7 +495,7 @@ func cmdVerify(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 			skipCount++
 		}
 	}
-	printWarnings(stdout, res.Warnings)
+	printWarnings(stdout, res.Warnings, "checked what was possible")
 	if len(res.Items) == 0 {
 		fmt.Fprintln(stdout, "\nNo checks ran on this platform.")
 		return 0

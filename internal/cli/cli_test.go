@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -74,6 +76,31 @@ func TestSpoofRandomPreview(t *testing.T) {
 	}
 	if !strings.Contains(out, "Preview only") {
 		t.Error("spoof without --apply should say preview only")
+	}
+}
+
+func TestSpoofDryRun(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SPOOFER_STATE_DIR", dir)
+	code, out, errOut := runCLI(t, "spoof", "--random", "--seed", "9", "--dry-run")
+	if code != 0 {
+		t.Fatalf("spoof --dry-run failed: %s", errOut)
+	}
+	if !strings.Contains(out, "Dry run —") {
+		t.Errorf("missing dry-run header: %.120q", out)
+	}
+	if !strings.Contains(out, "nothing written") {
+		t.Error("dry-run should state that nothing was written")
+	}
+	if !strings.Contains(out, "registry") {
+		t.Error("dry-run should list registry changes")
+	}
+	if !strings.Contains(out, "env") {
+		t.Error("dry-run should list env changes")
+	}
+	// Dry run is read-only: no state file may appear.
+	if _, err := os.Stat(filepath.Join(dir, "state.json")); err == nil {
+		t.Error("dry-run wrote a state file")
 	}
 }
 
