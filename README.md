@@ -156,6 +156,13 @@ Opens `http://127.0.0.1:8765` with:
 - `GET /api/sensors` — current sensor readings
 - `GET /api/status` — applied-profile status
 
+The dashboard is a single self-contained page (no external assets, works offline):
+
+- **Spoofed / Real toggle** — switch every card between the spoofed and unspoofed view; in Spoofed mode each field that differs from real hardware is marked with an amber dot and a tooltip showing the real value, plus a running "N fields differ" counter, so a spoof can be verified at a glance.
+- **Live sensor charts** — canvas streaming sparklines for temperatures, power draw and fan speeds with OK/HIGH/CRIT threshold tags, trend arrows and a pause control.
+- **Health overview** — per-component health bars, lifespan estimates and error counts.
+- **Accessible dark theme** — keyboard navigable, visible focus, `prefers-reduced-motion` support, status conveyed by text + icons (never color alone), responsive from 375px phones to desktop.
+
 ## Profile format
 
 Profiles are JSON with partial hardware sections — only the fields you set are overridden:
