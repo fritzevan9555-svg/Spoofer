@@ -677,6 +677,11 @@ func setRegistryChange(c Change, st *State) error {
 	defer k.Close()
 
 	if st != nil {
+		if st.Backups == nil {
+			// A state loaded from a truncated or ancient state file may carry
+			// a nil map; assigning without this check panics.
+			st.Backups = map[string]string{}
+		}
 		if _, exists := st.Backups[c.Key]; !exists {
 			old, kind, err := readRegistryValue(k, valueName)
 			if err != nil {
@@ -720,6 +725,9 @@ func patchRegistryBinary(fullPath string, mutate func([]byte) ([]byte, error), s
 		return nil, nil // already consistent; skip the write and the backup
 	}
 	if st != nil {
+		if st.Backups == nil {
+			st.Backups = map[string]string{}
+		}
 		if _, exists := st.Backups[fullPath]; !exists {
 			st.Backups[fullPath] = kind + ":" + old
 		}
