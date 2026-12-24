@@ -152,11 +152,13 @@ func TestVerifyAfterApply(t *testing.T) {
 	if code := Run([]string{"spoofer", "spoof", "--random", "--seed", "7", "--apply"}, &out, &errBuf); code != 0 {
 		t.Fatalf("spoof --apply failed: %s", errBuf.String())
 	}
+	applyLog := out.String() // keep for failure diagnostics (warnings, skipped volumes)
 	out.Reset()
 	errBuf.Reset()
 	code := Run([]string{"spoofer", "verify"}, &out, &errBuf)
 	if code != 0 {
-		t.Fatalf("verify after apply failed (code %d): %s\n%s", code, errBuf.String(), out.String())
+		t.Fatalf("verify after apply failed (code %d):\n--- apply output ---\n%s\n--- verify stderr ---\n%s\n--- verify output ---\n%s",
+			code, applyLog, errBuf.String(), out.String())
 	}
 	if !strings.Contains(out.String(), "Verifying applied spoof") {
 		t.Errorf("missing verify header: %q", out.String())

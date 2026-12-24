@@ -3,6 +3,8 @@ package spoof
 import (
 	"bytes"
 	"encoding/binary"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -160,5 +162,73 @@ func TestWriteVolumeSerialRejectsBadInput(t *testing.T) {
 	copy(exfat[ntfsSigOffset:], "EXFAT   ")
 	if err := writeVolumeSerial(exfat, "A1B2C3D4"); err == nil {
 		t.Fatal("exFAT sector should be rejected")
+	}
+}
+
+// TestBootSectorReadWriteAtOffsetZero is a file-backed regression test for
+// the CI windows-latest TestVerifyAfterApply failure: raw ReadFile/WriteFile
+// with lpOverlapped=nil use and advance the handle's file pointer, so reading
+// sector 0 left the pointer at 512 and the patched sector landed in sector 1
+// instead of replacing sector 0. The verify read-back then saw the original
+// serial and reported a mismatch.
+func TestBootSectorReadWriteAtOffsetZero(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "volume.img")
+	img := make([]byte, 4096)
+	copy(img, newSector("NTFS", 0x0123456789ABCDEF))
+	for i := bootSectorSize; i < len(img); i++ {
+		img[i] = 0xEE // pattern: any misdirected write shows up here
+	}
+	if err := os.WriteFile(path, img, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sector, err := readBootSector(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := parseVolumeSerial(sector); !ok || got != "89ABCDEF" {
+		t.Fatalf("initial serial = %q (ok=%v), want 89ABCDEF", got, ok)
+	}
+	if err := writeVolumeSerial(sector, "A1B2C3D4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBootSector(f, sector); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	// Fresh handle: the serial at offset 0 must be the patched value.
+	f2, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f2.Close()
+	sector2, err := readBootSector(f2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := parseVolumeSerial(sector2)
+	if !ok || got != "A1B2C3D4" {
+		t.Fatalf("serial after write = %q (ok=%v), want A1B2C3D4 "+
+			"(write landed outside sector 0?)", got, ok)
+	}
+	// High 4 bytes of the QWORD survive; low 4 replaced.
+	if v := binary.LittleEndian.Uint64(sector2[ntfsSerialOff:]); v != 0x01234567A1B2C3D4 {
+		t.Fatalf("QWORD = %016X, want 01234567A1B2C3D4", v)
+	}
+	// Everything past the boot sector untouched.
+	rest := make([]byte, 4096-bootSectorSize)
+	if _, err := f2.ReadAt(rest, bootSectorSize); err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range rest {
+		if b != 0xEE {
+			t.Fatalf("byte %d past boot sector = %02x, want EE "+
+				"(write landed at the wrong offset?)", bootSectorSize+i, b)
+		}
 	}
 }

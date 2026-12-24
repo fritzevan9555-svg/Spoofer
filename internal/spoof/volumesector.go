@@ -3,6 +3,7 @@ package spoof
 import (
 	"encoding/binary"
 	"fmt"
+	"os"
 	"strconv"
 )
 
@@ -60,6 +61,33 @@ var bootSectorLayouts = []bootSectorLayout{
 	{fat32SigOffset, "FAT32", fat32SerialOff, fatSerialSize},
 	{fat1216SigOffset, "FAT12", fat1216SerialOff, fatSerialSize},
 	{fat1216SigOffset, "FAT16", fat1216SerialOff, fatSerialSize},
+}
+
+// readBootSector reads the first sector of a volume.
+//
+// ReadAt/WriteAt address an explicit offset (OVERLAPPED on Windows) instead
+// of the handle's file pointer: raw ReadFile/WriteFile calls with
+// lpOverlapped=nil read/write at the current pointer position and leave it
+// advanced, so a read of sector 0 followed by a write would land the write
+// in sector 1 and the patched serial would never reach the boot sector.
+func readBootSector(f *os.File) ([]byte, error) {
+	buf := make([]byte, bootSectorSize)
+	if _, err := f.ReadAt(buf, 0); err != nil {
+		return nil, fmt.Errorf("read boot sector: %w", err)
+	}
+	return buf, nil
+}
+
+// writeBootSector writes a full sector back at offset 0 and flushes it.
+// Sync is FlushFileBuffers on Windows, fsync elsewhere.
+func writeBootSector(f *os.File, sector []byte) error {
+	if _, err := f.WriteAt(sector, 0); err != nil {
+		return fmt.Errorf("write boot sector: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("flush boot sector: %w", err)
+	}
+	return nil
 }
 
 // findBootSectorLayout reports the layout for a boot sector's magic bytes.

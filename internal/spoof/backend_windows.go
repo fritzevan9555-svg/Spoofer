@@ -23,12 +23,8 @@ var (
 	user32                 = syscall.NewLazyDLL("user32.dll")
 	procSendMessageTimeout = user32.NewProc("SendMessageTimeoutW")
 
-	kernel32          = syscall.NewLazyDLL("kernel32.dll")
-	procCreateFile    = kernel32.NewProc("CreateFileW")
-	procReadFile      = kernel32.NewProc("ReadFile")
-	procWriteFile     = kernel32.NewProc("WriteFile")
-	procFlushFileBufs = kernel32.NewProc("FlushFileBuffers")
-	procCloseHandle   = kernel32.NewProc("CloseHandle")
+	kernel32       = syscall.NewLazyDLL("kernel32.dll")
+	procCreateFile = kernel32.NewProc("CreateFileW")
 )
 
 const (
@@ -674,43 +670,6 @@ func openVolume(drive string) (*os.File, error) {
 		return nil, fmt.Errorf("CreateFile(%s): %w", name, errr)
 	}
 	return os.NewFile(h, name), nil
-}
-
-// readBootSector reads the first sector of a volume.
-func readBootSector(f *os.File) ([]byte, error) {
-	buf := make([]byte, bootSectorSize)
-	var done uint32
-	r, _, err := procReadFile.Call(
-		f.Fd(),
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(bootSectorSize),
-		uintptr(unsafe.Pointer(&done)),
-		0,
-	)
-	if r == 0 {
-		return nil, fmt.Errorf("ReadFile: %w", err)
-	}
-	if done != bootSectorSize {
-		return nil, fmt.Errorf("short read: %d bytes", done)
-	}
-	return buf, nil
-}
-
-// writeBootSector writes a full sector back and flushes it to disk.
-func writeBootSector(f *os.File, sector []byte) error {
-	var done uint32
-	w, _, err := procWriteFile.Call(
-		f.Fd(),
-		uintptr(unsafe.Pointer(&sector[0])),
-		uintptr(len(sector)),
-		uintptr(unsafe.Pointer(&done)),
-		0,
-	)
-	if w == 0 {
-		return fmt.Errorf("WriteFile: %w", err)
-	}
-	procFlushFileBufs.Call(f.Fd())
-	return nil
 }
 
 // patchVolumeSerial sets the serial of a volume (drive like "C:") to the
