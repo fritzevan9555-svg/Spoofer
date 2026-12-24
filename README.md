@@ -83,7 +83,7 @@ Running `spoofer.exe` with **no arguments** opens an interactive menu when a ter
 ## What gets spoofed
 
 - **CPU** — model, vendor, cores/threads, clocks, cache, features
-- **GPU** — name, vendor, VRAM, driver version, clocks
+- **GPU** — name, vendor, VRAM, driver version, clocks, video-BIOS version, plus the persistent per-adapter `Control\Video` cache
 - **RAM** — total, type, speed, per-module details
 - **NPU** — presence, name, TOPS
 - **Storage** — drive model, serial, firmware, capacity, media type, SMART health, and NTFS/FAT **volume serials** (boot-sector patches, so `GetVolumeInformationW` reports the new value)
@@ -123,6 +123,7 @@ Vanguard's kernel driver fingerprints the machine when it loads **at boot**, so 
 | `...\Services\Tcpip\Parameters` (+ `Tcpip6\Parameters`) | Hostname, NV Hostname, NodeId (MAC), DHCPv6 DUID (DUID-LLT built from the spoofed MAC) |
 | `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation\*` | Manufacturer, hardware ID, SKU, family (read via SetupAPI) |
 | Display-class `DriverVersion` | Cross-checked against the enumerated adapter |
+| `...\CurrentControlSet\Control\Video\{guid}\0000` | Per-adapter identity (DriverDesc, VideoBIOS, driver version/date); a spoofed display class key next to a real-named cache is a half-spoofed tell |
 | Volume serials (boot sector) | `Win32_LogicalDisk.VolumeSerialNumber` fingerprint |
 
 `HKLM\HARDWARE` is volatile (rebuilt at every boot); everything above lives under `SOFTWARE` / `CurrentControlSet`, so it persists — exactly when Vanguard reads it.

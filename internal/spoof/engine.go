@@ -36,6 +36,10 @@ type State struct {
 	// verify can read every profile/signature value back. Empty on state
 	// files created before NetworkList spoofing existed.
 	NetworkListSpoofed []NetListRecord `json:"networkListSpoofed,omitempty"`
+	// VideoSpoofed records what the Control\Video rewrite wrote, so verify
+	// can read every per-adapter GPU identity value back. Empty on state
+	// files created before Control\Video spoofing existed.
+	VideoSpoofed []VideoRecord `json:"videoSpoofed,omitempty"`
 }
 
 // Engine applies and restores spoof profiles.

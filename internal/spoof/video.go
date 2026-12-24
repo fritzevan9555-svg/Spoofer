@@ -1,0 +1,92 @@
+package spoof
+
+import (
+	"sort"
+	"strings"
+
+	"github.com/fritzevan9555-svg/spoofer/internal/model"
+)
+
+// videoRoot is the persistent per-adapter GPU state cache. Under it, every
+// display adapter has a {GUID} subkey holding instance subkeys (usually
+// 0000) whose values — DriverDesc, VideoBIOS, driver version/date — are read
+// by the display driver stack and cross-checked against the display class key
+// by fingerprinting tools. A spoofed class key next to a real-named cache is
+// a half-spoofed inconsistency, so the cache must carry the same identity.
+const videoRoot = `HKLM\SYSTEM\CurrentControlSet\Control\Video`
+
+// VideoInstanceInput is one adapter {GUID} key enumerated from Control\Video.
+type VideoInstanceInput struct {
+	GUID      string
+	Instances []string // instance subkey names (0000, 0001, ...)
+}
+
+// VideoRecord is the spoof plan for one Control\Video instance key. It is
+// stored in State so verify can read every written value back.
+type VideoRecord struct {
+	KeyPath       string `json:"keyPath"` // ...\Control\Video\{guid}\0000
+	DriverDesc    string `json:"driverDesc,omitempty"`
+	DriverVersion string `json:"driverVersion,omitempty"`
+	DriverDate    string `json:"driverDate,omitempty"`
+	VideoBIOS     string `json:"videoBios,omitempty"`
+}
+
+// planVideoSpoof derives the Control\Video rewrite from the spoofed report.
+// Only the canonical 0000 instance key is patched — it is the active driver
+// instance, while other instance subkeys hold stale state from older driver
+// versions. The model carries one GPU, so every adapter receives the report's
+// identity: exactly right on single-GPU machines (the overwhelming common
+// case), and still consistent with a one-identity spoof on multi-GPU boxes.
+// Pure and unit-testable on every platform.
+func planVideoSpoof(instances []VideoInstanceInput, r *model.Report) []VideoRecord {
+	if r == nil {
+		return nil
+	}
+	var recs []VideoRecord
+	for _, in := range instances {
+		if in.GUID == "" {
+			continue
+		}
+		hasActive := false
+		for _, inst := range in.Instances {
+			if inst == "0000" {
+				hasActive = true
+				break
+			}
+		}
+		if !hasActive {
+			continue
+		}
+		rec := VideoRecord{
+			KeyPath:       videoRoot + `\` + in.GUID + `\0000`,
+			DriverDesc:    strings.TrimSpace(r.GPU.Name),
+			DriverVersion: strings.TrimSpace(r.GPU.DriverVersion),
+			DriverDate:    strings.TrimSpace(r.GPU.DriverDate),
+			VideoBIOS:     strings.TrimSpace(r.GPU.BIOSVersion),
+		}
+		if rec.DriverDesc == "" && rec.DriverVersion == "" && rec.DriverDate == "" && rec.VideoBIOS == "" {
+			continue // the report carries no GPU identity to write
+		}
+		recs = append(recs, rec)
+	}
+	sort.Slice(recs, func(i, j int) bool { return recs[i].KeyPath < recs[j].KeyPath })
+	return recs
+}
+
+// videoChanges turns one planned record into the typed registry changes to
+// write. Apply and Verify both build their expectations from this function,
+// so expected == written by construction.
+func videoChanges(rec VideoRecord) []Change {
+	var changes []Change
+	add := func(value, val string) {
+		if val == "" {
+			return
+		}
+		changes = append(changes, Change{Target: "registry", Key: rec.KeyPath + `\` + value, Type: "SZ", New: val})
+	}
+	add("DriverDesc", rec.DriverDesc)
+	add("DriverVersion", rec.DriverVersion)
+	add("DriverDate", rec.DriverDate)
+	add("VideoBIOS", rec.VideoBIOS)
+	return changes
+}

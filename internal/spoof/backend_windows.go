@@ -98,6 +98,13 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	changes = append(changes, nlChanges...)
 	warnings = append(warnings, nlWarnings...)
 
+	// Control\Video caches the per-adapter GPU identity persistently; left
+	// real next to a spoofed display class key it is a cross-checkable
+	// inconsistency, so it must carry the same identity.
+	videoChangesList, videoWarnings := applyVideoSpoof(report, st)
+	changes = append(changes, videoChangesList...)
+	warnings = append(warnings, videoWarnings...)
+
 	// Volume serials live in the boot sector, not the registry; anti-cheat
 	// and disk tools read them through the volume API.
 	for _, v := range report.Storage.Volumes {
@@ -299,6 +306,14 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 	// without them simply verify nothing here.
 	for _, rec := range st.NetworkListSpoofed {
 		for _, c := range networkListChanges(rec) {
+			items = append(items, verifyRegistryChange(c))
+		}
+	}
+
+	// Control\Video: same treatment — the planned adapter identities were
+	// persisted in state at apply time; empty on older state files.
+	for _, rec := range st.VideoSpoofed {
+		for _, c := range videoChanges(rec) {
 			items = append(items, verifyRegistryChange(c))
 		}
 	}
@@ -603,6 +618,45 @@ func applyNetworkListSpoof(r *model.Report, st *State) ([]Change, []string) {
 	var warnings []string
 	for _, rec := range recs {
 		for _, c := range networkListChanges(rec) {
+			if err := setRegistryChange(c, st); err != nil {
+				warnings = append(warnings, fmt.Sprintf("registry %s: %v", c.Key, err))
+				continue
+			}
+			changes = append(changes, c)
+		}
+	}
+	return changes, warnings
+}
+
+// enumerateVideoInstances walks Control\Video and returns one entry per
+// adapter {GUID} subkey with its instance subkey names (0000, 0001, ...).
+func enumerateVideoInstances() []VideoInstanceInput {
+	guids, err := registrySubKeys(strings.TrimPrefix(videoRoot, `HKLM\`))
+	if err != nil {
+		return nil
+	}
+	var out []VideoInstanceInput
+	for _, guid := range guids {
+		in := VideoInstanceInput{GUID: guid}
+		in.Instances, _ = registrySubKeys(videoRoot + `\` + guid)
+		out = append(out, in)
+	}
+	return out
+}
+
+// applyVideoSpoof rewrites the persistent per-adapter GPU identity cache so
+// the spoofed display class key is not contradicted by a real-named Control
+// entry. Backups make the rewrite reversible through the standard restore path.
+func applyVideoSpoof(r *model.Report, st *State) ([]Change, []string) {
+	recs := planVideoSpoof(enumerateVideoInstances(), r)
+	if len(recs) == 0 {
+		return nil, nil
+	}
+	st.VideoSpoofed = recs
+	var changes []Change
+	var warnings []string
+	for _, rec := range recs {
+		for _, c := range videoChanges(rec) {
 			if err := setRegistryChange(c, st); err != nil {
 				warnings = append(warnings, fmt.Sprintf("registry %s: %v", c.Key, err))
 				continue
