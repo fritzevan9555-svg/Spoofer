@@ -59,6 +59,7 @@ func TestVanguardRegistryChangesTargets(t *testing.T) {
 		regSystemInfo + `\ComputerHardwareId`,
 		regSystemInfo + `\SystemSKU`,
 		regSystemInfo + `\SystemFamily`,
+		regBackupProductKey,
 	} {
 		if _, ok := byKey[key]; !ok {
 			t.Fatalf("missing change for %s", key)
@@ -75,6 +76,11 @@ func TestVanguardRegistryChangesTargets(t *testing.T) {
 	}
 	if byKey[regRNGSeed].Type != "BINARY" {
 		t.Errorf("RNG seed type = %q, want BINARY", byKey[regRNGSeed].Type)
+	}
+	// The plaintext product-key copy must agree with the key the DPID blobs
+	// encode — one source (GenerateProductKey), two destinations.
+	if want := GenerateProductKey(testReport()); byKey[regBackupProductKey].New != want {
+		t.Errorf("BackupProductKeyDefault = %q, want %q", byKey[regBackupProductKey].New, want)
 	}
 }
 

@@ -24,6 +24,10 @@ const (
 	regSystemInfo   = `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation`
 	regDisplayClass = `HKLM\SYSTEM\CurrentControlSet\Control\Class\` + classDisplayGUID + `\0`
 	regIEProductID  = `HKLM\SOFTWARE\Microsoft\Internet Explorer\Registration\ProductId`
+	// BackupProductKeyDefault is the Software Protection service's plaintext
+	// copy of the product key; activation-era tools cross-check it against the
+	// DPID blobs, so it must carry the same key the blobs encode.
+	regBackupProductKey = `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform\BackupProductKeyDefault`
 )
 
 // VanguardRegistryChanges returns the typed registry changes that target
@@ -74,6 +78,10 @@ func VanguardRegistryChanges(r *model.Report) []Change {
 	// activation-era tools cross-check; keep the string in sync (the binary
 	// blobs are patched by the Windows backend, which can read them first).
 	add(regIEProductID, "SZ", productIDValue(r))
+
+	// Software Protection's plaintext product-key copy. Must equal the key the
+	// DPID blobs encode (GenerateProductKey is the single source for both).
+	add(regBackupProductKey, "SZ", GenerateProductKey(r))
 
 	return changes
 }
