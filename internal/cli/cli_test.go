@@ -168,3 +168,79 @@ func TestVerifyAfterApply(t *testing.T) {
 		t.Errorf("unexpected mismatch on a fresh apply: %q", out.String())
 	}
 }
+
+func TestAutoCommand(t *testing.T) {
+	code, out, errOut := runCLI(t, "auto", "--seed", "9", "--style", "gaming")
+	if code != 0 {
+		t.Fatalf("auto failed: %s", errOut)
+	}
+	if !strings.Contains(out, "New identity:") {
+		t.Error("auto output missing identity summary")
+	}
+	if !strings.Contains(out, "changes applied") {
+		t.Error("auto output missing change summary")
+	}
+	if !strings.Contains(out, "spoofer verify") {
+		t.Error("auto output should point at the verify command")
+	}
+}
+
+func TestAutoAfterApplyRestoresPrevious(t *testing.T) {
+	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"spoofer", "auto", "--seed", "1"}, &out, &errBuf); code != 0 {
+		t.Fatalf("first auto failed: %s", errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	// A second auto must transparently restore the first before applying.
+	if code := Run([]string{"spoofer", "auto", "--seed", "2"}, &out, &errBuf); code != 0 {
+		t.Fatalf("second auto failed: %s", errBuf.String())
+	}
+	if !strings.Contains(out.String(), "changes applied") {
+		t.Errorf("second auto output: %q", out.String())
+	}
+}
+
+// TestInteractiveMenu drives runInteractive directly (Run only enters the menu
+// when a terminal is attached, which test binaries never have: go test gives
+// them /dev/null as stdin).
+func TestInteractiveMenu(t *testing.T) {
+	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	var out, errBuf bytes.Buffer
+	code := runInteractive(strings.NewReader("4\n6\n"), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("menu failed: %s", errBuf.String())
+	}
+	s := out.String()
+	if !strings.Contains(s, "Choose [1-6]") {
+		t.Error("menu not shown")
+	}
+	if !strings.Contains(s, "No spoof profile") {
+		t.Error("menu option 4 should run status")
+	}
+}
+
+func TestInteractiveMenuEOF(t *testing.T) {
+	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	var out, errBuf bytes.Buffer
+	code := runInteractive(strings.NewReader(""), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("menu EOF failed: %d %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Spoofer") {
+		t.Error("menu should render at least once before EOF")
+	}
+}
+
+func TestInteractiveMenuUnknownChoice(t *testing.T) {
+	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	var out, errBuf bytes.Buffer
+	code := runInteractive(strings.NewReader("99\nq\n"), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("menu failed: %s", errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Unknown choice") {
+		t.Error("unknown choice should be reported")
+	}
+}

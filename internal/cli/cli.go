@@ -2,12 +2,14 @@
 package cli
 
 import (
+	"bufio"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -37,6 +39,7 @@ Usage:
   spoofer <command> [flags]
 
 Commands:
+  auto       One-shot: scan, generate a random identity, apply it (easiest)
   scan       Inventory the real hardware of this machine
   spoof      Generate or load a profile and apply it to the system
   restore    Revert all spoofing and restore original values
@@ -48,21 +51,32 @@ Commands:
   env        Print environment exports for the applied spoof (non-Windows)
   version    Print version information
 
-Run "spoofer <command> -h" for command-specific flags.
+Running spoofer with no arguments opens an interactive menu when a terminal
+is attached. Run "spoofer <command> -h" for command-specific flags.
 `
 
 // Run executes the CLI and returns a process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
 	currentArgs = args
 	if len(args) < 2 {
+		if isInteractive() {
+			return runInteractive(os.Stdin, stdout, stderr)
+		}
 		fmt.Fprint(stdout, usageText)
 		return 0
 	}
-	cmd := args[1]
+	return runCommand(args[1], stdout, stderr)
+}
+
+// runCommand dispatches one command. cmd is the subcommand name; extra
+// arguments come from the global currentArgs (nil for menu-driven runs).
+func runCommand(cmd string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
 	switch cmd {
+	case "auto":
+		return cmdAuto(fs, stdout, stderr)
 	case "scan":
 		return cmdScan(fs, stdout, stderr)
 	case "spoof":
@@ -92,6 +106,143 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
+}
+
+const menuText = `
+  Spoofer %s — universal hardware spoofer
+
+    1) Scan hardware inventory
+    2) Spoof + apply a random identity   (recommended)
+    3) Verify the applied spoof
+    4) Show applied status
+    5) Restore original hardware
+    6) Quit
+
+`
+
+// runInteractive shows the no-argument menu loop. It is only entered when a
+// terminal is attached (see isInteractive), so pipes and scripts still get the
+// plain usage text.
+func runInteractive(in io.Reader, stdout, stderr io.Writer) int {
+	currentArgs = []string{"spoofer"} // menu runs carry no extra arguments
+	reader := bufio.NewReader(in)
+	for {
+		fmt.Fprintf(stdout, menuText, Version)
+		fmt.Fprint(stdout, "  Choose [1-6]: ")
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			fmt.Fprintln(stdout)
+			return 0 // EOF (Ctrl-D / redirected stdin): exit quietly
+		}
+		switch choice := strings.TrimSpace(line); choice {
+		case "1":
+			runCommand("scan", stdout, stderr)
+		case "2":
+			runCommand("auto", stdout, stderr)
+		case "3":
+			runCommand("verify", stdout, stderr)
+		case "4":
+			runCommand("status", stdout, stderr)
+		case "5":
+			runCommand("restore", stdout, stderr)
+		case "6", "q", "quit", "exit", "0":
+			return 0
+		default:
+			if choice == "" {
+				continue // bare Enter: redraw the menu
+			}
+			fmt.Fprintf(stdout, "\n  Unknown choice %q — enter 1-6.\n\n", choice)
+		}
+	}
+}
+
+// requireAdmin prints guidance and returns false when the process cannot
+// perform privileged work (HKLM writes, boot-sector patches).
+func requireAdmin(stderr io.Writer) bool {
+	if isAdmin() {
+		return true
+	}
+	fmt.Fprintln(stderr, "This command needs administrator privileges.")
+	fmt.Fprintln(stderr, "")
+	fmt.Fprintln(stderr, "  Right-click spoofer.exe and choose \"Run as administrator\",")
+	fmt.Fprintln(stderr, "  or open a terminal as Administrator and run it from there.")
+	fmt.Fprintln(stderr, "")
+	fmt.Fprintln(stderr, "scan, info, status, verify and spoof previews work without admin.")
+	return false
+}
+
+func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
+	style := fs.String("style", "", "random style: gaming, workstation, budget, server, laptop, home-lab")
+	seed := fs.Int64("seed", 0, "random seed (0 = random)")
+	name := fs.String("name", "", "override profile name")
+	fs.Parse(restArgs())
+
+	if !requireAdmin(stderr) {
+		return 3
+	}
+
+	fmt.Fprintln(stdout, "Scanning hardware...")
+	real, err := detect.Report()
+	if err != nil {
+		fmt.Fprintf(stderr, "detect: %v\n", err)
+		return 1
+	}
+
+	p, err := spoof.RandomProfile(spoof.RandomOptions{Seed: *seed, Style: *style})
+	if err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 1
+	}
+	if *name != "" {
+		p.Name = *name
+	}
+
+	engine, err := spoof.NewEngine()
+	if err != nil {
+		fmt.Fprintf(stderr, "engine: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Applying profile %q...\n", p.Name)
+	result, err := engine.Apply(real, p)
+	if err != nil {
+		fmt.Fprintf(stderr, "apply: %v\n", err)
+		return 1
+	}
+
+	// Compact identity summary instead of the full profile JSON: the point of
+	// "auto" is that the user never has to read a wall of output.
+	merged := spoof.Apply(real, p)
+	fmt.Fprintln(stdout, "\nNew identity:")
+	printIdentity(stdout, merged)
+	fmt.Fprintf(stdout, "\nDone — %d changes applied.\n", len(result.Changes))
+	printWarnings(stdout, result.Warnings)
+	fmt.Fprintf(stdout, "\nState saved to %s\n", engine.StateDir)
+	fmt.Fprintln(stdout, "Reboot so kernel-level drivers see the new identity.")
+	fmt.Fprintln(stdout, "Check: spoofer verify    Undo: spoofer restore")
+	return 0
+}
+
+// printIdentity prints the key spoofed identity fields, skipping empties.
+func printIdentity(w io.Writer, r *model.Report) {
+	line := func(label, val string) {
+		if val != "" {
+			fmt.Fprintf(w, "  %-14s %s\n", label+":", val)
+		}
+	}
+	line("Computer name", r.Identifiers.ComputerName)
+	line("CPU", r.CPU.Model)
+	line("GPU", r.GPU.Name)
+	if r.RAM.TotalGB > 0 {
+		ram := fmt.Sprintf("%.0f GB", r.RAM.TotalGB)
+		if r.RAM.Type != "" {
+			ram += " " + r.RAM.Type
+		}
+		if r.RAM.SpeedMHz > 0 {
+			ram += fmt.Sprintf(" %dMHz", r.RAM.SpeedMHz)
+		}
+		line("RAM", ram)
+	}
+	line("Machine GUID", r.Identifiers.MachineGUID)
 }
 
 func cmdScan(fs *flag.FlagSet, stdout, stderr io.Writer) int {
@@ -170,6 +321,9 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "\nPreview only. Add --apply to write changes to the system.")
 		return 0
 	}
+	if !requireAdmin(stderr) {
+		return 3
+	}
 
 	real, err := detect.Report()
 	if err != nil {
@@ -228,14 +382,22 @@ func cmdRestore(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "engine: %v\n", err)
 		return 1
 	}
+	st, err := engine.LoadState()
+	if err != nil {
+		fmt.Fprintf(stderr, "load state: %v\n", err)
+		return 1
+	}
+	if st == nil {
+		fmt.Fprintln(stdout, "Nothing to restore — no spoof is currently applied.")
+		return 0
+	}
+	if !requireAdmin(stderr) {
+		return 3
+	}
 	result, err := engine.Restore()
 	if err != nil {
 		fmt.Fprintf(stderr, "restore: %v\n", err)
 		return 1
-	}
-	if len(result.Changes) == 0 {
-		fmt.Fprintln(stdout, "Nothing to restore — no spoof is currently applied.")
-		return 0
 	}
 	fmt.Fprintf(stdout, "Restored %d changes:\n", len(result.Changes))
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
