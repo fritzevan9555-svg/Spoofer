@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/StackExchange/wmi"
+	"github.com/go-ole/go-ole"
+	"github.com/go-ole/go-ole/oleutil"
 	"golang.org/x/sys/windows/registry"
 
 	"github.com/fritzevan9555-svg/spoofer/internal/model"
@@ -81,27 +83,117 @@ func normalizeMAC(s string) string {
 
 // ---- Displays ----
 
-type wmiMonitorID struct {
-	InstanceName      string
-	UserFriendlyName  []uint16
-	ManufacturerName  []uint16
-	ProductCodeID     []uint16
-	SerialNumberID    []uint16
-	WeekOfManufacture uint16
-	YearOfManufacture uint16
+// wmiMonitorRow holds decoded WmiMonitorID fields.
+type wmiMonitorRow struct {
+	UserFriendlyName string
+	ManufacturerName string
+	ProductCodeID    string
+	SerialNumberID   string
+}
+
+// queryWmiMonitorID queries root\wmi WmiMonitorID directly through IDispatch.
+// Some WMI providers (VMs, RDP sessions) return the uint16 monitor properties
+// as int32 arrays, which panics wmi.Query's struct binding; decoding the
+// SAFEARRAY generically tolerates both element types.
+func queryWmiMonitorID() []wmiMonitorRow {
+	// COM is already initialized by earlier wmi.Query calls; ignore the error
+	// when it was initialized with a different model (S_FALSE).
+	_ = ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED)
+
+	locator, err := oleutil.CreateObject("WbemScripting.SWbemLocator")
+	if err != nil {
+		return nil
+	}
+	defer locator.Release()
+	locatorDisp, err := locator.IDispatch(ole.IID_IDispatch)
+	if err != nil {
+		return nil
+	}
+	defer locatorDisp.Release()
+	svcRaw, err := oleutil.CallMethod(locatorDisp, "ConnectServer")
+	if err != nil {
+		return nil
+	}
+	defer svcRaw.Clear()
+
+	setRaw, err := oleutil.CallMethod(svcRaw.ToIDispatch(), "ExecQuery", "SELECT * FROM WmiMonitorID")
+	if err != nil {
+		return nil
+	}
+	defer setRaw.Clear()
+
+	enumRaw, err := setRaw.ToIDispatch().GetProperty("_NewEnum")
+	if err != nil {
+		return nil
+	}
+	defer enumRaw.Clear()
+	enum, err := enumRaw.ToIUnknown().IEnumVARIANT(ole.IID_IEnumVariant)
+	if err != nil || enum == nil {
+		return nil
+	}
+	defer enum.Release()
+
+	var rows []wmiMonitorRow
+	for itemRaw, length, err := enum.Next(1); length > 0; itemRaw, length, err = enum.Next(1) {
+		if err != nil {
+			break
+		}
+		item := itemRaw.ToIDispatch()
+		row := wmiMonitorRow{
+			UserFriendlyName: decodeWmiUTF16(item, "UserFriendlyName"),
+			ManufacturerName: decodeWmiUTF16(item, "ManufacturerName"),
+			ProductCodeID:    decodeWmiUTF16(item, "ProductCodeID"),
+			SerialNumberID:   decodeWmiUTF16(item, "SerialNumberID"),
+		}
+		item.Release()
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// decodeWmiUTF16 reads a WMI property that is normally a uint16 code-point
+// array but may arrive as an int32 array or plain string depending on the
+// provider.
+func decodeWmiUTF16(item *ole.IDispatch, name string) string {
+	prop, err := oleutil.GetProperty(item, name)
+	if err != nil {
+		return ""
+	}
+	defer prop.Clear()
+	if arr := prop.ToArray(); arr != nil {
+		var sb strings.Builder
+		for _, e := range arr.ToValueArray() {
+			switch n := e.(type) {
+			case uint16:
+				sb.WriteRune(rune(n))
+			case uint32:
+				sb.WriteRune(rune(n))
+			case int32:
+				if n > 0 {
+					sb.WriteRune(rune(n))
+				}
+			case int64:
+				if n > 0 {
+					sb.WriteRune(rune(n))
+				}
+			}
+		}
+		return strings.TrimSpace(sb.String())
+	}
+	if s, ok := prop.Value().(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
 }
 
 func detectDisplays(r *model.Report) {
-	var mons []wmiMonitorID
-	if err := wmi.QueryNamespace("SELECT * FROM WmiMonitorID", &mons, `root\wmi`); err == nil {
-		for _, m := range mons {
-			r.Displays = append(r.Displays, model.Display{
-				Name:         decodeUTF16(m.UserFriendlyName),
-				Manufacturer: decodeUTF16(m.ManufacturerName),
-				ProductCode:  decodeUTF16(m.ProductCodeID),
-				Serial:       decodeUTF16(m.SerialNumberID),
-			})
-		}
+	for _, m := range queryWmiMonitorID() {
+		r.Displays = append(r.Displays, model.Display{
+			Name:         m.UserFriendlyName,
+			Manufacturer: m.ManufacturerName,
+			ProductCode:  m.ProductCodeID,
+			Serial:       m.SerialNumberID,
+		})
 	}
 	// Resolution/refresh from VideoController.
 	var gpus []wmiVideoController
@@ -133,26 +225,6 @@ type wmiDesktopMonitor struct {
 	ScreenWidth  uint16
 	ScreenHeight uint16
 	MonitorType  string
-}
-
-func decodeUTF16(arr []uint16) string {
-	if len(arr) == 0 {
-		return ""
-	}
-	// Trim trailing NULs.
-	end := len(arr)
-	for end > 0 && arr[end-1] == 0 {
-		end--
-	}
-	runes := make([]rune, 0, end)
-	for _, v := range arr[:end] {
-		if v == 0 {
-			runes = append(runes, ' ')
-			continue
-		}
-		runes = append(runes, rune(v))
-	}
-	return strings.TrimSpace(string(runes))
 }
 
 // ---- Audio ----
