@@ -1,0 +1,137 @@
+package cli
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func runCLI(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	var out, errBuf bytes.Buffer
+	code := Run(append([]string{"spoofer"}, args...), &out, &errBuf)
+	return code, out.String(), errBuf.String()
+}
+
+func TestNoArgsShowsUsage(t *testing.T) {
+	code, out, _ := runCLI(t)
+	if code != 0 {
+		t.Errorf("exit code = %d", code)
+	}
+	if !strings.Contains(out, "Usage:") {
+		t.Error("usage text not shown")
+	}
+}
+
+func TestVersion(t *testing.T) {
+	code, out, _ := runCLI(t, "version")
+	if code != 0 || !strings.Contains(out, "Spoofer") {
+		t.Errorf("version failed: code=%d out=%q", code, out)
+	}
+}
+
+func TestUnknownCommand(t *testing.T) {
+	code, _, errOut := runCLI(t, "frobnicate")
+	if code != 2 {
+		t.Errorf("unknown command exit code = %d, want 2", code)
+	}
+	if !strings.Contains(errOut, "frobnicate") {
+		t.Error("error should mention the unknown command")
+	}
+}
+
+func TestScanText(t *testing.T) {
+	code, out, errOut := runCLI(t, "scan")
+	if code != 0 {
+		t.Fatalf("scan failed: %s", errOut)
+	}
+	if !strings.Contains(out, "SPOOFER HARDWARE REPORT") {
+		t.Error("scan output missing report header")
+	}
+}
+
+func TestScanJSON(t *testing.T) {
+	code, out, errOut := runCLI(t, "scan", "-json")
+	if code != 0 {
+		t.Fatalf("scan -json failed: %s", errOut)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(out), "{") {
+		t.Errorf("scan -json output is not JSON: %.80q", out)
+	}
+	if !strings.Contains(out, `"schemaVersion"`) {
+		t.Error("scan -json missing schemaVersion")
+	}
+}
+
+func TestSpoofRandomPreview(t *testing.T) {
+	code, out, errOut := runCLI(t, "spoof", "--random", "--seed", "123", "--style", "gaming")
+	if code != 0 {
+		t.Fatalf("spoof failed: %s", errOut)
+	}
+	if !strings.Contains(out, `"name"`) {
+		t.Error("spoof preview should print profile JSON")
+	}
+	if !strings.Contains(out, "Preview only") {
+		t.Error("spoof without --apply should say preview only")
+	}
+}
+
+func TestSpoofBadStyleStillWorks(t *testing.T) {
+	code, _, errOut := runCLI(t, "spoof", "--random", "--seed", "5", "--style", "does-not-matter")
+	if code != 0 {
+		t.Fatalf("spoof with unusual style failed: %s", errOut)
+	}
+}
+
+func TestSpoofRequiresSource(t *testing.T) {
+	code, _, _ := runCLI(t, "spoof")
+	if code != 2 {
+		t.Errorf("spoof without --random/--file should exit 2, got %d", code)
+	}
+}
+
+func TestRestoreWithNoSpoof(t *testing.T) {
+	code, out, errOut := runCLI(t, "restore")
+	if code != 0 {
+		t.Fatalf("restore failed: %s", errOut)
+	}
+	if !strings.Contains(out, "Nothing to restore") {
+		t.Errorf("unexpected output: %q", out)
+	}
+}
+
+func TestStatusWithNoSpoof(t *testing.T) {
+	code, out, errOut := runCLI(t, "status")
+	if code != 0 {
+		t.Fatalf("status failed: %s", errOut)
+	}
+	if !strings.Contains(out, "No spoof profile") {
+		t.Errorf("unexpected output: %q", out)
+	}
+}
+
+func TestInfo(t *testing.T) {
+	code, out, errOut := runCLI(t, "info")
+	if code != 0 {
+		t.Fatalf("info failed: %s", errOut)
+	}
+	if !strings.Contains(out, "SPOOFER HARDWARE REPORT") {
+		t.Error("info output missing report header")
+	}
+}
+
+func TestSensors(t *testing.T) {
+	code, out, errOut := runCLI(t, "sensors")
+	if code != 0 {
+		t.Fatalf("sensors failed: %s", errOut)
+	}
+	_ = out // sensors may be empty on some machines; just must not fail
+}
+
+func TestHelpCommand(t *testing.T) {
+	code, out, _ := runCLI(t, "help")
+	if code != 0 || !strings.Contains(out, "Usage:") {
+		t.Error("help should print usage")
+	}
+}

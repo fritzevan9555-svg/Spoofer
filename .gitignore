@@ -1,0 +1,24 @@
+# Build artifacts
+/dist/
+/spoofer
+/spoofer.exe
+/spoofer-darwin-arm64
+/spoofer-darwin-amd64
+/spoofer-linux-amd64
+/spoofer-linux-arm64
+
+# Go workspace / tooling
+/vendor/
+*.test
+*.out
+coverage.*
+
+# OS cruft
+.DS_Store
+Thumbs.db
+
+# Local scratch
+*.local.json
+
+# Tooling state
+.swarm/
