@@ -32,6 +32,10 @@ type State struct {
 	EnvVars       map[string]string `json:"envVars"`
 	EnvDeleted    []string          `json:"envDeleted"`
 	VolumeBackups map[string]string `json:"volumeBackups,omitempty"` // drive letter -> original 8-hex volume serial
+	// NetworkListSpoofed records what the NetworkList rewrite wrote, so
+	// verify can read every profile/signature value back. Empty on state
+	// files created before NetworkList spoofing existed.
+	NetworkListSpoofed []NetListRecord `json:"networkListSpoofed,omitempty"`
 }
 
 // Engine applies and restores spoof profiles.

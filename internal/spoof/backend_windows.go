@@ -81,6 +81,13 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	changes = append(changes, dpidChanges...)
 	warnings = append(warnings, dpidWarnings...)
 
+	// NetworkList holds saved-network SSIDs and BSSID-derived signature
+	// blobs; it is persistent and read by boot-time fingerprinters, so the
+	// real network history must not survive into the spoofed identity.
+	nlChanges, nlWarnings := applyNetworkListSpoof(report, st)
+	changes = append(changes, nlChanges...)
+	warnings = append(warnings, nlWarnings...)
+
 	// Volume serials live in the boot sector, not the registry; anti-cheat
 	// and disk tools read them through the volume API.
 	for _, v := range report.Storage.Volumes {
@@ -183,23 +190,7 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 	// same device-class key resolution, so expected == written by construction.
 	expected := resolveDeviceClassKeys(append(VanguardRegistryChanges(r), FingerprintRegistryChanges(r)...))
 	for _, c := range expected {
-		item := VerifyItem{Check: "registry " + c.Key, Expected: c.New}
-		val, kind, err := readRegistryReadOnly(c.Key)
-		switch {
-		case err != nil:
-			item.Status = "missing"
-			item.Detail = err.Error()
-		case !typeMatches(c.Type, kind):
-			item.Status = "mismatch"
-			item.Actual = kind + ":" + summarizeActual(val)
-			item.Detail = fmt.Sprintf("expected type %s, found %s", typeOrSZ(c.Type), kind)
-		case !valueMatches(c.Type, c.New, val):
-			item.Status = "mismatch"
-			item.Actual = summarizeActual(val)
-		default:
-			item.Status = "ok"
-		}
-		items = append(items, item)
+		items = append(items, verifyRegistryChange(c))
 	}
 
 	// 2. DPID blobs: structure and the embedded product key. The v3 blob must
@@ -252,6 +243,15 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 	}
 	checkDPID(dpidRegPath, true)
 	checkDPID(dpid4RegPath, false)
+
+	// NetworkList: read back every profile/signature value the apply wrote.
+	// The records were persisted in state at apply time, so old state files
+	// without them simply verify nothing here.
+	for _, rec := range st.NetworkListSpoofed {
+		for _, c := range networkListChanges(rec) {
+			items = append(items, verifyRegistryChange(c))
+		}
+	}
 
 	// 3. Volume serials, read back from the boot sectors.
 	for _, v := range r.Storage.Volumes {
@@ -448,6 +448,115 @@ func splitRegistryPath(full string) (registry.Key, string, error) {
 		return k2, valueName, nil
 	}
 	return k, valueName, nil
+}
+
+// verifyRegistryChange reads one change's key back and compares it, the
+// shared core of the verify checks (fingerprint targets and NetworkList).
+func verifyRegistryChange(c Change) VerifyItem {
+	item := VerifyItem{Check: "registry " + c.Key, Expected: c.New}
+	val, kind, err := readRegistryReadOnly(c.Key)
+	switch {
+	case err != nil:
+		item.Status = "missing"
+		item.Detail = err.Error()
+	case !typeMatches(c.Type, kind):
+		item.Status = "mismatch"
+		item.Actual = kind + ":" + summarizeActual(val)
+		item.Detail = fmt.Sprintf("expected type %s, found %s", typeOrSZ(c.Type), kind)
+	case !valueMatches(c.Type, c.New, val):
+		item.Status = "mismatch"
+		item.Actual = summarizeActual(val)
+	default:
+		item.Status = "ok"
+	}
+	return item
+}
+
+// registrySubKeys lists the subkeys of an HKLM path, sorted for determinism.
+func registrySubKeys(path string) ([]string, error) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, path, registry.ENUMERATE_SUB_KEYS)
+	if err != nil {
+		return nil, err
+	}
+	defer k.Close()
+	names, err := k.ReadSubKeyNames(-1)
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// enumerateNetworkList reads the real NetworkList profiles and signatures.
+// An absent NetworkList root (server SKUs, freshly installed Windows) is
+// normal and simply yields empty lists.
+func enumerateNetworkList() ([]NetProfileInput, []NetSigInput) {
+	root := strings.TrimPrefix(networkListRoot, `HKLM\`)
+	var profs []NetProfileInput
+	if names, err := registrySubKeys(root + `\Profiles`); err == nil {
+		for _, guid := range names {
+			k, err := registry.OpenKey(registry.LOCAL_MACHINE, root+`\Profiles\`+guid, registry.QUERY_VALUE)
+			if err != nil {
+				continue
+			}
+			p := NetProfileInput{GUID: guid}
+			p.Description, _, _ = readRegistryValue(k, "Description")
+			if c, kind, err := readRegistryValue(k, "Category"); err == nil && kind == "DWORD" {
+				p.Category, _ = strconv.Atoi(c)
+			}
+			k.Close()
+			profs = append(profs, p)
+		}
+	}
+	var sigs []NetSigInput
+	for _, sub := range []struct {
+		name    string
+		managed bool
+	}{{"Unmanaged", false}, {"Managed", true}} {
+		path := root + `\Signatures\` + sub.name
+		names, err := registrySubKeys(path)
+		if err != nil {
+			continue
+		}
+		for _, guid := range names {
+			k, err := registry.OpenKey(registry.LOCAL_MACHINE, path+`\`+guid, registry.QUERY_VALUE)
+			if err != nil {
+				continue
+			}
+			s := NetSigInput{GUID: guid, Managed: sub.managed}
+			s.FirstNetwork, _, _ = readRegistryValue(k, "FirstNetwork")
+			k.Close()
+			sigs = append(sigs, s)
+		}
+	}
+	return profs, sigs
+}
+
+// applyNetworkListSpoof rewrites the saved-network store so the spoofed
+// identity does not carry the machine's real Wi-Fi history. Backups make the
+// rewrite reversible through the standard restore path.
+func applyNetworkListSpoof(r *model.Report, st *State) ([]Change, []string) {
+	profs, sigs := enumerateNetworkList()
+	if len(profs) == 0 && len(sigs) == 0 {
+		return nil, nil // no NetworkList on this system; nothing to do
+	}
+	recs := planNetworkListSpoof(profs, sigs, r.Identifiers.MachineGUID, installDateUnix(r))
+	if len(recs) == 0 {
+		return nil, nil
+	}
+	st.NetworkListSpoofed = recs
+	var changes []Change
+	var warnings []string
+	for _, rec := range recs {
+		for _, c := range networkListChanges(rec) {
+			if err := setRegistryChange(c, st); err != nil {
+				warnings = append(warnings, fmt.Sprintf("registry %s: %v", c.Key, err))
+				continue
+			}
+			changes = append(changes, c)
+		}
+	}
+	return changes, warnings
 }
 
 // setRegistryChange writes one change to the registry, recording the
