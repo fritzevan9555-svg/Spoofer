@@ -1,6 +1,22 @@
 package spoof
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
+
+// cpuHardwarePrefix is the registry subtree the kernel rebuilds from CPUID at
+// every boot. Unlike the BIOS subtree (rebuilt from the persistent
+// SystemInformation cache), CPU identity has no persistent counterpart, so
+// spoofed values there revert on reboot — verify downgrades those to
+// informational skips when it detects a reboot since the apply.
+const cpuHardwarePrefix = `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\`
+
+// isVolatileCPUKey reports whether a registry key lives in the CPUID-rebuilt
+// CPU subtree. Pure and cross-platform so the classification is unit-testable.
+func isVolatileCPUKey(key string) bool {
+	return strings.HasPrefix(key, cpuHardwarePrefix)
+}
 
 // VerifyItem is one check performed by Engine.Verify. Status is one of:
 //   - "ok":       the platform value matches the applied profile

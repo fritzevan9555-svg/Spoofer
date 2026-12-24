@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows/registry"
@@ -23,9 +24,18 @@ var (
 	user32                 = syscall.NewLazyDLL("user32.dll")
 	procSendMessageTimeout = user32.NewProc("SendMessageTimeoutW")
 
-	kernel32       = syscall.NewLazyDLL("kernel32.dll")
-	procCreateFile = kernel32.NewProc("CreateFileW")
+	kernel32           = syscall.NewLazyDLL("kernel32.dll")
+	procCreateFile     = kernel32.NewProc("CreateFileW")
+	procGetTickCount64 = kernel32.NewProc("GetTickCount64")
 )
+
+// bootTime estimates the start of the current boot from the kernel uptime
+// (GetTickCount64 is monotonic milliseconds since boot). Used to tell whether
+// a reboot happened since the spoof was applied.
+func bootTime() time.Time {
+	r1, _, _ := procGetTickCount64.Call()
+	return time.Now().Add(-time.Duration(r1) * time.Millisecond)
+}
 
 const (
 	hWndBroadcast    = uintptr(0xffff)
@@ -185,6 +195,15 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 		return items, warnings
 	}
 
+	// A reboot since the apply reverts the CPUID-rebuilt CPU subtree (it has
+	// no persistent counterpart, unlike the BIOS subtree), so mismatches
+	// there are expected reverts, not failed writes; the loop below
+	// downgrades them to informational skips. AppliedAt is wall-clock and
+	// boot time comes from the monotonic kernel uptime, so a clock change
+	// between apply and verify can skew the comparison — the failure
+	// direction is a strict check, never a hidden one.
+	rebooted := !st.AppliedAt.IsZero() && st.AppliedAt.Before(bootTime())
+
 	// 1. Read back every deterministic registry target. RegistryChanges is the
 	// same builder the apply used (it already aggregates the Vanguard and
 	// fingerprint surfaces), run through the same device-class key resolution,
@@ -193,7 +212,12 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 	// NetworkAddress — as well as the anti-cheat fingerprint targets.
 	expected := resolveDeviceClassKeys(RegistryChanges(r))
 	for _, c := range expected {
-		items = append(items, verifyRegistryChange(c))
+		item := verifyRegistryChange(c)
+		if rebooted && isVolatileCPUKey(c.Key) && (item.Status == "mismatch" || item.Status == "missing") {
+			item.Status = "skipped"
+			item.Detail = "rebuilt from CPUID at boot — the reboot reverted it; re-apply to refresh userland readers"
+		}
+		items = append(items, item)
 	}
 
 	// Machine-level environment variables: SetEnv wrote these to the HKLM

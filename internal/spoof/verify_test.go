@@ -135,6 +135,44 @@ func TestVerifyItemString(t *testing.T) {
 	}
 }
 
+// TestIsVolatileCPUKey pins the classifier to the keys the builder actually
+// emits: every CentralProcessor key must be volatile (CPUID-rebuilt at boot,
+// so verify downgrades it after a reboot), and no persistent key may be.
+func TestIsVolatileCPUKey(t *testing.T) {
+	r := &model.Report{
+		CPU:         model.CPU{Model: "M", Vendor: "V", BaseClockMHz: 3600},
+		Motherboard: model.Motherboard{Manufacturer: "ASUS"},
+		BIOS:        model.BIOS{Version: "1.0"},
+		Identifiers: model.Identifiers{MachineGUID: "guid", ComputerName: "PC"},
+	}
+	cpuKeys, otherKeys := 0, 0
+	for _, c := range RegistryChanges(r) {
+		switch {
+		case strings.HasPrefix(c.Key, `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\`):
+			cpuKeys++
+			if !isVolatileCPUKey(c.Key) {
+				t.Errorf("isVolatileCPUKey(%q) = false, want true", c.Key)
+			}
+		case strings.HasPrefix(c.Key, `HKLM\HARDWARE\DESCRIPTION\System\BIOS\`):
+			if isVolatileCPUKey(c.Key) {
+				t.Errorf("isVolatileCPUKey(%q) = true, want false (BIOS subtree persists via SystemInformation)", c.Key)
+			}
+			otherKeys++
+		default:
+			if isVolatileCPUKey(c.Key) {
+				t.Errorf("isVolatileCPUKey(%q) = true, want false", c.Key)
+			}
+			otherKeys++
+		}
+	}
+	if cpuKeys == 0 {
+		t.Fatal("builder emitted no CentralProcessor keys — test no longer pins anything")
+	}
+	if otherKeys == 0 {
+		t.Fatal("builder emitted no non-CPU keys — test no longer pins anything")
+	}
+}
+
 func saveStateForTest(t *testing.T, dir string, st *State) error {
 	t.Helper()
 	e := &Engine{StateDir: dir}
