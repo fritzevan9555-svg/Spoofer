@@ -189,10 +189,23 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		fmt.Fprintf(tw, "  %s\t%s\t%s\n", c.Target, c.Key, summarize(c.New))
 	}
 	tw.Flush()
+	printWarnings(stdout, result.Warnings)
 	fmt.Fprintf(stdout, "\nState saved to %s\n", engine.StateDir)
 	fmt.Fprintln(stdout, "NOTE: some values (WMI/SMBIOS-level) update immediately;")
 	fmt.Fprintln(stdout, "      registry and environment changes apply to NEW processes.")
 	return 0
+}
+
+// printWarnings lists non-fatal problems (a locked key, an unreadable boot
+// sector, ...) so a partial apply is visible instead of silently ignored.
+func printWarnings(w io.Writer, warnings []string) {
+	if len(warnings) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\n%d warning(s) — applied what was possible:\n", len(warnings))
+	for _, msg := range warnings {
+		fmt.Fprintf(w, "  ! %s\n", msg)
+	}
 }
 
 func summarize(s string) string {
@@ -227,6 +240,7 @@ func cmdRestore(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		fmt.Fprintf(tw, "  %s\t%s\t%s\n", c.Target, c.Key, summarize(c.New))
 	}
 	tw.Flush()
+	printWarnings(stdout, result.Warnings)
 	fmt.Fprintln(stdout, "\nSystem restored to original hardware values.")
 	return 0
 }

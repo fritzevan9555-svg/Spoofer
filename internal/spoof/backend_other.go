@@ -27,17 +27,17 @@ func newBackend() (Backend, error) {
 }
 
 // Apply records the changes that would be made on Windows.
-func (b *fileBackend) Apply(report *model.Report, st *State) ([]Change, error) {
+func (b *fileBackend) Apply(report *model.Report, st *State) ([]Change, []string, error) {
 	changes := RegistryChanges(report)
-	for _, c := range changes {
-		c.Old = "(not present on this OS)"
+	for i := range changes {
+		changes[i].Old = "(not present on this OS)"
 	}
-	return changes, nil
+	return changes, nil, nil
 }
 
 // Restore is a no-op on non-Windows platforms (nothing was written to a registry).
-func (b *fileBackend) Restore(st *State) ([]Change, error) {
-	return nil, nil
+func (b *fileBackend) Restore(st *State) ([]Change, []string, error) {
+	return nil, nil, nil
 }
 
 // SetEnv writes exports to env.sh so shells can pick up spoofed variables.

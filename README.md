@@ -71,7 +71,7 @@ spoofer.exe restore
 - **GPU** — name, vendor, VRAM, driver version, clocks
 - **RAM** — total, type, speed, per-module details
 - **NPU** — presence, name, TOPS
-- **Storage** — drive model, serial, firmware, capacity, media type, SMART health
+- **Storage** — drive model, serial, firmware, capacity, media type, SMART health, and NTFS/FAT **volume serials** (boot-sector patches, so `GetVolumeInformationW` reports the new value)
 - **Motherboard / BIOS / TPM** — vendor, model, versions, serials, Secure Boot
 - **PCIe** — device list with vendor/class
 - **Power** — PSU wattage/efficiency, rails, fans, battery
@@ -89,6 +89,39 @@ spoofer.exe restore
 - **Restore** replays the backups recorded in the state file, including deletions.
 
 State directory: `~/.spoofer` (override with `SPOOFER_STATE_DIR`).
+
+Applies are **warning-tolerant**: a locked key or unreadable boot sector produces a warning, not an abort — everything else still applies and is listed at the end of the run.
+
+## Kernel anti-cheat (Riot Vanguard)
+
+Vanguard's kernel driver fingerprints the machine when it loads **at boot**, so registry keys that survive reboots matter. Spoofer writes the ones kernel anti-cheats read:
+
+| Target | Why |
+|---|---|
+| `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProductId` | Setup enumeration fingerprint |
+| `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\InstallDate` | Machine-age plausibility (DWORD epoch) |
+| `HKLM\SOFTWARE\Microsoft\Cryptography\RNG\Seed` | 128-byte kernel RNG seed; identical seeds across "different" machines are a tell |
+| `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation\*` | Manufacturer, hardware ID, SKU, family (read via SetupAPI) |
+| Display-class `DriverVersion` | Cross-checked against the enumerated adapter |
+| Volume serials (boot sector) | `Win32_LogicalDisk.VolumeSerialNumber` fingerprint |
+
+`HKLM\HARDWARE` is volatile (rebuilt at every boot); everything above lives under `SOFTWARE` / `CurrentControlSet`, so it persists — exactly when Vanguard reads it.
+
+**To use against Vanguard:**
+
+1. Apply from an **elevated** terminal: `spoofer.exe spoof --random --apply`
+2. **Reboot** — the driver only re-reads these values when it loads.
+3. `spoofer.exe restore` + another reboot to put everything back.
+
+**Limits (be honest):** values read straight from firmware can't be changed from user mode — SMBIOS strings pulled directly from flash, CPUID microcode features, the TPM's NV storage, and hardware serials fetched via passthrough IOCTLs (e.g. NVMe Identify) still report the real thing. Anti-cheats that mix registry, WMI, and firmware reads will see consistent spoofed data everywhere except those raw-firmware paths.
+
+## Windows version compatibility
+
+The Windows backend uses only long-stable Win32 APIs — the registry (`golang.org/x/sys/windows/registry`), `SendMessageTimeoutW`, `CreateFileW`/`ReadFile`/`WriteFile` for boot-sector patching, `GetVolumeInformationW`, and WMI over OLE (`WmiMonitorID` via `go-ole` directly, because struct binding panics on some VM/RDP providers). No version-gated APIs are used:
+
+- **Windows 10** (all supported builds) and **Windows 11**, x64 and ARM64.
+- Volume-serial patching works for NTFS, FAT32 and FAT12/16; exFAT keeps its serial in a directory entry and is skipped.
+- Boot-sector layouts verified against the ReactOS NTFS/fastfat drivers and Wine's `kernelbase` (all little-endian, reported verbatim — no half-swapping).
 
 ## Web dashboard
 
@@ -136,7 +169,7 @@ go test ./...                  # run tests
 Version stamping:
 
 ```
-go build -ldflags "-X github.com/fritzevan9555-svg/spoofer/internal/cli.Version=1.0.0" -o spoofer .
+go build -ldflags "-X github.com/fritzevan9555-svg/spoofer/internal/cli.Version=1.1.0" -o spoofer .
 ```
 
 ## License

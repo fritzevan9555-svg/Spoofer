@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/fritzevan9555-svg/spoofer/internal/model"
 )
@@ -265,12 +266,59 @@ func mergeStorage(o, p model.Storage) model.Storage {
 		o.Drives = p.Drives
 	}
 	if len(p.Volumes) > 0 {
-		o.Volumes = p.Volumes
+		o.Volumes = mergeVolumes(o.Volumes, p.Volumes)
 	}
 	if len(p.Controllers) > 0 {
 		o.Controllers = p.Controllers
 	}
 	return o
+}
+
+// mergeVolumes merges profile volumes into the real volumes per drive letter:
+// a profile entry overrides only the fields it sets on the matching real
+// volume (so a profile carrying just a C: serial keeps D:, E: ... and their
+// other fields), and drive letters not present on the machine are appended.
+func mergeVolumes(real, profile []model.Volume) []model.Volume {
+	out := make([]model.Volume, len(real))
+	copy(out, real)
+	byLetter := make(map[string]int, len(out))
+	for i, v := range out {
+		byLetter[volumeKey(v.Drive)] = i
+	}
+	for _, pv := range profile {
+		if i, ok := byLetter[volumeKey(pv.Drive)]; ok {
+			rv := &out[i]
+			if pv.FileSystem != "" {
+				rv.FileSystem = pv.FileSystem
+			}
+			if pv.CapacityGB > 0 {
+				rv.CapacityGB = pv.CapacityGB
+			}
+			if pv.FreeGB > 0 {
+				rv.FreeGB = pv.FreeGB
+			}
+			if pv.Label != "" {
+				rv.Label = pv.Label
+			}
+			if pv.Serial != "" {
+				rv.Serial = pv.Serial
+			}
+			continue
+		}
+		out = append(out, pv)
+	}
+	return out
+}
+
+// volumeKey normalizes a drive letter ("c:", "D:\\", "/e") to "C:" etc. so
+// profile entries match the machine's real volumes regardless of formatting.
+func volumeKey(drive string) string {
+	s := strings.ToUpper(strings.TrimSpace(drive))
+	s = strings.TrimSuffix(strings.TrimSuffix(s, `\`), "/")
+	if s != "" && !strings.HasSuffix(s, ":") {
+		s += ":"
+	}
+	return s
 }
 
 func mergeMotherboard(o, p model.Motherboard) model.Motherboard {

@@ -3,12 +3,20 @@
 package detect
 
 import (
+	"fmt"
 	"strings"
+	"syscall"
+	"unsafe"
 
 	"github.com/StackExchange/wmi"
 	"golang.org/x/sys/windows/registry"
 
 	"github.com/fritzevan9555-svg/spoofer/internal/model"
+)
+
+var (
+	kernel32                 = syscall.NewLazyDLL("kernel32.dll")
+	procGetVolumeInformation = kernel32.NewProc("GetVolumeInformationW")
 )
 
 // ---- Storage ----
@@ -112,13 +120,18 @@ func detectStorage(r *model.Report) {
 	var vols []wmiVolume
 	if err := wmi.Query("SELECT * FROM Win32_LogicalDisk WHERE DriveType=3", &vols); err == nil {
 		for _, v := range vols {
-			r.Storage.Volumes = append(r.Storage.Volumes, model.Volume{
+			vol := model.Volume{
 				Drive:      clean(v.DeviceID),
 				FileSystem: clean(v.FileSystem),
 				CapacityGB: float64(v.Size) / (1024 * 1024 * 1024),
 				FreeGB:     float64(v.FreeSpace) / (1024 * 1024 * 1024),
 				Label:      clean(v.VolumeName),
-			})
+			}
+			// Volume serial numbers (read by anti-cheat and disk tools).
+			if serial, ok := volumeSerialNumber(vol.Drive); ok {
+				vol.Serial = serial
+			}
+			r.Storage.Volumes = append(r.Storage.Volumes, vol)
 		}
 	}
 
@@ -143,6 +156,35 @@ type wmiVolume struct {
 	FreeSpace  uint64
 	VolumeName string
 	Caption    string
+}
+
+// volumeSerialNumber returns the volume serial of a drive like "C:" as 8
+// uppercase hex characters. It works on every Windows version from Vista up
+// (GetVolumeInformationW has existed since Windows 2000) and fails silently
+// on exotic filesystems.
+func volumeSerialNumber(drive string) (string, bool) {
+	if len(drive) < 2 {
+		return "", false
+	}
+	path, err := syscall.UTF16PtrFromString(`\\.\` + strings.TrimSuffix(drive, `\`))
+	if err != nil {
+		return "", false
+	}
+	var serial, maxLenComponent, flags uint32
+	var fsName [64]uint16
+	ret, _, _ := procGetVolumeInformation.Call(
+		uintptr(unsafe.Pointer(path)),
+		0, 0,
+		uintptr(unsafe.Pointer(&serial)),
+		uintptr(unsafe.Pointer(&maxLenComponent)),
+		uintptr(unsafe.Pointer(&flags)),
+		uintptr(unsafe.Pointer(&fsName[0])),
+		uintptr(len(fsName)),
+	)
+	if ret == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("%08X", serial), true
 }
 
 type wmiSCSIController struct {

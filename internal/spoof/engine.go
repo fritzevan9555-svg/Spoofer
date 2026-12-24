@@ -16,20 +16,22 @@ import (
 type Change struct {
 	Target string `json:"target"` // registry | env | state
 	Key    string `json:"key"`
+	Type   string `json:"type,omitempty"` // SZ | DWORD | MULTI | BINARY (hex); empty = SZ
 	Old    string `json:"old,omitempty"`
 	New    string `json:"new,omitempty"`
 }
 
 // State is the on-disk record of an applied spoof.
 type State struct {
-	AppliedAt   time.Time         `json:"appliedAt"`
-	ProfileName string            `json:"profileName"`
-	Profile     *Profile          `json:"profile"`
-	Report      *model.Report     `json:"report"`
-	Backups     map[string]string `json:"backups"`
-	DeletedKeys []string          `json:"deletedKeys"`
-	EnvVars     map[string]string `json:"envVars"`
-	EnvDeleted  []string          `json:"envDeleted"`
+	AppliedAt     time.Time         `json:"appliedAt"`
+	ProfileName   string            `json:"profileName"`
+	Profile       *Profile          `json:"profile"`
+	Report        *model.Report     `json:"report"`
+	Backups       map[string]string `json:"backups"`
+	DeletedKeys   []string          `json:"deletedKeys"`
+	EnvVars       map[string]string `json:"envVars"`
+	EnvDeleted    []string          `json:"envDeleted"`
+	VolumeBackups map[string]string `json:"volumeBackups,omitempty"` // drive letter -> original 8-hex volume serial
 }
 
 // Engine applies and restores spoof profiles.
@@ -91,9 +93,13 @@ func (e *Engine) saveState(st *State) error {
 	return os.WriteFile(e.statePath(), data, 0o644)
 }
 
-// ApplyResult reports what an apply/restore did.
+// ApplyResult reports what an apply/restore did. Non-fatal problems (a key
+// that does not exist on this Windows version, a volume that cannot be
+// opened, ...) are collected in Warnings instead of aborting the whole run,
+// so one unsupported target can never make the command "fail with errors".
 type ApplyResult struct {
-	Changes []Change `json:"changes"`
+	Changes  []Change `json:"changes"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Apply spoofes the system according to the profile.
@@ -102,34 +108,42 @@ func (e *Engine) Apply(realReport *model.Report, p *Profile) (*ApplyResult, erro
 	if p == nil || !p.Enabled {
 		return nil, fmt.Errorf("profile is nil or disabled")
 	}
-	// Restore any previous spoof first so backups stay accurate.
-	if _, err := e.Restore(); err != nil {
-		return nil, fmt.Errorf("restore previous: %w", err)
+	result := &ApplyResult{}
+
+	// Restore any previous spoof first so backups stay accurate. Failures
+	// here are warnings, not fatal: a broken previous state must not wedge
+	// the next apply.
+	if prev, err := e.Restore(); err != nil {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("restore previous: %v", err))
+	} else if prev != nil {
+		result.Warnings = append(result.Warnings, prev.Warnings...)
 	}
 
 	spoofed := Apply(realReport, p)
-	result := &ApplyResult{}
 	st := &State{
-		AppliedAt:   time.Now().UTC(),
-		ProfileName: p.Name,
-		Profile:     p,
-		Report:      spoofed,
-		Backups:     map[string]string{},
-		EnvVars:     map[string]string{},
+		AppliedAt:     time.Now().UTC(),
+		ProfileName:   p.Name,
+		Profile:       p,
+		Report:        spoofed,
+		Backups:       map[string]string{},
+		EnvVars:       map[string]string{},
+		VolumeBackups: map[string]string{},
 	}
 
-	// 1. Registry / config backend changes.
-	changes, err := e.backend.Apply(spoofed, st)
+	// 1. Registry / config backend changes (includes Vanguard targets and
+	// volume serial patches; partial failures become warnings).
+	changes, warnings, err := e.backend.Apply(spoofed, st)
 	if err != nil {
-		return nil, fmt.Errorf("backend apply: %w", err)
+		warnings = append(warnings, fmt.Sprintf("backend apply: %v", err))
 	}
 	result.Changes = append(result.Changes, changes...)
+	result.Warnings = append(result.Warnings, warnings...)
 
 	// 2. Environment variables.
 	envChanges := spoofEnv(spoofed, st)
 	result.Changes = append(result.Changes, envChanges...)
 	if err := e.backend.SetEnv(envChanges, st); err != nil {
-		return nil, fmt.Errorf("set env: %w", err)
+		result.Warnings = append(result.Warnings, fmt.Sprintf("set env: %v", err))
 	}
 
 	// 3. Persist state.
@@ -149,15 +163,16 @@ func (e *Engine) Restore() (*ApplyResult, error) {
 		return &ApplyResult{}, nil
 	}
 	result := &ApplyResult{}
-	changes, err := e.backend.Restore(st)
+	changes, warnings, err := e.backend.Restore(st)
 	if err != nil {
-		return nil, fmt.Errorf("backend restore: %w", err)
+		warnings = append(warnings, fmt.Sprintf("backend restore: %v", err))
 	}
 	result.Changes = append(result.Changes, changes...)
+	result.Warnings = append(result.Warnings, warnings...)
 	envChanges := restoreEnv(st)
 	result.Changes = append(result.Changes, envChanges...)
 	if err := e.backend.SetEnv(envChanges, nil); err != nil {
-		return nil, fmt.Errorf("restore env: %w", err)
+		result.Warnings = append(result.Warnings, fmt.Sprintf("restore env: %v", err))
 	}
 	if err := os.Remove(e.statePath()); err != nil && !os.IsNotExist(err) {
 		return nil, err
@@ -215,8 +230,14 @@ func spoofEnv(r *model.Report, st *State) []Change {
 	set("SPOOF_COMPUTER_NAME", r.Identifiers.ComputerName)
 	set("SPOOF_MACHINE_GUID", r.Identifiers.MachineGUID)
 	set("SPOOF_SYSTEM_UUID", r.Identifiers.ComputerSystemUUID)
+	set("SPOOF_WINDOWS_PRODUCT_ID", r.Identifiers.WindowsProductID)
 	set("SPOOF_DISK_MODEL", firstDriveModel(r.Storage.Drives))
 	set("SPOOF_DISK_SERIAL", firstDriveSerial(r.Storage.Drives))
+	for _, v := range r.Storage.Volumes {
+		if v.Serial != "" {
+			set("SPOOF_VOLUME_"+strings.TrimSuffix(v.Drive, ":"), v.Serial)
+		}
+	}
 	set("SPOOF_PSU_MODEL", r.Power.PSUModel)
 	set("SPOOF_PSU_WATTS", fmt.Sprint(r.Power.PSUWattage))
 	for i, a := range r.Network.Adapters {
@@ -253,6 +274,18 @@ func firstDriveSerial(drives []model.Drive) string {
 	}
 	return drives[0].Serial
 }
+
+// Device-class GUIDs used by the Windows backend. Defined here (rather than
+// in the windows-only file) so the pure change logic can reference them.
+const (
+	classNetGUID     = `{4d36e972-e325-11ce-bfc1-08002be10318}`
+	classDisplayGUID = `{4d36e968-e325-11ce-bfc1-08002be10318}`
+	classDiskGUID    = `{4d36e967-e325-11ce-bfc1-08002be10318}`
+	classMonitorGUID = `{4d36e96e-e325-11ce-bfc1-08002be10318}`
+	classUSBGUID     = `{88bae032-5a81-49f0-bc3d-a4ff138216d6}` // USBDevice class (peripheral devices)
+	classHIDGUID     = `{745a17a0-74d3-11d0-b6fe-00a0c90f57da}`
+	classImageGUID   = `{6bdd1fc6-810f-11d0-bec7-08002be20925}`
+)
 
 // RegistryChanges builds the list of registry/config changes for a report.
 // This is pure logic shared by all backends and is unit-testable.
@@ -291,18 +324,57 @@ func RegistryChanges(r *model.Report) []Change {
 	// Network adapters (matched by real name at apply time; keys are templates)
 	for i, a := range r.Network.Adapters {
 		idx := fmt.Sprint(i)
-		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\`+idx+`\DriverDesc`, "", a.Name)
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\DriverDesc`, "", a.Name)
 		if a.MAC != "" {
-			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\`+idx+`\NetworkAddress`, "", strings.ReplaceAll(a.MAC, "-", ""))
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\NetworkAddress`, "", strings.ReplaceAll(a.MAC, "-", ""))
 		}
 	}
 	// Display adapters
-	add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0\DriverDesc`, "", r.GPU.Name)
+	add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\DriverDesc`, "", r.GPU.Name)
 
-	// Disk drives
-	if len(r.Storage.Drives) > 0 {
-		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}\0\DriverDesc`, "", r.Storage.Drives[0].Model)
+	// Monitors (class keys are per-instance; matched by position at apply time)
+	for i, d := range r.Displays {
+		if d.Name == "" {
+			continue
+		}
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", d.Name)
 	}
+
+	// USB devices and HID peripherals
+	for i, u := range r.USB {
+		if u.Name == "" {
+			continue
+		}
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", u.Name)
+	}
+	peripherals := append(append([]model.Peripheral{}, r.Peripherals.Keyboards...), r.Peripherals.Mice...)
+	peripherals = append(peripherals, r.Peripherals.Other...)
+	for i, p := range peripherals {
+		if p.Name == "" {
+			continue
+		}
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", p.Name)
+	}
+
+	// Webcams / imaging devices
+	for i, c := range r.Webcams {
+		if c.Name == "" {
+			continue
+		}
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", c.Name)
+	}
+
+	// Disk drives — every physical disk, not only disk 0
+	for i, d := range r.Storage.Drives {
+		if d.Model == "" {
+			continue
+		}
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", d.Model)
+	}
+
+	// Vanguard / kernel-anti-cheat fingerprint targets.
+	changes = append(changes, VanguardRegistryChanges(r)...)
+
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Key < changes[j].Key })
 	return changes
 }

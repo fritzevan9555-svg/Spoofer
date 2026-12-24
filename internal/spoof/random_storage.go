@@ -55,7 +55,9 @@ func randomStorage(rng *mrand.Rand, style string) *model.Storage {
 	return &model.Storage{
 		Drives: drives,
 		Volumes: []model.Volume{
-			{Drive: drives[0].Name, FileSystem: "NTFS", CapacityGB: drives[0].CapacityGB, FreeGB: drives[0].CapacityGB * (0.2 + rng.Float64()*0.6), Label: "System"},
+			// Drive letter must be a real volume for boot-sector patching;
+			// mergeStorage maps this onto the machine's actual C: volume.
+			{Drive: "C:", FileSystem: "NTFS", CapacityGB: drives[0].CapacityGB, FreeGB: drives[0].CapacityGB * (0.2 + rng.Float64()*0.6), Label: "System", Serial: randHex(rng, 8)},
 		},
 		Controllers: []model.Controller{
 			{Name: "Standard NVM Express Controller", Driver: "stornvme.sys", Type: "NVMe", Firmware: "N/A"},

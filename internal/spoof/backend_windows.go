@@ -3,7 +3,9 @@
 package spoof
 
 import (
+	"encoding/hex"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,22 +17,34 @@ import (
 	"github.com/fritzevan9555-svg/spoofer/internal/model"
 )
 
-const (
-	netClassGUID  = `{4d36e972-e325-11ce-bfc1-08002be10318}`
-	displayClass  = `{4d36e968-e325-11ce-bfc1-08002be10318}`
-	diskClassGUID = `{4d36e967-e325-11ce-bfc1-08002be10318}`
-	hklmEnvPath   = `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`
-)
+const hklmEnvPath = `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`
 
 var (
 	user32                 = syscall.NewLazyDLL("user32.dll")
 	procSendMessageTimeout = user32.NewProc("SendMessageTimeoutW")
+
+	kernel32          = syscall.NewLazyDLL("kernel32.dll")
+	procCreateFile    = kernel32.NewProc("CreateFileW")
+	procReadFile      = kernel32.NewProc("ReadFile")
+	procWriteFile     = kernel32.NewProc("WriteFile")
+	procFlushFileBufs = kernel32.NewProc("FlushFileBuffers")
+	procCloseHandle   = kernel32.NewProc("CloseHandle")
 )
 
 const (
 	hWndBroadcast    = uintptr(0xffff)
 	WM_SETTINGCHANGE = 0x001A
 	SMTO_ABORTIFHUNG = 0x0002
+)
+
+const (
+	genericRead     = 0x80000000
+	genericWrite    = 0x40000000
+	fileShareRead   = 0x00000001
+	fileShareWrite  = 0x00000002
+	openExisting    = 3 // OPEN_EXISTING
+	fileAttrNormal  = 0x80
+	infiniteTimeout = 0xFFFFFFFF
 )
 
 // windowsBackend writes spoofed values into the registry and broadcasts
@@ -53,22 +67,41 @@ func broadcastEnvChange() {
 	)
 }
 
-// Apply writes registry changes derived from the spoofed report.
-func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, error) {
-	changes := RegistryChanges(report)
-	changes = resolveDeviceClassKeys(changes)
+// Apply writes registry changes derived from the spoofed report, patches
+// volume serials in the boot sectors, and records backups in st. Individual
+// failures (a value that cannot be written, a volume that cannot be opened)
+// are collected as warnings instead of aborting the whole apply.
+func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []string, error) {
+	changes := resolveDeviceClassKeys(RegistryChanges(report))
+	var warnings []string
 	for _, c := range changes {
-		if err := setRegistryValue(c.Key, c.New, st); err != nil {
-			return nil, err
+		if err := setRegistryChange(c, st); err != nil {
+			warnings = append(warnings, fmt.Sprintf("registry %s: %v", c.Key, err))
+		}
+	}
+	// Volume serials live in the boot sector, not the registry; anti-cheat
+	// and disk tools read them through the volume API.
+	for _, v := range report.Storage.Volumes {
+		if v.Serial == "" || len(v.Drive) < 2 {
+			continue
+		}
+		old, err := patchVolumeSerial(v.Drive, v.Serial, st)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("volume %s: %v", v.Drive, err))
+			continue
+		}
+		if old != "" && old != strings.ToUpper(v.Serial) {
+			changes = append(changes, Change{Target: "volume", Key: strings.ToUpper(v.Drive), Old: old, New: strings.ToUpper(v.Serial)})
 		}
 	}
 	broadcastEnvChange()
-	return changes, nil
+	return changes, warnings, nil
 }
 
-// Restore reverts registry changes from backups.
-func (b *windowsBackend) Restore(st *State) ([]Change, error) {
+// Restore reverts registry changes and volume serial patches from backups.
+func (b *windowsBackend) Restore(st *State) ([]Change, []string, error) {
 	var changes []Change
+	var warnings []string
 	keys := make([]string, 0, len(st.Backups))
 	for k := range st.Backups {
 		keys = append(keys, k)
@@ -78,19 +111,32 @@ func (b *windowsBackend) Restore(st *State) ([]Change, error) {
 		old := st.Backups[k]
 		if old == "\x00DELETED" {
 			if err := deleteRegistryValue(k); err != nil {
-				return nil, err
+				warnings = append(warnings, fmt.Sprintf("registry %s: %v", k, err))
+				continue
 			}
 			changes = append(changes, Change{Target: "registry", Key: k, New: "(removed)"})
 			continue
 		}
 		kind, val := splitBackup(old)
 		if err := writeRegistryValue(k, kind, val); err != nil {
-			return nil, err
+			warnings = append(warnings, fmt.Sprintf("registry %s: %v", k, err))
+			continue
 		}
 		changes = append(changes, Change{Target: "registry", Key: k, New: "(restored)"})
 	}
+	for _, d := range sortedVolumeKeys(st.VolumeBackups) {
+		old := st.VolumeBackups[d]
+		if old == "" || old == "\x00DELETED" {
+			continue
+		}
+		if _, err := patchVolumeSerial(d, old, nil); err != nil {
+			warnings = append(warnings, fmt.Sprintf("volume %s: %v", d, err))
+			continue
+		}
+		changes = append(changes, Change{Target: "volume", Key: d, New: "(restored " + old + ")"})
+	}
 	broadcastEnvChange()
-	return changes, nil
+	return changes, warnings, nil
 }
 
 // SetEnv writes machine-level environment variables and notifies processes.
@@ -119,12 +165,17 @@ func (b *windowsBackend) SetEnv(changes []Change, st *State) error {
 
 // resolveDeviceClassKeys rewrites template device-class keys (which use a
 // synthetic 0-based index) to real subkey names (0000, 0001, ...) that exist
-// on this machine, matched by position. Keys with no real counterpart are dropped.
+// on this machine, matched by position. Keys with no real counterpart are
+// dropped.
 func resolveDeviceClassKeys(changes []Change) []Change {
 	classSubkeys := map[string][]string{
-		netClassGUID:  listClassSubkeys(netClassGUID),
-		displayClass:  listClassSubkeys(displayClass),
-		diskClassGUID: listClassSubkeys(diskClassGUID),
+		classNetGUID:     listClassSubkeys(classNetGUID),
+		classDisplayGUID: listClassSubkeys(classDisplayGUID),
+		classDiskGUID:    listClassSubkeys(classDiskGUID),
+		classMonitorGUID: listClassSubkeys(classMonitorGUID),
+		classUSBGUID:     listClassSubkeys(classUSBGUID),
+		classHIDGUID:     listClassSubkeys(classHIDGUID),
+		classImageGUID:   listClassSubkeys(classImageGUID),
 	}
 	var out []Change
 	for _, c := range changes {
@@ -210,24 +261,26 @@ func splitRegistryPath(full string) (registry.Key, string, error) {
 	return k, valueName, nil
 }
 
-func setRegistryValue(fullPath, value string, st *State) error {
-	k, valueName, err := splitRegistryPath(fullPath)
+// setRegistryChange writes one change to the registry, recording the
+// previous value (with its type) in st.Backups the first time it is touched.
+func setRegistryChange(c Change, st *State) error {
+	k, valueName, err := splitRegistryPath(c.Key)
 	if err != nil {
 		return err
 	}
 	defer k.Close()
 
 	if st != nil {
-		if _, exists := st.Backups[fullPath]; !exists {
+		if _, exists := st.Backups[c.Key]; !exists {
 			old, kind, err := readRegistryValue(k, valueName)
 			if err != nil {
-				st.Backups[fullPath] = "\x00DELETED"
+				st.Backups[c.Key] = "\x00DELETED"
 			} else {
-				st.Backups[fullPath] = kind + ":" + old
+				st.Backups[c.Key] = kind + ":" + old
 			}
 		}
 	}
-	return writeRegistryValueKV(k, valueName, value)
+	return writeTypedValue(k, valueName, c.Type, c.New)
 }
 
 func writeRegistryValue(fullPath, kind, value string) error {
@@ -236,18 +289,7 @@ func writeRegistryValue(fullPath, kind, value string) error {
 		return err
 	}
 	defer k.Close()
-	switch kind {
-	case "DWORD":
-		n, err := strconv.ParseUint(value, 10, 32)
-		if err != nil {
-			return err
-		}
-		return k.SetDWordValue(valueName, uint32(n))
-	case "MULTI":
-		return k.SetStringsValue(valueName, strings.Split(value, "\n"))
-	default:
-		return k.SetStringValue(valueName, value)
-	}
+	return writeTypedValue(k, valueName, kind, value)
 }
 
 func splitBackup(s string) (string, string) {
@@ -257,8 +299,26 @@ func splitBackup(s string) (string, string) {
 	return "SZ", s
 }
 
-func writeRegistryValueKV(k registry.Key, valueName, value string) error {
-	// ~MHz is historically a DWORD; keep it a DWORD.
+// writeTypedValue writes a value using the registry type recorded in the
+// change (or backup). An empty type keeps the historical heuristic: ~MHz is
+// a DWORD, embedded newlines mean MULTI, everything else is SZ.
+func writeTypedValue(k registry.Key, valueName, typ, value string) error {
+	switch typ {
+	case "DWORD":
+		n, err := strconv.ParseUint(value, 10, 32)
+		if err != nil {
+			return err
+		}
+		return k.SetDWordValue(valueName, uint32(n))
+	case "MULTI":
+		return k.SetStringsValue(valueName, strings.Split(value, "\n"))
+	case "BINARY":
+		b, err := hex.DecodeString(value)
+		if err != nil {
+			return err
+		}
+		return k.SetBinaryValue(valueName, b)
+	}
 	if valueName == "~MHz" {
 		if n, err := strconv.ParseUint(value, 10, 32); err == nil {
 			return k.SetDWordValue(valueName, uint32(n))
@@ -283,6 +343,10 @@ func readRegistryValue(k registry.Key, valueName string) (string, string, error)
 	if err3 == nil {
 		return strings.Join(multi, "\n"), "MULTI", nil
 	}
+	bin, _, err4 := k.GetBinaryValue(valueName)
+	if err4 == nil {
+		return hex.EncodeToString(bin), "BINARY", nil
+	}
 	return "", "", fmt.Errorf("no value %s: %w", valueName, err)
 }
 
@@ -296,4 +360,122 @@ func deleteRegistryValue(fullPath string) error {
 		return err
 	}
 	return nil
+}
+
+func sortedVolumeKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// openVolume opens \\.\X: for raw read/write access. Requires admin.
+func openVolume(drive string) (*os.File, error) {
+	name := strings.ToUpper(strings.TrimSuffix(strings.TrimSuffix(drive, `\`), "/"))
+	if len(name) < 2 || name[0] != '\\' {
+		name = `\\.\` + name
+	}
+	pathPtr, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, err
+	}
+	h, _, errr := procCreateFile.Call(
+		uintptr(unsafe.Pointer(pathPtr)),
+		genericRead|genericWrite,
+		fileShareRead|fileShareWrite,
+		0,
+		openExisting,
+		fileAttrNormal,
+		0,
+	)
+	if h == ^uintptr(0) || h == 0 {
+		return nil, fmt.Errorf("CreateFile(%s): %w", name, errr)
+	}
+	return os.NewFile(h, name), nil
+}
+
+// readBootSector reads the first sector of a volume.
+func readBootSector(f *os.File) ([]byte, error) {
+	buf := make([]byte, bootSectorSize)
+	var done uint32
+	r, _, err := procReadFile.Call(
+		f.Fd(),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(bootSectorSize),
+		uintptr(unsafe.Pointer(&done)),
+		0,
+	)
+	if r == 0 {
+		return nil, fmt.Errorf("ReadFile: %w", err)
+	}
+	if done != bootSectorSize {
+		return nil, fmt.Errorf("short read: %d bytes", done)
+	}
+	return buf, nil
+}
+
+// writeBootSector writes a full sector back and flushes it to disk.
+func writeBootSector(f *os.File, sector []byte) error {
+	var done uint32
+	w, _, err := procWriteFile.Call(
+		f.Fd(),
+		uintptr(unsafe.Pointer(&sector[0])),
+		uintptr(len(sector)),
+		uintptr(unsafe.Pointer(&done)),
+		0,
+	)
+	if w == 0 {
+		return fmt.Errorf("WriteFile: %w", err)
+	}
+	procFlushFileBufs.Call(f.Fd())
+	return nil
+}
+
+// patchVolumeSerial sets the serial of a volume (drive like "C:") to the
+// given 8-hex-char value. The original serial is recorded in st.VolumeBackups
+// the first time a drive is patched (pass st=nil to skip backup recording).
+// Returns the previous serial ("" if the volume has no recognizable serial).
+func patchVolumeSerial(drive, serial string, st *State) (string, error) {
+	serial = strings.ToUpper(strings.TrimSpace(serial))
+	if len(serial) != 8 {
+		return "", fmt.Errorf("serial %q is not 8 hex chars", serial)
+	}
+	if _, err := strconv.ParseUint(serial, 16, 32); err != nil {
+		return "", fmt.Errorf("serial %q is not hex", serial)
+	}
+	key := strings.ToUpper(strings.TrimSuffix(strings.TrimSuffix(drive, `\`), "/"))
+	if !strings.HasSuffix(key, ":") {
+		key += ":"
+	}
+	f, err := openVolume(key)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	sector, err := readBootSector(f)
+	if err != nil {
+		return "", err
+	}
+	old, _ := parseVolumeSerial(sector)
+	if st != nil && old != "" {
+		if st.VolumeBackups == nil {
+			st.VolumeBackups = map[string]string{}
+		}
+		if _, exists := st.VolumeBackups[key]; !exists {
+			st.VolumeBackups[key] = old
+		}
+	}
+	if old == serial {
+		return old, nil // nothing to do
+	}
+	if err := writeVolumeSerial(sector, serial); err != nil {
+		return old, err
+	}
+	if err := writeBootSector(f, sector); err != nil {
+		return old, err
+	}
+	return old, nil
 }
