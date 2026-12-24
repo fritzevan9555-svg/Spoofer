@@ -375,6 +375,11 @@ func RegistryChanges(r *model.Report) []Change {
 	// Vanguard / kernel-anti-cheat fingerprint targets.
 	changes = append(changes, VanguardRegistryChanges(r)...)
 
+	// Remaining persistent fingerprint surfaces (TCP/IP host identity, DHCPv6
+	// DUID, SQM, Windows Update IDs, hardware profile GUID, per-adapter
+	// network identity).
+	changes = append(changes, FingerprintRegistryChanges(r)...)
+
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Key < changes[j].Key })
 	return changes
 }

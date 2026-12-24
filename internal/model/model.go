@@ -317,6 +317,7 @@ type Adapter struct {
 	Name             string   `json:"name"`
 	AdapterType      string   `json:"adapterType"` // Ethernet, Wi-Fi, Bluetooth, Cellular, VPN
 	Manufacturer     string   `json:"manufacturer"`
+	GUID             string   `json:"guid,omitempty"` // network interface GUID ({...}), Windows only
 	MAC              string   `json:"mac"`
 	PermanentMAC     string   `json:"permanentMAC"`
 	LinkSpeedMbps    int      `json:"linkSpeedMbps"`

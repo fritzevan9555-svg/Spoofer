@@ -57,6 +57,7 @@ func detectNetwork(r *model.Report) {
 			Name:          clean(a.Name),
 			AdapterType:   atype,
 			Manufacturer:  clean(a.Manufacturer),
+			GUID:          strings.TrimSpace(a.GUID),
 			MAC:           normalizeMAC(a.MACAddress),
 			LinkSpeedMbps: int(a.Speed / 1000000),
 			Status:        status,

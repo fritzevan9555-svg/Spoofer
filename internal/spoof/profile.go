@@ -397,7 +397,19 @@ func mergeCooling(o, p model.Cooling) model.Cooling {
 
 func mergeNetwork(o, p model.Network) model.Network {
 	if len(p.Adapters) > 0 {
-		o.Adapters = p.Adapters
+		// Adapter GUIDs are persistent per-machine identity (they key the
+		// Tcpip\Interfaces and Control\Network registry stores). A profile
+		// that renames adapters or rewrites MACs should not orphan those
+		// keys, so carry real GUIDs over when profile adapters lack them.
+		// Copy the slice so the caller's profile is not mutated.
+		adapters := make([]model.Adapter, len(p.Adapters))
+		copy(adapters, p.Adapters)
+		for i := range adapters {
+			if adapters[i].GUID == "" && i < len(o.Adapters) {
+				adapters[i].GUID = o.Adapters[i].GUID
+			}
+		}
+		o.Adapters = adapters
 	}
 	return o
 }
