@@ -184,6 +184,7 @@ Spoofer changes everything a write can change — but some surfaces are regenera
 - **Volatile `HKLM\HARDWARE` device-instance names (PnP Enum).** Rebuilt every boot from the enum tree; spoofing instance paths would mean rewriting `Enum` keys in lockstep with `Control` subkeys — deliberately left out as risky. The *values* under those keys are spoofed.
 - **Raw firmware paths.** SMBIOS strings pulled directly from flash, CPUID microcode features, TPM NV storage, and hardware serials fetched via passthrough IOCTLs (e.g. NVMe Identify) still report the real thing.
 - **exFAT volume serials** live in a directory entry, not the boot sector, and are skipped by the volume-serial patcher.
+- **Volume serials reach API readers after a reboot.** The boot sector is patched immediately (and `spoofer verify` reads it back directly), but mounted-volume APIs like `GetVolumeInformationW` and `Win32_LogicalDisk` keep reporting the serial cached at mount time until the volume is remounted or the machine restarts.
 
 Everything Spoofer writes is read back by `spoofer verify`, so you always know exactly which surface is live.
 
@@ -200,9 +201,9 @@ go test ./...                  # run tests
 Version stamping:
 
 ```
-VERSION=1.2.0 ./scripts/build.sh   # stamps the version into all release binaries
+VERSION=1.2.1 ./scripts/build.sh   # stamps the version into all release binaries
 # or manually:
-go build -ldflags "-X github.com/fritzevan9555-svg/spoofer/internal/cli.Version=1.2.0" -o spoofer .
+go build -ldflags "-X github.com/fritzevan9555-svg/spoofer/internal/cli.Version=1.2.1" -o spoofer .
 ```
 
 ## License

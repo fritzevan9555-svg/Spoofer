@@ -171,6 +171,31 @@ func TestVerifyAfterApply(t *testing.T) {
 	}
 }
 
+func TestReapplyOverwritesPreviousSpoof(t *testing.T) {
+	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	var out, errBuf bytes.Buffer
+	// First spoof.
+	if code := Run([]string{"spoofer", "spoof", "--random", "--seed", "7", "--apply"}, &out, &errBuf); code != 0 {
+		t.Fatalf("first apply failed: %s", errBuf.String())
+	}
+	// Second spoof over the first: the engine must restore the previous
+	// state before applying the new profile, and verify must then see the
+	// second profile's values with no leftovers.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"spoofer", "spoof", "--random", "--seed", "13", "--apply"}, &out, &errBuf); code != 0 {
+		t.Fatalf("second apply failed: %s\n--- first-run output ---\n%s", errBuf.String(), out.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"spoofer", "verify"}, &out, &errBuf); code != 0 {
+		t.Fatalf("verify after re-apply failed (code %d):\n%s\n%s", code, out.String(), errBuf.String())
+	}
+	if strings.Contains(out.String(), "mismatch") {
+		t.Errorf("unexpected mismatch after re-apply: %q", out.String())
+	}
+}
+
 func TestAutoCommand(t *testing.T) {
 	code, out, errOut := runCLI(t, "auto", "--seed", "9", "--style", "gaming")
 	if code != 0 {
