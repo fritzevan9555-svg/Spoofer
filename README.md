@@ -86,7 +86,7 @@ Running `spoofer.exe` with **no arguments** opens an interactive menu when a ter
 - **GPU** — name, vendor, VRAM, driver version, clocks, video-BIOS version, plus the persistent per-adapter `Control\Video` cache
 - **RAM** — total, type, speed, per-module details
 - **NPU** — presence, name, TOPS
-- **Storage** — drive model, serial, firmware, capacity, media type, SMART health, and NTFS/FAT **volume serials** (boot-sector patches, so `GetVolumeInformationW` reports the new value)
+- **Storage** — drive model, serial, firmware, capacity, media type, SMART health, NTFS/FAT **volume serials** (boot-sector patches, so `GetVolumeInformationW` reports the new value), and the mount manager's **volume database** (`HKLM\SYSTEM\MountedDevices`: volume-GUID links renamed, MBR disk signatures patched in the registry *and* on disk)
 - **Motherboard / BIOS / TPM** — vendor, model, versions, serials, Secure Boot
 - **PCIe** — device list with vendor/class
 - **Power** — PSU wattage/efficiency, rails, fans, battery
@@ -126,6 +126,7 @@ Vanguard's kernel driver fingerprints the machine when it loads **at boot**, so 
 | `...\CurrentControlSet\Control\Video\{guid}\0000` | Per-adapter identity (DriverDesc, VideoBIOS, driver version/date); a spoofed display class key next to a real-named cache is a half-spoofed tell |
 | `...\CurrentControlSet\Enum\{USB,USBSTOR,SCSI}\...\FriendlyName` | Device-instance names read by Device Manager, `Win32_PnPEntity` and the setup API; USB joined by VID/PID, disks by verified model, so a rename never guesses |
 | Volume serials (boot sector) | `Win32_LogicalDisk.VolumeSerialNumber` fingerprint |
+| `HKLM\SYSTEM\MountedDevices` + on-disk MBR signatures | Volume-GUID symbolic links and per-volume unique ids (MBR disk signature + partition offset, or GPT partition GUID); a stable disk/volume fingerprint that boot-time anti-cheat and disk tools read. Volume-GUID links are renamed (survives reboot via blob matching) and MBR signatures are patched on disk too, or the next reboot reverts them |
 
 `HKLM\HARDWARE` is volatile (rebuilt at every boot); everything above lives under `SOFTWARE` / `CurrentControlSet`, so it persists — exactly when Vanguard reads it.
 
@@ -194,6 +195,8 @@ Spoofer changes everything a write can change — but some surfaces are regenera
 - **CPU identity reverts at reboot.** The kernel rebuilds `HKLM\HARDWARE\...\CentralProcessor` from CPUID every boot — it has no persistent counterpart (the BIOS subtree does, via `SystemInformation`). The spoofed CPU name lives there until the next reboot; `verify` detects a reboot and downgrades those checks to informational skips instead of false failures. Kernel anti-cheats read CPUID directly anyway, so nothing persistent is lost.
 - **Raw firmware paths.** SMBIOS strings pulled directly from flash, CPUID microcode features, TPM NV storage, and hardware serials fetched via passthrough IOCTLs (e.g. NVMe Identify) still report the real thing.
 - **exFAT volume serials** live in a directory entry, not the boot sector, and are skipped by the volume-serial patcher.
+- **GPT partition GUIDs.** On GPT/UEFI disks Spoofer renames the `MountedDevices` volume-GUID links (which persists across reboots, because the mount manager matches entries by blob, not by name) but leaves the GPT *partition* GUIDs — in the 24-byte blobs and in the on-disk GPT table — as they are. Rewriting the GPT table means rewriting its header, every partition entry and both CRC32s, the riskiest disk write a spoofer can make, so it is deliberately left out. MBR disk signatures, by contrast, are patched on disk (sector 0, offset `0x1B8`) as well as in the registry.
+- **RegisterProducts.** The per-product install records under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\RegisterProducts` — an install-history fingerprint some setup APIs and anti-cheats read — are not yet spoofed. No authoritative, reachable spec for the blob layout could be pinned down (ReactOS ships no `spsvc`, ShowKeyPlus only publishes releases, and code search tokenizes the camelCase term poorly), so rather than guess the format it is documented as a remaining surface.
 - **Volume serials reach API readers after a reboot.** The boot sector is patched immediately (and `spoofer verify` reads it back directly), but mounted-volume APIs like `GetVolumeInformationW` and `Win32_LogicalDisk` keep reporting the serial cached at mount time until the volume is remounted or the machine restarts.
 
 Everything Spoofer writes is read back by `spoofer verify`, so you always know exactly which surface is live.

@@ -3,6 +3,7 @@
 package spoof
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -105,6 +106,16 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	changes = append(changes, videoChangesList...)
 	warnings = append(warnings, videoWarnings...)
 
+	// MountedDevices holds the mount manager's volume database: volume-GUID
+	// symbolic links and per-volume unique-id blobs (MBR disk signature +
+	// partition offset, or GPT partition GUID). Boot-time anti-cheat and disk
+	// tools read it, and the volume GUIDs are a stable machine fingerprint, so
+	// they must carry the spoofed identity. MBR signatures are patched on disk
+	// too, or the next reboot reverts them.
+	mountChangesList, mountWarnings := applyMountedDevicesSpoof(report, st)
+	changes = append(changes, mountChangesList...)
+	warnings = append(warnings, mountWarnings...)
+
 	// Volume serials live in the boot sector, not the registry; anti-cheat
 	// and disk tools read them through the volume API.
 	for _, v := range report.Storage.Volumes {
@@ -202,6 +213,45 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 		}
 	}
 
+	// MountedDevices: the planner is pure, so running it against the current
+	// enumeration reproduces apply's plan exactly. The value names contain
+	// backslashes, so the generic describe() (which splits at the last
+	// backslash) cannot read them back — the current blob is already in each
+	// record's OldData, so the change is reported directly.
+	if vals := enumerateMountedDevices(); len(vals) > 0 {
+		for _, rec := range planMountedDevices(vals, report.Identifiers.MachineGUID) {
+			changes = append(changes, Change{
+				Target: "registry",
+				Key:    mountedDevicesRoot + `\` + rec.Name,
+				Type:   "BINARY",
+				Old:    fmt.Sprintf("(binary, %d bytes)%s", len(rec.OldData)/2, renameNote(rec)),
+				New:    rec.Data,
+			})
+		}
+		// On-disk MBR signature patches: report the current signature as Old.
+		sigMap := mountSigMap(vals, report.Identifiers.MachineGUID)
+		for n := 0; n < 64; n++ {
+			f, err := openPhysicalDrive(n)
+			if err != nil {
+				continue
+			}
+			sector, err := readBootSector(f)
+			f.Close()
+			if err != nil || len(sector) < mbrSigOff+mbrSigSize {
+				continue
+			}
+			old := binary.LittleEndian.Uint32(sector[mbrSigOff : mbrSigOff+mbrSigSize])
+			newSig, ok := sigMap[old]
+			if !ok || newSig == old {
+				continue
+			}
+			changes = append(changes, Change{
+				Target: "disksig", Key: fmt.Sprintf("PhysicalDrive%d", n),
+				Old: fmt.Sprintf("%08X", old), New: fmt.Sprintf("%08X", newSig),
+			})
+		}
+	}
+
 	// Volume serials: read the boot sectors, never write.
 	for _, v := range report.Storage.Volumes {
 		serial := strings.ToUpper(strings.TrimSpace(v.Serial))
@@ -265,6 +315,12 @@ func (b *windowsBackend) Restore(st *State) ([]Change, []string, error) {
 		}
 		changes = append(changes, Change{Target: "volume", Key: d, New: "(restored " + old + ")"})
 	}
+	// MountedDevices volume-GUID renames, blob patches and on-disk MBR
+	// signatures are reverted from their persisted plans (not st.Backups, whose
+	// key format cannot represent the backslash-bearing value names).
+	mountChangesList, mountWarnings := restoreMountedDevices(st)
+	changes = append(changes, mountChangesList...)
+	warnings = append(warnings, mountWarnings...)
 	broadcastEnvChange()
 	return changes, warnings, nil
 }
@@ -429,6 +485,14 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 			items = append(items, verifyRegistryChange(c))
 		}
 	}
+
+	// MountedDevices: the planned volume-GUID renames, blob patches and
+	// on-disk MBR signatures were persisted in state at apply time; empty on
+	// older state files. Read back through the dedicated MountedDevices helper
+	// (the value names carry backslashes the generic reader cannot split).
+	mountItems, mountWarnings := verifyMountedDevices(st)
+	items = append(items, mountItems...)
+	warnings = append(warnings, mountWarnings...)
 
 	// 3. Volume serials, read back from the boot sectors.
 	for _, v := range r.Storage.Volumes {
@@ -777,6 +841,323 @@ func applyVideoSpoof(r *model.Report, st *State) ([]Change, []string) {
 		}
 	}
 	return changes, warnings
+}
+
+// ---------------------------------------------------------------------------
+// MountedDevices: volume-GUID renames + MBR disk-signature blobs
+// ---------------------------------------------------------------------------
+
+// enumerateMountedDevices reads every BINARY value of HKLM\SYSTEM\MountedDevices.
+// The value names contain backslashes (e.g. `\??\C:`), so the generic
+// splitRegistryPath helper cannot address them — the key is opened directly and
+// each value read by name. An absent key (a system with no mounted volumes) is
+// normal and yields nothing.
+func enumerateMountedDevices() []MountValueInput {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\MountedDevices`, registry.QUERY_VALUE)
+	if err != nil {
+		return nil
+	}
+	defer k.Close()
+	names, err := k.ReadValueNames(-1)
+	if err != nil {
+		return nil
+	}
+	var out []MountValueInput
+	for _, name := range names {
+		blob, _, err := k.GetBinaryValue(name)
+		if err != nil {
+			continue // non-BINARY value; the planner only rewrites blobs
+		}
+		out = append(out, MountValueInput{Name: name, Data: blob})
+	}
+	return out
+}
+
+// openPhysicalDrive opens \\.\PhysicalDriveN for raw read/write. Requires admin.
+// The device name keeps its canonical casing (PhysicalDriveN is not a DOS drive
+// letter, so it must not be upper-cased like openVolume does).
+func openPhysicalDrive(index int) (*os.File, error) {
+	name := fmt.Sprintf(`\\.\PhysicalDrive%d`, index)
+	pathPtr, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, err
+	}
+	h, _, errr := procCreateFile.Call(
+		uintptr(unsafe.Pointer(pathPtr)),
+		genericRead|genericWrite,
+		fileShareRead|fileShareWrite,
+		0,
+		openExisting,
+		fileAttrNormal,
+		0,
+	)
+	if h == ^uintptr(0) || h == 0 {
+		return nil, fmt.Errorf("CreateFile(%s): %w", name, errr)
+	}
+	return os.NewFile(h, name), nil
+}
+
+// applyMountedDevicesSpoof rewrites the mount manager's volume database: it
+// renames volume-GUID links, patches MBR disk-signature blobs in the registry
+// AND on disk, and leaves GPT blobs alone. The plan is persisted in st so
+// restore can revert it and verify can read it back.
+func applyMountedDevicesSpoof(r *model.Report, st *State) ([]Change, []string) {
+	vals := enumerateMountedDevices()
+	if len(vals) == 0 {
+		return nil, nil
+	}
+	recs := planMountedDevices(vals, r.Identifiers.MachineGUID)
+	if len(recs) == 0 {
+		return nil, nil
+	}
+	st.MountSpoofed = recs
+	var changes []Change
+	var warnings []string
+
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\MountedDevices`, registry.SET_VALUE|registry.QUERY_VALUE)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("MountedDevices: %v", err)}
+	}
+	defer k.Close()
+
+	for _, rec := range recs {
+		blob, err := hex.DecodeString(rec.Data)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("MountedDevices %s: %v", rec.Name, err))
+			continue
+		}
+		if err := k.SetBinaryValue(rec.Name, blob); err != nil {
+			warnings = append(warnings, fmt.Sprintf("MountedDevices %s: %v", rec.Name, err))
+			continue
+		}
+		// A rename is write-new-name + delete-old-name; x/sys has no rename.
+		if rec.OldName != "" && rec.OldName != rec.Name {
+			if err := k.DeleteValue(rec.OldName); err != nil && err != registry.ErrNotExist {
+				warnings = append(warnings, fmt.Sprintf("MountedDevices delete %s: %v", rec.OldName, err))
+			}
+		}
+		changes = append(changes, Change{Target: "registry", Key: mountedDevicesRoot + `\` + rec.Name, Type: "BINARY", New: rec.Data})
+	}
+
+	sigChanges, sigWarnings := applyDiskSigPatches(vals, r.Identifiers.MachineGUID, st)
+	changes = append(changes, sigChanges...)
+	warnings = append(warnings, sigWarnings...)
+	return changes, warnings
+}
+
+// applyDiskSigPatches rewrites the on-disk MBR signature (sector 0, offset
+// 0x1B8) of every physical disk whose signature appears among the enumerated
+// MountedDevices values. partmgr rebuilds each volume's unique id from the
+// disk's signature at every boot, so without this the registry-only signature
+// spoof would be reverted at the next reboot and the volume treated as new.
+// Backups are recorded in st.DiskSigSpoofed.
+func applyDiskSigPatches(vals []MountValueInput, seed string, st *State) ([]Change, []string) {
+	sigMap := mountSigMap(vals, seed)
+	if len(sigMap) == 0 {
+		return nil, nil // no MBR volumes on this system
+	}
+	var changes []Change
+	var warnings []string
+	for n := 0; n < 64; n++ {
+		f, err := openPhysicalDrive(n)
+		if err != nil {
+			continue // no such drive or no access; physical-drive numbers are dense
+		}
+		sector, err := readBootSector(f)
+		if err != nil {
+			f.Close()
+			warnings = append(warnings, fmt.Sprintf("PhysicalDrive%d: %v", n, err))
+			continue
+		}
+		if len(sector) < mbrSigOff+mbrSigSize {
+			f.Close()
+			continue
+		}
+		old := binary.LittleEndian.Uint32(sector[mbrSigOff : mbrSigOff+mbrSigSize])
+		newSig, ok := sigMap[old]
+		if !ok || newSig == old {
+			f.Close()
+			continue
+		}
+		if st != nil {
+			st.DiskSigSpoofed = append(st.DiskSigSpoofed, DiskSigRecord{
+				DriveIndex: n,
+				OldSig:     fmt.Sprintf("%08X", old),
+				NewSig:     fmt.Sprintf("%08X", newSig),
+			})
+		}
+		binary.LittleEndian.PutUint32(sector[mbrSigOff:mbrSigOff+mbrSigSize], newSig)
+		if err := writeBootSector(f, sector); err != nil {
+			warnings = append(warnings, fmt.Sprintf("PhysicalDrive%d: %v", n, err))
+		} else {
+			changes = append(changes, Change{
+				Target: "disksig", Key: fmt.Sprintf("PhysicalDrive%d", n),
+				Old: fmt.Sprintf("%08X", old), New: fmt.Sprintf("%08X", newSig),
+			})
+		}
+		f.Close()
+	}
+	return changes, warnings
+}
+
+// restoreMountedDevices reverts the MountedDevices rewrite from the persisted
+// plan: renamed values get their old name and blob back, patched blobs get the
+// original bytes back. On-disk MBR signatures are reverted from st.DiskSigSpoofed.
+func restoreMountedDevices(st *State) ([]Change, []string) {
+	var changes []Change
+	var warnings []string
+	if len(st.MountSpoofed) == 0 && len(st.DiskSigSpoofed) == 0 {
+		return nil, nil
+	}
+
+	if len(st.MountSpoofed) > 0 {
+		k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\MountedDevices`, registry.SET_VALUE|registry.QUERY_VALUE)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("MountedDevices restore: %v", err))
+		} else {
+			for _, rec := range st.MountSpoofed {
+				name := rec.Name
+				if rec.OldName != "" {
+					name = rec.OldName
+				}
+				blob, err := hex.DecodeString(rec.OldData)
+				if err != nil {
+					warnings = append(warnings, fmt.Sprintf("MountedDevices %s: %v", name, err))
+					continue
+				}
+				if err := k.SetBinaryValue(name, blob); err != nil {
+					warnings = append(warnings, fmt.Sprintf("MountedDevices %s: %v", name, err))
+					continue
+				}
+				// Undo a rename by removing the new name (the old name is back).
+				if rec.OldName != "" && rec.OldName != rec.Name {
+					if err := k.DeleteValue(rec.Name); err != nil && err != registry.ErrNotExist {
+						warnings = append(warnings, fmt.Sprintf("MountedDevices delete %s: %v", rec.Name, err))
+					}
+				}
+				changes = append(changes, Change{Target: "registry", Key: mountedDevicesRoot + `\` + name, Type: "BINARY", New: "(restored)"})
+			}
+			k.Close()
+		}
+	}
+
+	for _, d := range st.DiskSigSpoofed {
+		f, err := openPhysicalDrive(d.DriveIndex)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("PhysicalDrive%d: %v", d.DriveIndex, err))
+			continue
+		}
+		sector, err := readBootSector(f)
+		if err != nil {
+			f.Close()
+			warnings = append(warnings, fmt.Sprintf("PhysicalDrive%d: %v", d.DriveIndex, err))
+			continue
+		}
+		if len(sector) >= mbrSigOff+mbrSigSize {
+			if old, err := strconv.ParseUint(d.OldSig, 16, 32); err == nil {
+				binary.LittleEndian.PutUint32(sector[mbrSigOff:mbrSigOff+mbrSigSize], uint32(old))
+				if err := writeBootSector(f, sector); err != nil {
+					warnings = append(warnings, fmt.Sprintf("PhysicalDrive%d: %v", d.DriveIndex, err))
+				} else {
+					changes = append(changes, Change{Target: "disksig", Key: fmt.Sprintf("PhysicalDrive%d", d.DriveIndex), New: "(restored " + d.OldSig + ")"})
+				}
+			}
+		}
+		f.Close()
+	}
+	return changes, warnings
+}
+
+// renameNote renders a short ", renamed from X" suffix for a dry-run change,
+// or "" when the value keeps its name. Used to surface volume-GUID renames.
+func renameNote(rec MountRecord) string {
+	if rec.OldName != "" && rec.OldName != rec.Name {
+		return fmt.Sprintf(", renamed from %s", rec.OldName)
+	}
+	return ""
+}
+
+// openMountedDevices opens HKLM\SYSTEM\MountedDevices with the given access.
+// The value names contain backslashes (e.g. `\??\C:`), so the generic
+// splitRegistryPath / readRegistryReadOnly helpers — which split at the last
+// backslash — cannot address them; every MountedDevices read/write goes through
+// this key directly.
+func openMountedDevices(access uint32) (registry.Key, error) {
+	return registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\MountedDevices`, access)
+}
+
+// readMountValue reads one BINARY value of an open MountedDevices key and
+// returns it as an uppercase-hex string (the representation Change uses).
+func readMountValue(k registry.Key, name string) (string, error) {
+	blob, _, err := k.GetBinaryValue(name)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(blob), nil
+}
+
+// verifyMountedDevices reads the planned MountedDevices values back and
+// compares them with the applied state, plus the on-disk MBR signatures.
+func verifyMountedDevices(st *State) ([]VerifyItem, []string) {
+	var items []VerifyItem
+	var warnings []string
+	if len(st.MountSpoofed) > 0 {
+		k, err := openMountedDevices(registry.QUERY_VALUE)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("MountedDevices verify: %v", err))
+		} else {
+			for _, rec := range st.MountSpoofed {
+				item := VerifyItem{Check: "registry " + mountedDevicesRoot + `\` + rec.Name, Expected: rec.Data}
+				val, err := readMountValue(k, rec.Name)
+				switch {
+				case err != nil:
+					item.Status = "missing"
+					item.Detail = err.Error()
+				case !strings.EqualFold(val, rec.Data):
+					item.Status = "mismatch"
+					item.Actual = summarizeActual(val)
+				default:
+					item.Status = "ok"
+				}
+				items = append(items, item)
+			}
+			k.Close()
+		}
+	}
+	for _, d := range st.DiskSigSpoofed {
+		item := VerifyItem{Check: fmt.Sprintf("disksig PhysicalDrive%d", d.DriveIndex), Expected: d.NewSig}
+		f, err := openPhysicalDrive(d.DriveIndex)
+		if err != nil {
+			item.Status = "skipped"
+			item.Detail = "cannot open physical drive (administrator required?): " + err.Error()
+			items = append(items, item)
+			continue
+		}
+		sector, err := readBootSector(f)
+		f.Close()
+		if err != nil {
+			item.Status = "skipped"
+			item.Detail = err.Error()
+			items = append(items, item)
+			continue
+		}
+		if len(sector) < mbrSigOff+mbrSigSize {
+			item.Status = "skipped"
+			item.Detail = "sector too short for an MBR signature"
+			items = append(items, item)
+			continue
+		}
+		got := fmt.Sprintf("%08X", binary.LittleEndian.Uint32(sector[mbrSigOff:mbrSigOff+mbrSigSize]))
+		if got != d.NewSig {
+			item.Status = "mismatch"
+			item.Actual = got
+			items = append(items, item)
+			continue
+		}
+		item.Status = "ok"
+		items = append(items, item)
+	}
+	return items, warnings
 }
 
 // enumerateEnumInstances walks the persistent PnP Enum tree (USB, USBSTOR,

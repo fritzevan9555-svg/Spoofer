@@ -44,6 +44,15 @@ type State struct {
 	// verify can read every device-instance name back. Empty on state files
 	// created before Enum spoofing existed.
 	EnumSpoofed []EnumRecord `json:"enumSpoofed,omitempty"`
+	// MountSpoofed records what the MountedDevices rewrite wrote (volume-GUID
+	// renames and MBR disk-signature blobs), so restore can put every value
+	// back and verify can read every written blob back. Empty on state files
+	// created before MountedDevices spoofing existed.
+	MountSpoofed []MountRecord `json:"mountSpoofed,omitempty"`
+	// DiskSigSpoofed records the on-disk MBR signature patches (physical-drive
+	// index -> original signature), so restore can revert them. Empty on state
+	// files created before disk-signature patching existed.
+	DiskSigSpoofed []DiskSigRecord `json:"diskSigSpoofed,omitempty"`
 }
 
 // Engine applies and restores spoof profiles.
