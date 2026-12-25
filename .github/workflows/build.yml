@@ -118,6 +118,18 @@ jobs:
         run: |
           go build -o out/drvtest.exe ./cmd/drvtest
           ./out/drvtest.exe -sys out/spoofdrv-test.sys
+      # Keep the exact binaries the loader saw: when a stage fails on the
+      # runner, the artifact is the only way to disassemble what actually ran.
+      - name: Upload driver artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: driver-artifacts
+          path: |
+            out/spoofdrv-test.sys
+            out/spoofdrv_test.obj
+            out/ntoskrnl.dll
+            out/drvtest.exe
 
   build:
     needs: [test-ubuntu, test-windows, test-macos]
