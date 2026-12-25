@@ -86,7 +86,7 @@ Running `spoofer.exe` with **no arguments** opens an interactive menu when a ter
 - **GPU** — name, vendor, VRAM, driver version, clocks, video-BIOS version, plus the persistent per-adapter `Control\Video` cache
 - **RAM** — total, type, speed, per-module details
 - **NPU** — presence, name, TOPS
-- **Storage** — drive model, serial, firmware, capacity, media type, SMART health, NTFS/FAT **volume serials** (boot-sector patches, so `GetVolumeInformationW` reports the new value), the mount manager's **volume database** (`HKLM\SYSTEM\MountedDevices`: volume-GUID links renamed, MBR disk signatures and GPT partition GUIDs patched in the registry *and* on disk), and the on-disk **GPT tables** (disk GUID + every partition GUID, primary and backup copies, CRC32s recomputed)
+- **Storage** — drive model, serial, firmware, capacity, media type, SMART health, NTFS/FAT/exFAT **volume serials** (boot-sector patches, so `GetVolumeInformationW` reports the new value; exFAT boot-region checksums recomputed), the mount manager's **volume database** (`HKLM\SYSTEM\MountedDevices`: volume-GUID links renamed, MBR disk signatures and GPT partition GUIDs patched in the registry *and* on disk), and the on-disk **GPT tables** (disk GUID + every partition GUID, primary and backup copies, CRC32s recomputed)
 - **Motherboard / BIOS / TPM** — vendor, model, versions, serials, Secure Boot
 - **PCIe** — device list with vendor/class
 - **Power** — PSU wattage/efficiency, rails, fans, battery
@@ -144,7 +144,7 @@ Vanguard's kernel driver fingerprints the machine when it loads **at boot**, so 
 The Windows backend uses only long-stable Win32 APIs — the registry (`golang.org/x/sys/windows/registry`), `SendMessageTimeoutW`, `CreateFileW`/`ReadFile`/`WriteFile` for boot-sector patching, `GetVolumeInformationW`, and WMI over OLE (`WmiMonitorID` via `go-ole` directly, because struct binding panics on some VM/RDP providers). No version-gated APIs are used:
 
 - **Windows 10** (all supported builds) and **Windows 11**, x64 and ARM64.
-- Volume-serial patching works for NTFS, FAT32 and FAT12/16; exFAT keeps its serial in a directory entry and is skipped.
+- Volume-serial patching works for NTFS, FAT32, FAT12/16 and exFAT. exFAT (serial at boot-sector offset 0x64, layout and checksum verified against the Linux kernel's `fs/exfat` and relan/exfat) additionally gets its 12-sector boot-region checksum recomputed on every patch, so Windows never rejects the volume for a stale checksum.
 - Boot-sector layouts verified against the ReactOS NTFS/fastfat drivers and Wine's `kernelbase` (all little-endian, reported verbatim — no half-swapping).
 
 ## Web dashboard
@@ -195,7 +195,6 @@ Spoofer changes everything a write can change — but some surfaces are regenera
 - **PnP Enum instance paths.** The volatile `HKLM\HARDWARE` device tree is rebuilt every boot from the persistent `Enum` tree, whose `FriendlyName` values Spoofer rewrites (USB by VID/PID, disks by verified model) so Device Manager and `Win32_PnPEntity` names match the spoofed report. The instance *paths* themselves — which embed the real serial / port identity — are not rewritten: that would mean moving `Enum` keys in lockstep with their `Control` subkeys, deliberately left out as risky.
 - **CPU identity reverts at reboot.** The kernel rebuilds `HKLM\HARDWARE\...\CentralProcessor` from CPUID every boot — it has no persistent counterpart (the BIOS subtree does, via `SystemInformation`). The spoofed CPU name lives there until the next reboot; `verify` detects a reboot and downgrades those checks to informational skips instead of false failures. Kernel anti-cheats read CPUID directly anyway, so nothing persistent is lost.
 - **Raw firmware paths.** SMBIOS strings pulled directly from flash, CPUID microcode features, TPM NV storage, and hardware serials fetched via passthrough IOCTLs (e.g. NVMe Identify) still report the real thing.
-- **exFAT volume serials** live in a directory entry, not the boot sector, and are skipped by the volume-serial patcher.
 - **RegisterProducts.** The per-product install records under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\RegisterProducts` — an install-history fingerprint some setup APIs and anti-cheats read — are not yet spoofed. No authoritative, reachable spec for the blob layout could be pinned down (ReactOS ships no `spsvc`, ShowKeyPlus only publishes releases, and code search tokenizes the camelCase term poorly), so rather than guess the format it is documented as a remaining surface.
 - **Volume serials reach API readers after a reboot.** The boot sector is patched immediately (and `spoofer verify` reads it back directly), but mounted-volume APIs like `GetVolumeInformationW` and `Win32_LogicalDisk` keep reporting the serial cached at mount time until the volume is remounted or the machine restarts.
 

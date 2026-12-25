@@ -185,7 +185,7 @@ type Volume struct {
 	CapacityGB float64 `json:"capacityGB"`
 	FreeGB     float64 `json:"freeGB"`
 	Label      string  `json:"label"`
-	Serial     string  `json:"serial,omitempty"` // NTFS/FAT volume serial, 8 hex chars (e.g. "A1B2C3D4")
+	Serial     string  `json:"serial,omitempty"` // NTFS/FAT/exFAT volume serial, 8 hex chars (e.g. "A1B2C3D4")
 }
 
 // Controller is a storage controller (SATA, NVMe, RAID...).

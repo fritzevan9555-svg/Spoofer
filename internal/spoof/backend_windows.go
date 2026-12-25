@@ -525,8 +525,8 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 			continue
 		}
 		sector, err := readBootSector(f)
-		f.Close()
 		if err != nil {
+			f.Close()
 			item.Status = "skipped"
 			item.Detail = err.Error()
 			items = append(items, item)
@@ -534,11 +534,32 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 		}
 		got, ok := parseVolumeSerial(sector)
 		if !ok {
+			f.Close()
 			item.Status = "skipped"
-			item.Detail = "unrecognized boot sector (exFAT or raw)"
+			item.Detail = "unrecognized boot sector (not NTFS/FAT/exFAT)"
 			items = append(items, item)
 			continue
 		}
+		// exFAT volumes: also verify the boot-region checksum. A stale
+		// checksum (e.g. left by a tool that patched the serial without
+		// recomputing) makes Windows refuse to mount the volume, so "ok"
+		// must mean the region still validates, not just the serial.
+		if isExFatSector(sector) {
+			if sectSize, szOK := exfatSectorSize(sector); szOK {
+				if region, rerr := readBootRegion(f, exfatBootSectors*sectSize); rerr == nil {
+					want, _ := exfatBootChecksum(region, sectSize)
+					stored := binary.LittleEndian.Uint32(region[(exfatBootSectors-1)*sectSize:])
+					if stored != want {
+						f.Close()
+						item.Status = "mismatch"
+						item.Actual = fmt.Sprintf("%s (checksum %08X, want %08X)", got, stored, want)
+						items = append(items, item)
+						continue
+					}
+				}
+			}
+		}
+		f.Close()
 		if got != serial {
 			item.Status = "mismatch"
 			item.Actual = got
@@ -1517,6 +1538,29 @@ func patchVolumeSerial(drive, serial string, st *State) (string, error) {
 	}
 	if err := writeVolumeSerial(sector, serial); err != nil {
 		return old, err
+	}
+	// exFAT's boot region spans 12 logical sectors and ends with the boot
+	// checksum replicated across sector 11; patching the serial invalidates
+	// it, so recompute over the whole region and write it back. Sector 0 has
+	// no checksum field of its own, so nothing else in the region changes.
+	if isExFatSector(sector) {
+		if sectSize, ok := exfatSectorSize(sector); ok {
+			region, err := readBootRegion(f, exfatBootSectors*sectSize)
+			if err != nil {
+				return old, err
+			}
+			copy(region, sector) // sector holds the patched first 512 bytes
+			if err := exfatWriteBootChecksum(region, sectSize); err != nil {
+				return old, err
+			}
+			if err := writeBootRegion(f, region); err != nil {
+				return old, err
+			}
+			return old, nil
+		}
+		// Bogus sector-size shift factor: the region layout is untrustworthy,
+		// so patch just the first sector and leave the (already invalid)
+		// checksum alone.
 	}
 	if err := writeBootSector(f, sector); err != nil {
 		return old, err

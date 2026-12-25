@@ -22,13 +22,19 @@ import (
 //	          (drive/head/signature bytes at 0x40-0x42).
 //	FAT12/16: "FAT12"/"FAT16" signature at 0x36, serial = 4-byte LE DWORD
 //	          at 0x27.
+//	exFAT:    "EXFAT   " signature at 0x03, serial = 4-byte LE DWORD at
+//	          0x64. The boot region (12 logical sectors, sector size from
+//	          the shift factor at 0x6C) ends with a checksum replicated
+//	          across sector 11, so patching the serial invalidates it and
+//	          the whole region must be recomputed (exfatWriteBootChecksum).
 //
 // All values are little-endian on disk and reported verbatim; no half
-// exchange happens anywhere. exFAT stores the serial in a directory entry
-// and is skipped. Patching the boot sector takes effect immediately for
-// newly opened volume handles; handles opened earlier keep the cached value
-// until remounted.
-// Offsets verified against ReactOS ntfs/fastfat and Wine kernelbase sources.
+// exchange happens anywhere. Patching the boot sector takes effect
+// immediately for newly opened volume handles; handles opened earlier keep
+// the cached value until remounted.
+// Offsets verified against ReactOS ntfs/fastfat and Wine kernelbase sources;
+// exFAT layout and checksum verified against the Linux kernel's fs/exfat
+// (exfat_raw.h, super.c, misc.c) and relan/exfat's mkfs/vbr.c.
 
 const (
 	ntfsSigOffset    = 0x03
@@ -40,6 +46,14 @@ const (
 	fatSerialSize    = 4
 	fat1216SerialOff = 0x27
 	bootSectorSize   = 512
+
+	exfatSig         = "EXFAT   "
+	exfatSigOffset   = 0x03
+	exfatSerialOff   = 0x64
+	exfatSectBitsOff = 0x6C // sector size = 1 << this byte (9-12 => 512-4096)
+	exfatBootSectors = 12   // boot region = 12 logical sectors (ECMA-167)
+	exfatMinSectBits = 9
+	exfatMaxSectBits = 12
 )
 
 // bootSectorLayout describes where a filesystem keeps its serial number.
@@ -61,6 +75,7 @@ var bootSectorLayouts = []bootSectorLayout{
 	{fat32SigOffset, "FAT32", fat32SerialOff, fatSerialSize},
 	{fat1216SigOffset, "FAT12", fat1216SerialOff, fatSerialSize},
 	{fat1216SigOffset, "FAT16", fat1216SerialOff, fatSerialSize},
+	{exfatSigOffset, exfatSig, exfatSerialOff, fatSerialSize},
 }
 
 // readBootSector reads the first sector of a volume.
@@ -86,6 +101,93 @@ func writeBootSector(f *os.File, sector []byte) error {
 	}
 	if err := f.Sync(); err != nil {
 		return fmt.Errorf("flush boot sector: %w", err)
+	}
+	return nil
+}
+
+// readBootRegion reads n bytes from the start of a volume. exFAT's boot
+// region spans 12 logical sectors (up to 48 KiB at 4 KiB sector size), so
+// the 512-byte boot-sector helpers do not cover it.
+func readBootRegion(f *os.File, n int) ([]byte, error) {
+	buf := make([]byte, n)
+	if _, err := f.ReadAt(buf, 0); err != nil {
+		return nil, fmt.Errorf("read boot region: %w", err)
+	}
+	return buf, nil
+}
+
+// writeBootRegion writes a boot region back at offset 0 and flushes it.
+func writeBootRegion(f *os.File, region []byte) error {
+	if _, err := f.WriteAt(region, 0); err != nil {
+		return fmt.Errorf("write boot region: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("flush boot region: %w", err)
+	}
+	return nil
+}
+
+// exfatSectorSize returns the logical sector size of an exFAT volume from
+// the sector-size shift factor at 0x6C (valid range 9-12, i.e. 512-4096).
+// The boot-sector field offsets are absolute within sector 0 regardless of
+// the sector size, so this is safe to call on a 512-byte read.
+func exfatSectorSize(sector []byte) (int, bool) {
+	if len(sector) <= exfatSectBitsOff {
+		return 0, false
+	}
+	bits := int(sector[exfatSectBitsOff])
+	if bits < exfatMinSectBits || bits > exfatMaxSectBits {
+		return 0, false
+	}
+	return 1 << bits, true
+}
+
+// isExFatSector reports whether a boot sector carries the exFAT signature.
+// Callers must check the signature before treating a sector as exFAT: the
+// sector-size shift byte at 0x6C can hold 9-12 in any filesystem's boot
+// sector, and the exFAT write path rewrites the 12-sector region (including
+// the checksum-replicated sector 11), which would clobber fields past the
+// first 512 bytes of a non-exFAT volume.
+func isExFatSector(sector []byte) bool {
+	return len(sector) >= exfatSigOffset+len(exfatSig) &&
+		string(sector[exfatSigOffset:exfatSigOffset+len(exfatSig)]) == exfatSig
+}
+
+// exfatBootChecksum computes the exFAT boot-region checksum: a byte-wise
+// rotate-and-add accumulation seeded at 0 over sectors 0 through 10, with
+// the vol_flags (0x6A-0x6B) and percent_in_use (0x70) bytes excluded —
+// Windows updates those at runtime without recomputing the checksum, which
+// is exactly why the format exempts them. Mirrors the Linux kernel's
+// exfat_calc_chksum32 (fs/exfat/misc.c) and relan/exfat's
+// exfat_vbr_start_checksum/exfat_vbr_add_checksum. Sector 0 has no checksum
+// field of its own (bytes 0x0B-0x3F must be zero), so sector 11 is the only
+// storage location.
+func exfatBootChecksum(region []byte, sectorSize int) (uint32, bool) {
+	if sectorSize < bootSectorSize || len(region) < exfatBootSectors*sectorSize {
+		return 0, false
+	}
+	var sum uint32
+	for i := 0; i < (exfatBootSectors-1)*sectorSize; i++ {
+		// The skipped offsets are absolute: sector 0 starts at 0 and is at
+		// least 512 bytes, so 0x6A/0x6B/0x70 always fall inside it.
+		if i == 0x6A || i == 0x6B || i == 0x70 {
+			continue
+		}
+		sum = ((sum << 31) | (sum >> 1)) + uint32(region[i])
+	}
+	return sum, true
+}
+
+// exfatWriteBootChecksum recomputes the boot-region checksum after the
+// region was modified and stores it: sector 11 holds the final value
+// replicated as little-endian DWORDs across the whole sector.
+func exfatWriteBootChecksum(region []byte, sectorSize int) error {
+	sum, ok := exfatBootChecksum(region, sectorSize)
+	if !ok {
+		return fmt.Errorf("boot region too short for a %d-byte sector size", sectorSize)
+	}
+	for i := (exfatBootSectors - 1) * sectorSize; i+4 <= len(region); i += 4 {
+		binary.LittleEndian.PutUint32(region[i:], sum)
 	}
 	return nil
 }
@@ -127,7 +229,7 @@ func parseVolumeSerial(sector []byte) (string, bool) {
 func writeVolumeSerial(sector []byte, serial string) error {
 	l, ok := findBootSectorLayout(sector)
 	if !ok {
-		return fmt.Errorf("unrecognized boot sector (not NTFS/FAT)")
+		return fmt.Errorf("unrecognized boot sector (not NTFS/FAT/exFAT)")
 	}
 	if len(serial) != 8 {
 		return fmt.Errorf("serial %q is not 8 hex chars", serial)
