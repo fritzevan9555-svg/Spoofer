@@ -67,9 +67,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path out | Out-Null
           zig version
-          zig cc -target x86_64-windows-gnu -shared -nostdlib -fno-builtin -Wl,--entry=DummyEntryPoint driver/ntstub.c -o out/ntoskrnl.dll
+          zig cc -target x86_64-windows-gnu -shared -nostdlib -fno-builtin '-Wl,--entry=DummyEntryPoint' driver/ntstub.c -o out/ntoskrnl.dll
           zig cc -target x86_64-windows-gnu -c driver/spoofdrv_test.c -o out/spoofdrv_test.obj -Wall -Wextra -O2
-          zig cc -target x86_64-windows-gnu -shared -nostdlib -Wl,--entry=DriverEntry out/spoofdrv_test.obj out/ntoskrnl.dll -o out/spoofdrv-test.sys
+          zig cc -target x86_64-windows-gnu -shared -nostdlib '-Wl,--entry=DriverEntry' out/spoofdrv_test.obj out/ntoskrnl.dll -o out/spoofdrv-test.sys
       - name: Fix import DLL name (ntoskrnl.dll -> ntoskrnl.exe)
         shell: pwsh
         run: |
