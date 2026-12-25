@@ -10,13 +10,10 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
+  test-ubuntu:
+    name: test (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps: &go-test-steps
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
@@ -27,8 +24,26 @@ jobs:
       - name: Test
         run: go test ./...
 
+  test-windows:
+    name: test (windows-latest)
+    runs-on: windows-latest
+    steps: *go-test-steps
+
+  # The macOS arm64 runner pool is small: when it is saturated, this leg is
+  # cancelled while still queued ("job was not acquired by Runner of type
+  # hosted") without executing a single step. That is infrastructure, not a
+  # code failure — the gate job below treats a cancelled macOS leg as
+  # non-blocking, while a macOS leg that runs and fails still fails the run.
+  test-macos:
+    name: test (macos-latest)
+    runs-on: macos-latest
+    steps: *go-test-steps
+
   build:
-    needs: test
+    needs: [test-ubuntu, test-windows, test-macos]
+    # Run the cross-builds even when the macOS leg was cancelled while queued;
+    # only a real test failure on any platform should skip the binaries.
+    if: ${{ !failure() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,3 +57,47 @@ jobs:
         with:
           name: spoofer-binaries
           path: dist/
+
+  # The repo-level status comes from this job, not the individual legs, so a
+  # macOS capacity flake can never turn a run red or skip the binaries again.
+  gate:
+    name: gate
+    needs: [test-ubuntu, test-windows, test-macos, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate results
+        env:
+          UBUNTU: ${{ needs.test-ubuntu.result }}
+          WINDOWS: ${{ needs.test-windows.result }}
+          MACOS: ${{ needs.test-macos.result }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          echo "test-ubuntu: $UBUNTU"
+          echo "test-windows: $WINDOWS"
+          echo "test-macos:   $MACOS"
+          echo "build:        $BUILD"
+          status=0
+          # Required: ubuntu, windows, and the binary build.
+          if [ "$UBUNTU" != "success" ]; then
+            echo "::error::test (ubuntu-latest) result: $UBUNTU"
+            status=1
+          fi
+          if [ "$WINDOWS" != "success" ]; then
+            echo "::error::test (windows-latest) result: $WINDOWS"
+            status=1
+          fi
+          if [ "$BUILD" != "success" ] && [ "$BUILD" != "skipped" ]; then
+            echo "::error::build result: $BUILD"
+            status=1
+          fi
+          # macOS: only a leg that actually ran and failed is blocking.
+          # "cancelled" while queued = runner capacity, "skipped" = a
+          # dependency never produced a result; both are non-blocking.
+          if [ "$MACOS" = "failure" ]; then
+            echo "::error::test (macos-latest) failed"
+            status=1
+          elif [ "$MACOS" != "success" ]; then
+            echo "::warning::test (macos-latest) result: $MACOS (likely runner capacity) — non-blocking"
+          fi
+          exit $status
