@@ -134,7 +134,15 @@ func mountSigMap(vals []MountValueInput, seed string) map[uint32]uint32 {
 // same profile always yields the same signature for a given old signature.
 func deriveMBRSig(seed string, old uint32) uint32 {
 	h := sha256.Sum256([]byte("mountsig:" + seed + "|" + fmt.Sprint(old)))
-	return binary.LittleEndian.Uint32(h[0:4])
+	s := binary.LittleEndian.Uint32(h[0:4])
+	if s == 0 {
+		// A zero disk signature is treated by Windows as "no signature" and
+		// regenerated at boot, which would revert the spoof. Force a nonzero
+		// value (only reachable in the astronomically rare case SHA-256 of the
+		// seed/old pair yields all-zero low bytes).
+		return 1
+	}
+	return s
 }
 
 // planMountedDevices derives the MountedDevices rewrite from the enumerated

@@ -93,6 +93,24 @@ func TestMountSigMap(t *testing.T) {
 	}
 }
 
+func TestDeriveMBRSig_NonZeroAndDeterministic(t *testing.T) {
+	// A zero signature is treated by Windows as "no signature" and regenerated
+	// at boot, so the derived signature must never be 0. Sweep a range of
+	// (seed, old) pairs to confirm the guard holds on the happy path.
+	for old := uint32(0); old < 1000; old++ {
+		for _, seed := range []string{"seed", "other", "", "machine-guid-xyz"} {
+			got := deriveMBRSig(seed, old)
+			if got == 0 {
+				t.Fatalf("deriveMBRSig(%q, %d) = 0, want non-zero", seed, old)
+			}
+		}
+	}
+	// Determinism: same inputs -> same output.
+	if deriveMBRSig("seed", 42) != deriveMBRSig("seed", 42) {
+		t.Errorf("deriveMBRSig not deterministic")
+	}
+}
+
 func TestPlanMountedDevices_RenamesVolumeGUIDs(t *testing.T) {
 	guid := "11111111-2222-3333-4444-555555555555"
 	vals := []MountValueInput{
