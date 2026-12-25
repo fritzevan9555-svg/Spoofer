@@ -42,6 +42,45 @@ jobs:
     continue-on-error: true
     steps: *go-test-steps
 
+  # The WDK-less driver toolchain (driver/*.c + zig cc + cmd/fiximport) is
+  # proven here on a real Windows loader: build the test .sys natively, then
+  # drive it through SCM install -> load (DriverEntry) -> IOCTL dispatch ->
+  # unload (DriverUnload) -> service delete. These are the same stages the
+  # production SMBIOS driver will go through.
+  driver-test:
+    name: driver (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          check-latest: false
+      - name: Download zig
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o zig.zip https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip
+          Expand-Archive -Path zig.zip -DestinationPath .
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:GITHUB_WORKSPACE\zig-x86_64-windows-0.17.1"
+      - name: Build test driver (zig cc, no WDK)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          zig version
+          zig cc -target x86_64-windows-gnu -shared -nostdlib -fno-builtin -Wl,--entry=DummyEntryPoint driver/ntstub.c -o out/ntoskrnl.dll
+          zig cc -target x86_64-windows-gnu -c driver/spoofdrv_test.c -o out/spoofdrv_test.obj -Wall -Wextra -O2
+          zig cc -target x86_64-windows-gnu -shared -nostdlib -Wl,--entry=DriverEntry out/spoofdrv_test.obj out/ntoskrnl.dll -o out/spoofdrv-test.sys
+      - name: Fix import DLL name (ntoskrnl.dll -> ntoskrnl.exe)
+        shell: pwsh
+        run: |
+          go build -o out/fiximport.exe ./cmd/fiximport
+          ./out/fiximport.exe -in out/spoofdrv-test.sys -rename ntoskrnl.dll=ntoskrnl.exe
+      - name: Run driver test (SCM install/load/IOCTL/unload)
+        shell: pwsh
+        run: |
+          go build -o out/drvtest.exe ./cmd/drvtest
+          ./out/drvtest.exe -sys out/spoofdrv-test.sys
+
   build:
     needs: [test-ubuntu, test-windows, test-macos]
     # Run the cross-builds even when the macOS leg was cancelled while queued;
@@ -65,7 +104,7 @@ jobs:
   # macOS capacity flake can never turn a run red or skip the binaries again.
   gate:
     name: gate
-    needs: [test-ubuntu, test-windows, test-macos, build]
+    needs: [test-ubuntu, test-windows, test-macos, build, driver-test]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -75,13 +114,15 @@ jobs:
           WINDOWS: ${{ needs.test-windows.result }}
           MACOS: ${{ needs.test-macos.result }}
           BUILD: ${{ needs.build.result }}
+          DRIVER: ${{ needs.driver-test.result }}
         run: |
           echo "test-ubuntu: $UBUNTU"
           echo "test-windows: $WINDOWS"
           echo "test-macos:   $MACOS"
           echo "build:        $BUILD"
+          echo "driver-test:  $DRIVER"
           status=0
-          # Required: ubuntu, windows, and the binary build.
+          # Required: ubuntu, windows, the binary build, and the driver test.
           if [ "$UBUNTU" != "success" ]; then
             echo "::error::test (ubuntu-latest) result: $UBUNTU"
             status=1
@@ -92,6 +133,10 @@ jobs:
           fi
           if [ "$BUILD" != "success" ] && [ "$BUILD" != "skipped" ]; then
             echo "::error::build result: $BUILD"
+            status=1
+          fi
+          if [ "$DRIVER" != "success" ]; then
+            echo "::error::driver (windows-latest) result: $DRIVER"
             status=1
           fi
           # macOS: only a leg that actually ran and failed is blocking.
