@@ -214,9 +214,9 @@ go test ./...                  # run tests
 Version stamping:
 
 ```
-VERSION=1.4.0 ./scripts/build.sh   # stamps the version into all release binaries
+VERSION=1.5.0 ./scripts/build.sh   # stamps the version into all release binaries
 # or manually:
-go build -ldflags "-X github.com/fritzevan9555-svg/spoofer/internal/cli.Version=1.4.0" -o spoofer .
+go build -ldflags "-X github.com/fritzevan9555-svg/spoofer/internal/cli.Version=1.5.0" -o spoofer .
 ```
 
 ## License
