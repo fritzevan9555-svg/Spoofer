@@ -15,9 +15,13 @@ import (
 // report lives in the filesystem's boot sector, not in the registry:
 //
 //	NTFS:     "NTFS" signature at 0x03, serial = 8-byte LE QWORD at 0x48
-//	          (checksum DWORD at 0x50). The API value is the low 32 bits,
-//	          reported verbatim (ReactOS ntfs volinfo.c truncates the
-//	          64-bit Vpb->SerialNumber to ULONG the same way).
+//	          (checksum DWORD at 0x50 — informational only: ReactOS ntfs,
+//	          Tuxera's ntfs-3g and the kernel's ntfs3 all declare the field
+//	          but never verify it at mount time, so patching the serial
+//	          without recomputing the checksum is safe). The API value is
+//	          the low 32 bits, reported verbatim (ReactOS ntfs volinfo.c
+//	          truncates the 64-bit Vpb->SerialNumber to ULONG the same
+//	          way).
 //	FAT32:    "FAT32" signature at 0x52, serial = 4-byte LE DWORD at 0x43
 //	          (drive/head/signature bytes at 0x40-0x42).
 //	FAT12/16: "FAT12"/"FAT16" signature at 0x36, serial = 4-byte LE DWORD

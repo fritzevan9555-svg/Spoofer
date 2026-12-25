@@ -16,7 +16,7 @@ func newSector(kind string, serial uint64) []byte {
 	case "NTFS":
 		copy(sec[ntfsSigOffset:], "NTFS")
 		binary.LittleEndian.PutUint64(sec[ntfsSerialOff:], serial)
-		binary.LittleEndian.PutUint32(sec[0x50:], 0x00000000) // checksum, must stay untouched
+		binary.LittleEndian.PutUint32(sec[0x50:], 0x00000000) // checksum: informational, never verified at mount (see header)
 	case "FAT32":
 		copy(sec[fat32SigOffset:], "FAT32")
 		sec[0x40] = 0x80 // drive number
