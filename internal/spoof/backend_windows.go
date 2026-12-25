@@ -252,6 +252,12 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 		}
 	}
 
+	// On-disk GPT tables: the same read-only plan apply runs — disk GUID and
+	// partition-GUID rewrites per GPT disk, reported instead of written.
+	gptDryChanges, gptDryWarnings := dryRunGPT(report.Identifiers.MachineGUID)
+	changes = append(changes, gptDryChanges...)
+	warnings = append(warnings, gptDryWarnings...)
+
 	// Volume serials: read the boot sectors, never write.
 	for _, v := range report.Storage.Volumes {
 		serial := strings.ToUpper(strings.TrimSpace(v.Serial))
@@ -321,6 +327,10 @@ func (b *windowsBackend) Restore(st *State) ([]Change, []string, error) {
 	mountChangesList, mountWarnings := restoreMountedDevices(st)
 	changes = append(changes, mountChangesList...)
 	warnings = append(warnings, mountWarnings...)
+	// On-disk GPT tables are reverted from their persisted records.
+	gptChangesList, gptWarnings := restoreGPTSpoof(st)
+	changes = append(changes, gptChangesList...)
+	warnings = append(warnings, gptWarnings...)
 	broadcastEnvChange()
 	return changes, warnings, nil
 }
@@ -493,6 +503,12 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 	mountItems, mountWarnings := verifyMountedDevices(st)
 	items = append(items, mountItems...)
 	warnings = append(warnings, mountWarnings...)
+
+	// GPT: the on-disk disk/partition GUID rewrites were persisted in state at
+	// apply time; empty on older state files. Read back from the raw disk.
+	gptItems, gptWarnings := verifyGPTSpoof(st)
+	items = append(items, gptItems...)
+	warnings = append(warnings, gptWarnings...)
 
 	// 3. Volume serials, read back from the boot sectors.
 	for _, v := range r.Storage.Volumes {
@@ -899,49 +915,59 @@ func openPhysicalDrive(index int) (*os.File, error) {
 
 // applyMountedDevicesSpoof rewrites the mount manager's volume database: it
 // renames volume-GUID links, patches MBR disk-signature blobs in the registry
-// AND on disk, and leaves GPT blobs alone. The plan is persisted in st so
-// restore can revert it and verify can read it back.
+// AND on disk, and patches GPT partition-GUID blobs in the registry in
+// lockstep with the on-disk GPT table. The plan is persisted in st so restore
+// can revert it and verify can read it back. The registry half is skipped when
+// there is nothing to rewrite; the on-disk halves (MBR signatures, GPT tables)
+// always run, since a disk's own GUIDs are fingerprints even with no mounted
+// volume to keep consistent.
 func applyMountedDevicesSpoof(r *model.Report, st *State) ([]Change, []string) {
-	vals := enumerateMountedDevices()
-	if len(vals) == 0 {
-		return nil, nil
-	}
-	recs := planMountedDevices(vals, r.Identifiers.MachineGUID)
-	if len(recs) == 0 {
-		return nil, nil
-	}
-	st.MountSpoofed = recs
 	var changes []Change
 	var warnings []string
 
-	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\MountedDevices`, registry.SET_VALUE|registry.QUERY_VALUE)
-	if err != nil {
-		return nil, []string{fmt.Sprintf("MountedDevices: %v", err)}
-	}
-	defer k.Close()
-
-	for _, rec := range recs {
-		blob, err := hex.DecodeString(rec.Data)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("MountedDevices %s: %v", rec.Name, err))
-			continue
-		}
-		if err := k.SetBinaryValue(rec.Name, blob); err != nil {
-			warnings = append(warnings, fmt.Sprintf("MountedDevices %s: %v", rec.Name, err))
-			continue
-		}
-		// A rename is write-new-name + delete-old-name; x/sys has no rename.
-		if rec.OldName != "" && rec.OldName != rec.Name {
-			if err := k.DeleteValue(rec.OldName); err != nil && err != registry.ErrNotExist {
-				warnings = append(warnings, fmt.Sprintf("MountedDevices delete %s: %v", rec.OldName, err))
+	vals := enumerateMountedDevices()
+	if len(vals) > 0 {
+		recs := planMountedDevices(vals, r.Identifiers.MachineGUID)
+		if len(recs) > 0 {
+			st.MountSpoofed = recs
+			k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\MountedDevices`, registry.SET_VALUE|registry.QUERY_VALUE)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("MountedDevices: %v", err))
+			} else {
+				for _, rec := range recs {
+					blob, err := hex.DecodeString(rec.Data)
+					if err != nil {
+						warnings = append(warnings, fmt.Sprintf("MountedDevices %s: %v", rec.Name, err))
+						continue
+					}
+					if err := k.SetBinaryValue(rec.Name, blob); err != nil {
+						warnings = append(warnings, fmt.Sprintf("MountedDevices %s: %v", rec.Name, err))
+						continue
+					}
+					// A rename is write-new-name + delete-old-name; x/sys has no rename.
+					if rec.OldName != "" && rec.OldName != rec.Name {
+						if err := k.DeleteValue(rec.OldName); err != nil && err != registry.ErrNotExist {
+							warnings = append(warnings, fmt.Sprintf("MountedDevices delete %s: %v", rec.OldName, err))
+						}
+					}
+					changes = append(changes, Change{Target: "registry", Key: mountedDevicesRoot + `\` + rec.Name, Type: "BINARY", New: rec.Data})
+				}
+				k.Close()
 			}
 		}
-		changes = append(changes, Change{Target: "registry", Key: mountedDevicesRoot + `\` + rec.Name, Type: "BINARY", New: rec.Data})
+
+		sigChanges, sigWarnings := applyDiskSigPatches(vals, r.Identifiers.MachineGUID, st)
+		changes = append(changes, sigChanges...)
+		warnings = append(warnings, sigWarnings...)
 	}
 
-	sigChanges, sigWarnings := applyDiskSigPatches(vals, r.Identifiers.MachineGUID, st)
-	changes = append(changes, sigChanges...)
-	warnings = append(warnings, sigWarnings...)
+	// On-disk GPT tables: partition GUIDs (+ disk GUIDs) rewritten on every
+	// GPT disk, primary and backup copies. The registry blobs above already
+	// carry the same new partition GUIDs (deriveGptPartGUID is shared), so
+	// the boot-time blob match against the patched table succeeds.
+	gptChanges, gptWarnings := applyGPTSpoof(r.Identifiers.MachineGUID, st)
+	changes = append(changes, gptChanges...)
+	warnings = append(warnings, gptWarnings...)
 	return changes, warnings
 }
 

@@ -53,6 +53,11 @@ type State struct {
 	// index -> original signature), so restore can revert them. Empty on state
 	// files created before disk-signature patching existed.
 	DiskSigSpoofed []DiskSigRecord `json:"diskSigSpoofed,omitempty"`
+	// GptSpoofed records the on-disk GPT rewrites (disk GUID + per-partition
+	// unique GUIDs, per physical drive), so restore can revert them and verify
+	// can read them back. Empty on state files created before GPT spoofing
+	// existed.
+	GptSpoofed []GptRecord `json:"gptSpoofed,omitempty"`
 }
 
 // Engine applies and restores spoof profiles.

@@ -37,8 +37,10 @@ import (
 //   - MBR blobs must ALSO be patched on disk (PhysicalDrive sector 0, offset
 //     0x1B8): partmgr rebuilds the unique id from the disk's signature at every
 //     boot, so a registry-only signature change is reverted at the next reboot
-//     and the volume is treated as new. GPT blobs are left untouched so they
-//     stay consistent with the (unpatched) on-disk GPT table.
+//     and the volume is treated as new. GPT blobs are patched in lockstep with
+//     the on-disk GPT partition table (gpt.go) — partmgr rebuilds a GPT
+//     volume's unique id from the partition GUID on disk, so disk and blob
+//     must carry the same new GUID or the volume is treated as new at boot.
 
 const (
 	mountedDevicesRoot = `HKLM\SYSTEM\MountedDevices`
@@ -148,14 +150,17 @@ func deriveMBRSig(seed string, old uint32) uint32 {
 // planMountedDevices derives the MountedDevices rewrite from the enumerated
 // values. Volume-GUID links are renamed to a deterministic GUID derived from
 // the old GUID and the machine seed; MBR blobs get a new disk signature derived
-// the same way so every volume of one disk shares it; GPT blobs are left alone
-// (their partition GUIDs live in the untouched on-disk GPT table).
+// the same way so every volume of one disk shares it; GPT blobs get their
+// partition GUID rewritten to the same value the on-disk GPT table will carry
+// (deriveGptPartGUID is the single source of truth for that mapping), so the
+// boot-time blob match against the patched table succeeds.
 //
 // The rename and the blob patch are independent: a volume-GUID link is renamed
 // even when its blob is GPT, and a drive-letter link is blob-patched without a
 // rename. Pure and unit-testable on every platform.
 func planMountedDevices(vals []MountValueInput, seed string) []MountRecord {
 	sigMap := mountSigMap(vals, seed)
+	partGUIDs := map[string]string{} // old GPT partition GUID -> new, cached per value
 
 	var recs []MountRecord
 	for _, v := range vals {
@@ -173,10 +178,22 @@ func planMountedDevices(vals []MountValueInput, seed string) []MountRecord {
 				newName = `\??\Volume{` + newGUID + `}`
 			}
 		}
-		// Patch MBR blobs; leave GPT/dynamic/unknown blobs untouched.
+		// Patch blobs: MBR signatures via the disk map, GPT partition GUIDs via
+		// the shared derivation; dynamic/unknown blobs stay untouched.
 		newData := v.Data
-		if kind == mountMBR {
+		switch kind {
+		case mountMBR:
 			newData = setMBRSigOverwrite(v.Data, sigMap[mbrSignature(v.Data)])
+		case mountGPT:
+			old := gptMountGUID(v.Data)
+			newGUID, ok := partGUIDs[old]
+			if !ok {
+				newGUID = deriveGptPartGUID(seed, old)
+				partGUIDs[old] = newGUID
+			}
+			if patched := patchGPTMountBlob(v.Data, newGUID); patched != nil {
+				newData = patched
+			}
 		}
 		// Skip values that would not change at all.
 		if newName == name && hex.EncodeToString(newData) == hex.EncodeToString(v.Data) {

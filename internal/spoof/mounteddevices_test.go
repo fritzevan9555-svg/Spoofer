@@ -15,12 +15,15 @@ func mbrBlob(sig uint32, startOff uint64) []byte {
 }
 
 func gptBlob(partGUID string) []byte {
-	b := []byte("DMIO:ID:")
-	g, err := hex.DecodeString(strings.ReplaceAll(partGUID, "-", ""))
-	if err != nil {
-		panic(err)
+	// Real Windows GPT unique-id blobs store the partition GUID mixed-endian
+	// (Data1/2/3 little-endian, Data4 verbatim) — the same form as .NET's
+	// Guid.ToByteArray — not in text order.
+	g, ok := gptGUIDBytes(partGUID)
+	if !ok {
+		panic("bad GUID " + partGUID)
 	}
-	return append(b, g...)
+	b := []byte("DMIO:ID:")
+	return append(b, g[:]...)
 }
 
 func TestClassifyMountBlob(t *testing.T) {
@@ -174,10 +177,11 @@ func TestPlanMountedDevices_DriveLetterPatchedNotRenamed(t *testing.T) {
 	}
 }
 
-func TestPlanMountedDevices_GPTBlobUntouchedButRenamed(t *testing.T) {
+func TestPlanMountedDevices_GPTBlobPatchedAndRenamed(t *testing.T) {
 	guid := "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+	partGUID := "01020304-0506-0708-090a-0b0c0d0e0f10"
 	vals := []MountValueInput{
-		{Name: `\??\Volume{` + guid + `}`, Data: gptBlob("01020304-0506-0708-090a-0b0c0d0e0f10")},
+		{Name: `\??\Volume{` + guid + `}`, Data: gptBlob(partGUID)},
 	}
 	recs := planMountedDevices(vals, "seed")
 	if len(recs) != 1 {
@@ -187,9 +191,46 @@ func TestPlanMountedDevices_GPTBlobUntouchedButRenamed(t *testing.T) {
 	if rec.OldName == "" {
 		t.Errorf("GPT volume GUID not renamed")
 	}
-	// GPT blob must be byte-identical (partition GUID lives in the GPT table).
-	if rec.Data != rec.OldData {
-		t.Errorf("GPT blob was modified:\n old=%s\n new=%s", rec.OldData, rec.Data)
+	// The 24-byte blob's partition GUID must be rewritten to the same value
+	// deriveGptPartGUID produces for the on-disk GPT table, so the boot-time
+	// blob match against the patched table succeeds.
+	data, _ := hex.DecodeString(rec.Data)
+	if got := gptMountGUID(data); got != strings.ToLower(deriveGptPartGUID("seed", partGUID)) {
+		t.Errorf("GPT blob partition GUID = %s, want %s", got, strings.ToLower(deriveGptPartGUID("seed", partGUID)))
+	}
+	// The "DMIO:ID:" prefix must survive.
+	if string(data[:8]) != "DMIO:ID:" {
+		t.Errorf("blob prefix clobbered: %q", data[:8])
+	}
+	// OldData must still hold the original blob for restore.
+	if rec.OldData != hex.EncodeToString(gptBlob(partGUID)) {
+		t.Errorf("OldData = %s, want %s", rec.OldData, hex.EncodeToString(gptBlob(partGUID)))
+	}
+}
+
+func TestPlanMountedDevices_GPTBlobDeterministicPerPartition(t *testing.T) {
+	// Two volumes on one disk share one partition GUID in their blobs; the
+	// plan must give both the same new GUID (the derivation is per old GUID,
+	// independent of which value it came from).
+	partGUID := "0a0b0c0d-0e0f-4010-8020-304050607080"
+	vals := []MountValueInput{
+		{Name: `\??\Volume{11111111-2222-3333-4444-555555555555}`, Data: gptBlob(partGUID)},
+		{Name: `\??\E:`, Data: gptBlob(partGUID)},
+	}
+	recs := planMountedDevices(vals, "seed")
+	if len(recs) != 2 {
+		t.Fatalf("got %d records, want 2", len(recs))
+	}
+	var got []string
+	for _, rec := range recs {
+		data, _ := hex.DecodeString(rec.Data)
+		got = append(got, gptMountGUID(data))
+	}
+	if got[0] != got[1] {
+		t.Errorf("same partition GUID mapped differently: %s vs %s", got[0], got[1])
+	}
+	if got[0] != strings.ToLower(deriveGptPartGUID("seed", partGUID)) {
+		t.Errorf("blob GUID = %s, want %s", got[0], strings.ToLower(deriveGptPartGUID("seed", partGUID)))
 	}
 }
 
