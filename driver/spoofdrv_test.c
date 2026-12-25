@@ -24,6 +24,8 @@
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_SPOOF_TEST_INFO \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_SPOOF_TEST_DUMP \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 #define SPOOF_TEST_PING_MAGIC 0x50544947u /* "PTIG" little-endian-ish */
 #define SPOOF_TEST_INFO_MAGIC 0x494e464fu /* "FINI" */
@@ -49,6 +51,24 @@ typedef struct _SPOOF_TEST_INFO {
     ULONG IOCTLCount;
     CHAR Name[16];
 } SPOOF_TEST_INFO, *PSPOOF_TEST_INFO;
+
+/*
+ * DUMP: runtime ground truth for the IRP/ISL layout investigation. Returns the
+ * raw bytes the driver actually read for the current stack location, the
+ * resolved DeviceIoControl fields, and the dispatch pointers, so a harness can
+ * tell apart "ISL layout wrong" from "dispatch never reached".
+ */
+typedef struct _SPOOF_TEST_DUMP {
+    ULONG Magic;             /* 0x00: distinct marker, e.g. "DUMP" */
+    ULONG ResolvedCode;      /* 0x04: IoControlCode as the driver read it */
+    ULONG InLen;             /* 0x08: InputBufferLength */
+    ULONG OutLen;            /* 0x0C: OutputBufferLength */
+    ULONG MajorFn;           /* 0x10: ISL MajorFunction byte (+ Minor<<8) */
+    ULONG _pad;              /* 0x14 */
+    ULONG_PTR IslPtr;        /* 0x18: pointer the ISL was read from */
+    ULONG_PTR MfDevCtrl;     /* 0x20: DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] */
+    CHAR RawIsl[80];         /* 0x28: first 0x50 bytes of the ISL */
+} SPOOF_TEST_DUMP, *PSPOOF_TEST_DUMP;
 
 typedef struct _SPOOF_TEST_EXTENSION {
     ULONG Counter;
@@ -160,8 +180,83 @@ static NTSTATUS TestDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp)
         Info = sizeof(SPOOF_TEST_INFO);
         break;
     }
+    case IOCTL_SPOOF_TEST_DUMP: {
+        PSPOOF_TEST_DUMP Dump;
+        ULONG n;
+        if (OutLen < sizeof(SPOOF_TEST_DUMP)) {
+            Status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+        Dump = (PSPOOF_TEST_DUMP)Irp->AssociatedIrp.SystemBuffer;
+        Dump->Magic = 0x504d5544u; /* "DUM" + 'P'-ish marker */
+        Dump->ResolvedCode = IoControlCode;
+        Dump->InLen = InLen;
+        Dump->OutLen = OutLen;
+        Dump->MajorFn = (ULONG)Sl->MajorFunction | ((ULONG)Sl->MinorFunction << 8);
+        Dump->_pad = 0;
+        Dump->IslPtr = (ULONG_PTR)Sl;
+        Dump->MfDevCtrl = g_DriverObject
+            ? (ULONG_PTR)g_DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL]
+            : 0;
+        /* Copy the first 0x50 ISL bytes verbatim. The buffer is 80 bytes, so
+         * bound the copy by both to stay safe against a short OutLen. */
+        for (n = 0; n < sizeof(Dump->RawIsl); n++) {
+            Dump->RawIsl[n] = ((const CHAR *)Sl)[n];
+        }
+        Info = sizeof(SPOOF_TEST_DUMP);
+        break;
+    }
     default:
-        Status = STATUS_INVALID_DEVICE_REQUEST;
+        /*
+         * Unmatched IOCTL code — diagnostic path. Two sub-cases:
+         *
+         *  1. The caller asked for a dump-sized output buffer (OutLen >= 120).
+         *     METHOD_BUFFERED sizes the system buffer max(In, Out), so it is
+         *     valid here. Fill it with what the driver actually read (the
+         *     resolved IoControlCode, the ISL pointer, the raw ISL bytes) and
+         *     answer SUCCESS with Information = sizeof(dump).
+         *
+         *     Returning SUCCESS here is ESSENTIAL, not cosmetic: the I/O
+         *     manager copies the system buffer back to the user buffer only on
+         *     a non-error status (IopCompleteRequest gates the copy on
+         *     !NT_ERROR(IoStatus.Status); ReactOS ntoskrnl/io/iomgr/irp.c).
+         *     If this branch returned STATUS_INVALID_DEVICE_REQUEST, the
+         *     diagnostic would be written to the system buffer and then thrown
+         *     away, and the harness could not tell "dispatch reached but the
+         *     code arrived corrupted" from "dispatch never reached". With
+         *     SUCCESS, a matched DUMP request that still lands here proves the
+         *     switch comparison itself failed, and ResolvedCode/RawIsl show
+         *     exactly what the driver read instead.
+         *
+         *  2. The caller did NOT ask for a dump buffer (e.g. the stage-5 PING,
+         *     whose 8-byte output buffer cannot hold the dump). There is
+         *     nowhere to put the diagnostic and the copy-back is suppressed by
+         *     the error status anyway, so just answer with the truthful
+         *     STATUS_INVALID_DEVICE_REQUEST ("Incorrect function"). The
+         *     harness distinguishes the two sub-cases by whether the stage-4b
+         *     DUMP request (120-byte buffer) succeeded.
+         */
+        if (OutLen >= sizeof(SPOOF_TEST_DUMP)) {
+            PSPOOF_TEST_DUMP Dump = (PSPOOF_TEST_DUMP)Irp->AssociatedIrp.SystemBuffer;
+            ULONG n;
+            Dump->Magic = 0x4445464cu; /* "DFLT" — fell through to default */
+            Dump->ResolvedCode = IoControlCode;
+            Dump->InLen = InLen;
+            Dump->OutLen = OutLen;
+            Dump->MajorFn = (ULONG)Sl->MajorFunction | ((ULONG)Sl->MinorFunction << 8);
+            Dump->_pad = 0;
+            Dump->IslPtr = (ULONG_PTR)Sl;
+            Dump->MfDevCtrl = g_DriverObject
+                ? (ULONG_PTR)g_DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL]
+                : 0;
+            for (n = 0; n < sizeof(Dump->RawIsl); n++) {
+                Dump->RawIsl[n] = ((const CHAR *)Sl)[n];
+            }
+            Info = sizeof(SPOOF_TEST_DUMP);
+            /* Status stays STATUS_SUCCESS on purpose — see comment above. */
+        } else {
+            Status = STATUS_INVALID_DEVICE_REQUEST;
+        }
         break;
     }
 

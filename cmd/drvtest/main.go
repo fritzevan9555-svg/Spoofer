@@ -34,9 +34,12 @@ const (
 	ioctlPing = (0x22 << 16) | (0x800 << 2)
 	ioctlEcho = (0x22 << 16) | (0x801 << 2)
 	ioctlInfo = (0x22 << 16) | (0x802 << 2)
+	ioctlDump = (0x22 << 16) | (0x803 << 2)
 
 	pingMagic = 0x50544947
 	infoMagic = 0x494e464f
+	dumpMagic = 0x504d5544 // "DUMP" case matched: dispatch + code + layout all fine
+	dfltMagic = 0x4445464c // "DFLT" case: dispatch reached but switch fell through
 )
 
 // Mirror of the C structs in spoofdrv_test.c. All fields are 4-byte aligned
@@ -57,6 +60,20 @@ type infoBuf struct {
 	Version    uint32
 	IOCTLCount uint32
 	Name       [16]byte
+}
+
+// dumpBuf mirrors SPOOF_TEST_DUMP. Field offsets must match the C struct
+// exactly (all 8-byte aligned after the first four ULONGs).
+type dumpBuf struct {
+	Magic        uint32
+	ResolvedCode uint32
+	InLen        uint32
+	OutLen       uint32
+	MajorFn      uint32
+	_pad         uint32
+	IslPtr       uint64
+	MfDevCtrl    uint64
+	RawIsl       [80]byte
 }
 
 func main() {
@@ -92,6 +109,9 @@ func checkLayout() error {
 	}
 	if sz := unsafe.Sizeof(infoBuf{}); sz != 28 {
 		return fmt.Errorf("infoBuf size = %d, want 28", sz)
+	}
+	if sz := unsafe.Sizeof(dumpBuf{}); sz != 120 {
+		return fmt.Errorf("dumpBuf size = %d, want 120", sz)
 	}
 	return nil
 }
@@ -178,6 +198,39 @@ func run(sysAbs, service string) error {
 	}
 	defer windows.CloseHandle(h)
 	fmt.Println("stage 4: device \\\\.\\SpooferTest opened")
+
+	// Stage 4b: DUMP — runtime ground truth for the IRP/ISL layout. The request
+	// carries a 120-byte output buffer; the driver's default case answers
+	// SUCCESS (not an error) when it falls through, because the I/O manager only
+	// copies the system buffer back to user mode on a non-error status. Three
+	// outcomes, each pointing at a different fault:
+	//   - magic "DUMP": dispatch reached, code matched, layout self-consistent.
+	//   - magic "DFLT": dispatch reached but the switch fell through — the code
+	//     the driver read (ResolvedCode/RawIsl below) differs from what we sent.
+	//   - error:        dispatch never reached (wrong MajorFunction slot, or
+	//     IopInvalidDeviceRequest answered the IRP before our driver).
+	{
+		var db dumpBuf
+		var dret uint32
+		if err := ioctl(h, ioctlDump, 0, nil, unsafe.Sizeof(db), unsafe.Pointer(&db), &dret); err != nil {
+			fmt.Printf("stage 4b: DUMP failed: %v\n", err)
+			fmt.Println("stage 4b:   => dispatch NEVER reached (MajorFunction slot or I/O-manager path)")
+		} else if db.Magic == dfltMagic {
+			fmt.Printf("stage 4b: DUMP fell through (magic=0x%08X): driver read code=0x%08X, want 0x%08X\n",
+				db.Magic, db.ResolvedCode, ioctlDump)
+			fmt.Println("stage 4b:   => dispatch reached; IoControlCode arrived corrupted (ISL offset mismatch)")
+		} else {
+			fmt.Printf("stage 4b: DUMP magic=0x%08X resolvedCode=0x%08X (want 0x%08X) inLen=%d outLen=%d majorFn=0x%04X\n",
+				db.Magic, db.ResolvedCode, ioctlDump, db.InLen, db.OutLen, db.MajorFn)
+			fmt.Printf("stage 4b:   islPtr=0x%016X mfDevCtrl=0x%016X bytesReturned=%d\n",
+				db.IslPtr, db.MfDevCtrl, dret)
+			if db.Magic != dumpMagic {
+				fmt.Printf("stage 4b:   WARNING unexpected magic (want 0x%08X)\n", dumpMagic)
+			}
+		}
+		fmt.Printf("stage 4b:   rawIsl[0x00..0x2F]=%x\n", db.RawIsl[0:0x30])
+		fmt.Printf("stage 4b:   rawIsl[0x30..0x4F]=%x\n", db.RawIsl[0x30:0x50])
+	}
 
 	// Stage 5: PING — magic round-trip + monotonic counter, twice.
 	for want := uint32(1); want <= 2; want++ {

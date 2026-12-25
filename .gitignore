@@ -19,6 +19,7 @@ Thumbs.db
 
 # Local scratch
 *.local.json
+/out/
 
 # Tooling state
 .swarm/

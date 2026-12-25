@@ -318,11 +318,21 @@ typedef struct _IRP_X64 {
 } IRP_X64, *PIRP_X64;
 
 /* ---- IO_STACK_LOCATION (x64 layout) ----
- * MajorFunction @0, MinorFunction @1, Flags @2, Control @3,
- * then the parameters union @8 (8-byte aligned).
- * DeviceIoControl members use POINTER_ALIGNMENT (=8 on x64):
+ * Transcribed from the real Windows SDK km/wdm.h (10.0.16299) and cross-checked
+ * against ReactOS xdk/iotypes.h. MajorFunction @0, MinorFunction @1, Flags @2,
+ * Control @3, then the parameters union @8 (8-byte aligned; the DeviceIoControl
+ * members carry POINTER_ALIGNMENT = DECLSPEC_ALIGN(8) on x64):
  *   OutputBufferLength @ +0x08, InputBufferLength @ +0x10,
  *   IoControlCode @ +0x18, Type3InputBuffer @ +0x20.
+ *
+ * The tail matches the real SDK exactly: DeviceObject @0x30, FileObject @0x38,
+ * CompletionRoutine @0x40, Context @0x48 — sizeof 0x50. There is NO
+ * NextStackLocation field: "the next stack location down" is reached by pointer
+ * arithmetic (CurrentStackLocation - 1), per both ReactOS iofuncs.h and SDK
+ * wdm.h IoGetNextIrpStackLocation. An earlier revision of this header carried
+ * phantom StartIoKey/StartIoFlags/NextStackLocation fields (sizeof 0x58); they
+ * never affect dispatch field reads but break pointer arithmetic, so they are
+ * gone. Static asserts below pin every offset.
  */
 typedef struct _IO_STACK_LOCATION_X64 {
     UCHAR MajorFunction; /* 0x00 */
@@ -350,10 +360,9 @@ typedef struct _IO_STACK_LOCATION_X64 {
     } Parameters;
     struct _DEVICE_OBJECT_X64 *DeviceObject; /* 0x30 */
     struct _FILE_OBJECT_X64 *FileObject;     /* 0x38 */
-    ULONG_PTR StartIoKey;                    /* 0x40 */
-    ULONG StartIoFlags;                     /* 0x48 */
-    ULONG _pad4;                            /* 0x4C */
-    struct _IO_STACK_LOCATION_X64 *NextStackLocation; /* 0x50 */
+    VOID (*CompletionRoutine)(struct _DEVICE_OBJECT_X64 *, struct _IRP_X64 *,
+        struct _IO_STACK_LOCATION_X64 *); /* 0x40 */
+    PVOID Context; /* 0x48 */
 } IO_STACK_LOCATION_X64, *PIO_STACK_LOCATION_X64;
 
 /* ---- FILE_OBJECT (x64, only fields we might touch) ---- */
@@ -457,6 +466,16 @@ typedef char ntddk_min_assert_isl_inlen[
     (__builtin_offsetof(IO_STACK_LOCATION_X64, Parameters.DeviceIoControl.InputBufferLength) == 0x10) ? 1 : -1];
 typedef char ntddk_min_assert_isl_outlen[
     (__builtin_offsetof(IO_STACK_LOCATION_X64, Parameters.DeviceIoControl.OutputBufferLength) == 0x08) ? 1 : -1];
+typedef char ntddk_min_assert_isl_size[
+    (sizeof(IO_STACK_LOCATION_X64) == 0x50) ? 1 : -1];
+typedef char ntddk_min_assert_isl_devobj[
+    (__builtin_offsetof(IO_STACK_LOCATION_X64, DeviceObject) == 0x30) ? 1 : -1];
+typedef char ntddk_min_assert_isl_fileobj[
+    (__builtin_offsetof(IO_STACK_LOCATION_X64, FileObject) == 0x38) ? 1 : -1];
+typedef char ntddk_min_assert_isl_completion[
+    (__builtin_offsetof(IO_STACK_LOCATION_X64, CompletionRoutine) == 0x40) ? 1 : -1];
+typedef char ntddk_min_assert_isl_context[
+    (__builtin_offsetof(IO_STACK_LOCATION_X64, Context) == 0x48) ? 1 : -1];
 typedef char ntddk_min_assert_do_mf[
     (__builtin_offsetof(DRIVER_OBJECT_X64, MajorFunction[0]) == 0x70) ? 1 : -1];
 typedef char ntddk_min_assert_do_unload[
