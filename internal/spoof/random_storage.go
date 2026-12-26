@@ -135,7 +135,7 @@ func randomMotherboard(rng *mrand.Rand, style string, biosDate string) *model.Mo
 		// since no adapter MAC is in scope here.
 		UUID:        randSystemUUID(rng, biosDate, ""),
 		ChassisType: pick(rng, []string{"Desktop", "Tower", "Mini Tower", "Rack Mount Chassis", "Laptop"}),
-		AssetTag:    "",
+		AssetTag:    "AT-" + randHex(rng, 8),
 		Features:    []string{"USB 3.2 Gen 2x2", "PCIe 5.0", "M.2 NVMe", "Wi-Fi 6E", "2.5GbE LAN", "Audio CODEC"},
 	}
 }

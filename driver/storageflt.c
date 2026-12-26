@@ -1,0 +1,912 @@
+/*
+ * storageflt.c — disk identity filter half of msfirmware.sys.
+ *
+ * Registered as a DiskDrive class upper filter (UpperFilters). It attaches
+ * above every disk FDO at boot and rewrites the identity the storage stack
+ * returns: STORAGE_DEVICE_DESCRIPTOR (Win32_DiskDrive / Get-PhysicalDisk /
+ * wmic), SCSI INQUIRY (standard, VPD 0x80 serial), ATA IDENTIFY (via ATA
+ * pass-through), NVMe Identify Controller data (protocol-specific query and
+ * IOCTL_STORAGE_PROTOCOL_COMMAND), and PnP query-id strings (IRP_MN_QUERY_ID)
+ * so instance paths / hardware IDs carry the spoofed model and serial too.
+ *
+ * Requests are passed straight down; a completion routine rewrites the
+ * returned buffer using the plan stored in the driver's service-key
+ * "DriverData" value (SPST section). Entries are matched against the real
+ * identity the hardware reports, never by disk index, so a request can only
+ * ever be rewritten by the entry that describes that exact drive.
+ */
+#include "spoofdrv.h"
+
+#define SPOOF_IO_TAG   0x4F49534Du /* 'MSIO' */
+#define SPOOF_PLAN_TAG 0x4E4C5350u /* 'PSLN' */
+
+/* ---- little-endian scalar readers (buffers may be unaligned) ---- */
+static ULONG FltU32(const UCHAR *P) {
+    return (ULONG)P[0] | ((ULONG)P[1] << 8) | ((ULONG)P[2] << 16) | ((ULONG)P[3] << 24);
+}
+static USHORT FltU16(const UCHAR *P) {
+    return (USHORT)((ULONG)P[0] | ((ULONG)P[1] << 8));
+}
+static ULONG64 FltU64(const UCHAR *P) {
+    return (ULONG64)FltU32(P) | ((ULONG64)FltU32(P + 4) << 32);
+}
+static ULONG FltMin(ULONG A, ULONG B) { return A < B ? A : B; }
+
+static void FltZero(void *P, ULONG Len) {
+    UCHAR *B = (UCHAR *)P;
+    ULONG i;
+    for (i = 0; i < Len; i++) B[i] = 0;
+}
+
+static char FltUpper(char C) {
+    if (C >= 'a' && C <= 'z') return (char)(C - 32);
+    return C;
+}
+static int FltIsSpace(char C) {
+    return C == ' ' || C == '\t' || C == '\r' || C == '\n';
+}
+static ULONG FltStrLen(const char *S) {
+    ULONG n = 0;
+    while (S[n]) n++;
+    return n;
+}
+static void FltCopyStr(char *Dst, ULONG DstSize, const char *Src) {
+    ULONG i = 0;
+    if (DstSize == 0) return;
+    while (Src[i] && i + 1 < DstSize) { Dst[i] = Src[i]; i++; }
+    Dst[i] = 0;
+}
+
+/* Copy src[0..srcLen) into dst (dstSize incl NUL), trimming ASCII spaces at
+ * both ends and stopping at an embedded NUL. */
+static void FltCopyTrim(char *Dst, ULONG DstSize, const char *Src, ULONG SrcLen) {
+    ULONG s = 0, e = SrcLen, n = 0;
+    if (DstSize == 0) return;
+    while (s < e && Src[s] != 0 && FltIsSpace(Src[s])) s++;
+    while (e > s && (Src[e - 1] == 0 || FltIsSpace(Src[e - 1]))) e--;
+    while (s + n < e && n + 1 < DstSize) { Dst[n] = Src[s + n]; n++; }
+    Dst[n] = 0;
+}
+static void FltTrimInPlace(char *S) {
+    ULONG len = FltStrLen(S), s = 0, e = len, i;
+    while (s < e && FltIsSpace(S[s])) s++;
+    while (e > s && FltIsSpace(S[e - 1])) e--;
+    for (i = 0; i < e - s; i++) S[i] = S[s + i];
+    S[e - s] = 0;
+}
+static int FltAsciiEqTrim(const char *A, const char *B) {
+    ULONG ia = 0, ib = 0, ea, eb;
+    while (FltIsSpace(A[ia])) ia++;
+    while (FltIsSpace(B[ib])) ib++;
+    ea = FltStrLen(A); while (ea > ia && FltIsSpace(A[ea - 1])) ea--;
+    eb = FltStrLen(B); while (eb > ib && FltIsSpace(B[eb - 1])) eb--;
+    if (ea - ia != eb - ib) return 0;
+    while (ia < ea) {
+        if (FltUpper(A[ia]) != FltUpper(B[ib])) return 0;
+        ia++; ib++;
+    }
+    return 1;
+}
+/* True when either string is a prefix of the other (length >= minLen). */
+static int FltAsciiPrefix(const char *A, const char *B, ULONG minLen) {
+    ULONG la = FltStrLen(A), lb = FltStrLen(B), n, i;
+    if (la == 0 || lb == 0) return 0;
+    n = la < lb ? la : lb;
+    if (n < minLen) return 0;
+    for (i = 0; i < n; i++) {
+        if (FltUpper(A[i]) != FltUpper(B[i])) return 0;
+    }
+    return 1;
+}
+
+/* ---- plan storage (immutable once published; old plan leaked on replace) ---- */
+
+static SPOOF_STORAGE_PLAN * volatile g_StoragePlan = 0;
+
+VOID SpoofClearStoragePlan(VOID) {
+    g_StoragePlan = 0;
+}
+
+VOID SpoofLoadStoragePlan(const UCHAR *Data, ULONG Length) {
+    ULONG count, ver, i;
+    SPOOF_STORAGE_PLAN *Plan;
+    if (!Data || Length < 12) return;
+    if (Data[0] != 'S' || Data[1] != 'P' || Data[2] != 'S' || Data[3] != 'T') return;
+    ver = FltU32(Data + 4);
+    if (ver != 1) return;
+    count = FltU32(Data + 8);
+    if (count > SPOOF_MAX_STORAGE_ENTRIES) count = SPOOF_MAX_STORAGE_ENTRIES;
+    if (Length < 12 + count * (ULONG)sizeof(SPOOF_STORAGE_ENTRY)) return;
+    Plan = (SPOOF_STORAGE_PLAN *)ExAllocatePoolWithTag(NonPagedPool, sizeof(SPOOF_STORAGE_PLAN), SPOOF_PLAN_TAG);
+    if (!Plan) return;
+    FltZero(Plan, sizeof(SPOOF_STORAGE_PLAN));
+    Plan->Count = count;
+    {
+        const UCHAR *Src = Data + 12;
+        UCHAR *Dst = (UCHAR *)Plan->Entries;
+        ULONG n = count * (ULONG)sizeof(SPOOF_STORAGE_ENTRY);
+        for (i = 0; i < n; i++) Dst[i] = Src[i];
+    }
+    g_StoragePlan = Plan; /* single aligned pointer store; old plan stays valid for readers */
+}
+
+static const SPOOF_STORAGE_ENTRY *PlanEntry(ULONG slot) {
+    SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
+    if (!Plan || slot == 0 || slot > Plan->Count) return 0;
+    return &Plan->Entries[slot - 1];
+}
+static ULONG PlanCount(VOID) {
+    SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
+    return Plan ? Plan->Count : 0;
+}
+
+/* Match a real drive identity against the plan. Serial matches (exact, then
+ * prefix for space/truncation differences) win over model matches. Returns
+ * the 1-based slot, or 0. */
+static ULONG MatchIdentity(const char *serial, const char *model) {
+    SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
+    ULONG i;
+    if (!Plan) return 0;
+    if (serial && serial[0]) {
+        for (i = 0; i < Plan->Count; i++) {
+            const char *os = Plan->Entries[i].OldSerial;
+            if (os[0] && FltAsciiEqTrim(serial, os)) return i + 1;
+        }
+        for (i = 0; i < Plan->Count; i++) {
+            const char *os = Plan->Entries[i].OldSerial;
+            if (os[0] && FltAsciiPrefix(serial, os, 6)) return i + 1;
+        }
+    }
+    if (model && model[0]) {
+        for (i = 0; i < Plan->Count; i++) {
+            const char *om = Plan->Entries[i].OldModel;
+            if (om[0] && FltAsciiEqTrim(model, om)) return i + 1;
+        }
+        for (i = 0; i < Plan->Count; i++) {
+            const char *om = Plan->Entries[i].OldModel;
+            if (om[0] && FltAsciiPrefix(model, om, 8)) return i + 1;
+        }
+    }
+    return 0;
+}
+
+/* ---- helpers that write spoofed values into fixed-width slot formats ---- */
+
+/* Pick the new value or keep the old when the plan leaves it empty. */
+static void PickField(char *Dst, ULONG DstSize, const char *NewVal, const char *OldVal) {
+    if (NewVal && NewVal[0]) FltCopyStr(Dst, DstSize, NewVal);
+    else FltCopyStr(Dst, DstSize, OldVal ? OldVal : "");
+}
+
+/* Space-pad val into a fixed-width ASCII field (e.g. SCSI INQUIRY, NVMe
+ * identify). Truncates to width. */
+static void PutSpaced(char *Dst, ULONG Width, const char *Val) {
+    ULONG i = 0;
+    while (i < Width && Val[i]) { Dst[i] = Val[i]; i++; }
+    while (i < Width) { Dst[i] = ' '; i++; }
+}
+
+/* ---- STORAGE_DEVICE_DESCRIPTOR rewrite ---- */
+
+static void ExtractCStr(const char *Buf, ULONG Limit, ULONG Off, char *Dst, ULONG DstSize) {
+    ULONG i = 0;
+    if (DstSize == 0) return;
+    Dst[0] = 0;
+    if (Off == 0 || Off >= Limit) return;
+    while (Off + i < Limit && Buf[Off + i] != 0 && i + 1 < DstSize) {
+        Dst[i] = Buf[Off + i];
+        i++;
+    }
+    Dst[i] = 0;
+    FltTrimInPlace(Dst);
+}
+
+/* Rewrite a STORAGE_DEVICE_DESCRIPTOR in place. Returns the (possibly new)
+ * Information length. */
+static ULONG RewriteDeviceDescriptor(PDEVICE_OBJECT_X64 Fdo, UCHAR *Buf, ULONG OutLen, ULONG InfoLen) {
+    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
+    ULONG limit = FltMin(OutLen, InfoLen);
+    ULONG serialOff, modelOff, revOff, vendorOff;
+    char oldVendor[64], oldModel[128], oldRev[32], oldSerial[64];
+    char newVendor[64], newModel[128], newRev[32], newSerial[64];
+    const SPOOF_STORAGE_ENTRY *E;
+    ULONG slot, rawLen, need, off;
+    UCHAR hdr[0x24];
+    ULONG i;
+
+    if (limit < 0x24) return InfoLen;
+    if (FltU32(Buf + 4) > 0x24 && FltU32(Buf + 4) < limit) limit = FltU32(Buf + 4);
+    if (limit < 0x24) limit = FltMin(OutLen, InfoLen);
+    if (limit < 0x24) return InfoLen;
+
+    vendorOff = FltU32(Buf + 0x0C);
+    modelOff = FltU32(Buf + 0x10);
+    revOff = FltU32(Buf + 0x14);
+    serialOff = FltU32(Buf + 0x18);
+    ExtractCStr((const char *)Buf, limit, vendorOff, oldVendor, sizeof(oldVendor));
+    ExtractCStr((const char *)Buf, limit, modelOff, oldModel, sizeof(oldModel));
+    ExtractCStr((const char *)Buf, limit, revOff, oldRev, sizeof(oldRev));
+    ExtractCStr((const char *)Buf, limit, serialOff, oldSerial, sizeof(oldSerial));
+
+    slot = 0;
+    if (Ext && Ext->StorageSlot) {
+        slot = Ext->StorageSlot;
+        if (!PlanEntry(slot)) slot = 0;
+    }
+    if (slot == 0) {
+        slot = MatchIdentity(oldSerial, oldModel);
+        if (slot != 0 && Ext) Ext->StorageSlot = slot;
+    }
+    if (slot == 0) return InfoLen;
+    E = PlanEntry(slot);
+    if (!E) return InfoLen;
+
+    PickField(newVendor, sizeof(newVendor), E->NewVendor, oldVendor);
+    PickField(newModel, sizeof(newModel), E->NewModel, oldModel);
+    PickField(newRev, sizeof(newRev), E->NewFirmware, oldRev);
+    PickField(newSerial, sizeof(newSerial), E->NewSerial, oldSerial);
+
+    rawLen = FltU32(Buf + 0x20);
+    if (rawLen > limit - 0x24) rawLen = limit - 0x24;
+    need = 0x24 + rawLen +
+        (FltStrLen(newVendor) ? FltStrLen(newVendor) + 1 : 0) +
+        (FltStrLen(newModel) ? FltStrLen(newModel) + 1 : 0) +
+        (FltStrLen(newRev) ? FltStrLen(newRev) + 1 : 0) +
+        (FltStrLen(newSerial) ? FltStrLen(newSerial) + 1 : 0);
+
+    if (need <= OutLen) {
+        for (i = 0; i < 0x24; i++) hdr[i] = Buf[i];
+        off = 0x24 + rawLen;
+        for (i = 0; i < 0x24; i++) Buf[i] = hdr[i];
+        /* Raw properties stay at 0x24..0x24+rawLen (unchanged). */
+        FltU32PlaceHelper:
+        (void)0;
+        {
+            ULONG vOff = 0, mOff = 0, rOff = 0, sOff = 0;
+            const char *strs[4];
+            ULONG *offs[4];
+            ULONG k;
+            strs[0] = newVendor;  offs[0] = &vOff;
+            strs[1] = newModel;   offs[1] = &mOff;
+            strs[2] = newRev;     offs[2] = &rOff;
+            strs[3] = newSerial;  offs[3] = &sOff;
+            for (k = 0; k < 4; k++) {
+                ULONG n = FltStrLen(strs[k]), j;
+                if (n == 0) { *offs[k] = 0; continue; }
+                *offs[k] = off;
+                for (j = 0; j <= n; j++) Buf[off + j] = (UCHAR)strs[k][j];
+                off += n + 1;
+            }
+            {
+                UCHAR *W = Buf;
+                W[0x0C] = (UCHAR)(vOff); W[0x0D] = (UCHAR)(vOff >> 8); W[0x0E] = (UCHAR)(vOff >> 16); W[0x0F] = (UCHAR)(vOff >> 24);
+                W[0x10] = (UCHAR)(mOff); W[0x11] = (UCHAR)(mOff >> 8); W[0x12] = (UCHAR)(mOff >> 16); W[0x13] = (UCHAR)(mOff >> 24);
+                W[0x14] = (UCHAR)(rOff); W[0x15] = (UCHAR)(rOff >> 8); W[0x16] = (UCHAR)(rOff >> 16); W[0x17] = (UCHAR)(rOff >> 24);
+                W[0x18] = (UCHAR)(sOff); W[0x19] = (UCHAR)(sOff >> 8); W[0x1A] = (UCHAR)(sOff >> 16); W[0x1B] = (UCHAR)(sOff >> 24);
+                W[0x04] = (UCHAR)(off); W[0x05] = (UCHAR)(off >> 8); W[0x06] = (UCHAR)(off >> 16); W[0x07] = (UCHAR)(off >> 24);
+            }
+        }
+        return off;
+    }
+
+    /* Fallback: output buffer too small to rebuild. Overwrite the existing
+     * slots in place, truncating new values to their old slot lengths. */
+    {
+        struct { ULONG Off; const char *NewVal; } fields[4];
+        ULONG k;
+        fields[0].Off = vendorOff; fields[0].NewVal = newVendor;
+        fields[1].Off = modelOff;  fields[1].NewVal = newModel;
+        fields[2].Off = revOff;    fields[2].NewVal = newRev;
+        fields[3].Off = serialOff; fields[3].NewVal = newSerial;
+        for (k = 0; k < 4; k++) {
+            if (fields[k].Off == 0 || fields[k].Off >= limit) continue;
+            {
+                ULONG oldLen = 0, newLen, j;
+                while (fields[k].Off + oldLen < limit && Buf[fields[k].Off + oldLen] != 0) oldLen++;
+                newLen = FltStrLen(fields[k].NewVal);
+                if (newLen > oldLen) newLen = oldLen;
+                for (j = 0; j < newLen; j++) Buf[fields[k].Off + j] = (UCHAR)fields[k].NewVal[j];
+                if (fields[k].Off + newLen < limit) Buf[fields[k].Off + newLen] = 0;
+            }
+        }
+    }
+    return InfoLen;
+}
+
+/* ---- generic ASCII token replace (STORAGE_DEVICE_ID_DESCRIPTOR etc.) ---- */
+
+/* Replace old token with new token inside buf when the old token fits; pads
+ * the remainder of the old span with spaces when new is shorter. Never grows
+ * the buffer. Returns 1 when something was replaced. */
+static int ReplaceAsciiToken(UCHAR *Buf, ULONG Len, const char *OldTok, const char *NewTok) {
+    ULONG oldLen = FltStrLen(OldTok), newLen = FltStrLen(NewTok), i, j;
+    if (oldLen == 0 || newLen == 0 || newLen > oldLen || oldLen > Len) return 0;
+    for (i = 0; i + oldLen <= Len; i++) {
+        for (j = 0; j < oldLen; j++) {
+            if (FltUpper((char)Buf[i + j]) != FltUpper(OldTok[j])) break;
+        }
+        if (j == oldLen) {
+            for (j = 0; j < newLen; j++) Buf[i + j] = (UCHAR)NewTok[j];
+            for (j = newLen; j < oldLen; j++) Buf[i + j] = ' ';
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int RewriteTokenBuffer(PUCHAR Buf, ULONG Len, const SPOOF_STORAGE_ENTRY *E) {
+    int changed = 0;
+    if (!E) return 0;
+    if (E->OldSerial[0] && E->NewSerial[0]) changed |= ReplaceAsciiToken(Buf, Len, E->OldSerial, E->NewSerial);
+    if (E->OldModel[0] && E->NewModel[0]) changed |= ReplaceAsciiToken(Buf, Len, E->OldModel, E->NewModel);
+    if (E->OldFirmware[0] && E->NewFirmware[0]) changed |= ReplaceAsciiToken(Buf, Len, E->OldFirmware, E->NewFirmware);
+    return changed;
+}
+
+/* ---- NVMe Identify Controller rewrite ----
+ * The identify payload is 4096 bytes: serial[20] @4, model[40] @24,
+ * firmware[8] @64, all ASCII space-padded. Locate the real serial in the
+ * buffer (robust against differing offsets in query wrappers) and rewrite the
+ * three adjacent fields. */
+static int RewriteNvmeBuffer(PUCHAR Buf, ULONG Len) {
+    SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
+    ULONG i;
+    if (!Plan || Len < 72) return 0;
+    for (i = 0; i < Plan->Count; i++) {
+        const SPOOF_STORAGE_ENTRY *E = &Plan->Entries[i];
+        char oldSer[SPOOF_STORAGE_SERIAL_MAX + 1];
+        ULONG olen, pos;
+        int found = 0;
+        FltCopyTrim(oldSer, sizeof(oldSer), E->OldSerial, FltStrLen(E->OldSerial));
+        olen = FltStrLen(oldSer);
+        if (olen < 3 || olen > 20) continue;
+        for (pos = 0; pos + 68 <= Len; pos++) {
+            ULONG j;
+            for (j = 0; j < olen; j++) {
+                if (FltUpper((char)Buf[pos + j]) != FltUpper(oldSer[j])) break;
+            }
+            if (j != olen) continue;
+            /* The rest of the 20-byte serial field must be space padding (or
+             * NUL), proving we are at a field start, not an incidental hit. */
+            for (j = olen; j < 20; j++) {
+                if (Buf[pos + j] != ' ' && Buf[pos + j] != 0) break;
+            }
+            if (j != 20) continue;
+            found = 1;
+            break;
+        }
+        if (!found) continue;
+        {
+            char val[48];
+            ULONG k;
+            PickField(val, sizeof(val), E->NewSerial, E->OldSerial);
+            PutSpaced((char *)Buf + pos, 20, val);
+            PickField(val, sizeof(val), E->NewModel, E->OldModel);
+            /* Model/new strings may be longer than the 48-byte local. */
+            {
+                const char *src = (E->NewModel[0] ? E->NewModel : E->OldModel);
+                PutSpaced((char *)Buf + pos + 20, 40, src);
+            }
+            {
+                const char *src = (E->NewFirmware[0] ? E->NewFirmware : E->OldFirmware);
+                PutSpaced((char *)Buf + pos + 60, 8, src);
+            }
+            k = 0; (void)k;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* ---- SCSI pass-through (INQUIRY / VPD 0x80) ---- */
+
+static int LooksLikeUuid(char *Dst, ULONG DstSize, const char *Line) {
+    /* Containers are "UUID" strings; no disk-identity plan entry matches them. */
+    FltCopyTrim(Dst, DstSize, Line, FltStrLen(Line));
+    return Dst[0] != 0;
+}
+
+static void RewriteScsiInquiry(PDEVICE_OBJECT_X64 Fdo, UCHAR *Data, ULONG Len) {
+    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
+    const SPOOF_STORAGE_ENTRY *E;
+    char oldModel[32], oldRev[16], newModel[64], newRev[16];
+    ULONG slot;
+
+    if (Len < 36) return;
+    FltCopyTrim(oldModel, sizeof(oldModel), (const char *)Data + 16, 16);
+    FltCopyTrim(oldRev, sizeof(oldRev), (const char *)Data + 32, 4);
+    slot = 0;
+    if (Ext && Ext->StorageSlot) slot = Ext->StorageSlot;
+    if (slot == 0 || !PlanEntry(slot)) {
+        slot = MatchIdentity("", oldModel);
+        if (slot != 0 && Ext) Ext->StorageSlot = slot;
+    }
+    E = PlanEntry(slot);
+    if (!E) return;
+    PickField(newModel, sizeof(newModel), E->NewModel, oldModel);
+    PickField(newRev, sizeof(newRev), E->NewFirmware, oldRev);
+    PutSpaced((char *)Data + 16, 16, newModel);
+    PutSpaced((char *)Data + 32, 4, newRev);
+    if (E->NewVendor[0]) PutSpaced((char *)Data + 8, 8, E->NewVendor);
+}
+
+static void RewriteScsiVpd80(PDEVICE_OBJECT_X64 Fdo, UCHAR *Data, ULONG Len) {
+    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
+    const SPOOF_STORAGE_ENTRY *E;
+    char oldSerial[64], newSerial[64];
+    ULONG pageLen, slot, newLen;
+
+    if (Len < 4) return;
+    pageLen = Data[3];
+    if (pageLen > Len - 4) pageLen = Len - 4;
+    FltCopyTrim(oldSerial, sizeof(oldSerial), (const char *)Data + 4, pageLen);
+    slot = MatchIdentity(oldSerial, "");
+    if (slot == 0 && Ext && Ext->StorageSlot) slot = Ext->StorageSlot;
+    E = PlanEntry(slot);
+    if (!E) return;
+    if (slot != 0 && Ext) Ext->StorageSlot = slot;
+    if (!E->NewSerial[0]) return;
+    FltCopyStr(newSerial, sizeof(newSerial), E->NewSerial);
+    newLen = FltStrLen(newSerial);
+    if (newLen <= pageLen) {
+        ULONG i;
+        for (i = 0; i < newLen; i++) Data[4 + i] = (UCHAR)newSerial[i];
+        for (i = newLen; i < pageLen; i++) Data[4 + i] = ' ';
+    } else if (newLen <= 255 && 4 + newLen <= Len) {
+        ULONG i;
+        for (i = 0; i < newLen; i++) Data[4 + i] = (UCHAR)newSerial[i];
+        Data[3] = (UCHAR)newLen;
+    }
+}
+
+/* ---- ATA pass-through IDENTIFY (byte-swapped 16-bit words) ---- */
+
+static void ReadAtaString(const UCHAR *Raw, ULONG Bytes, char *Dst, ULONG DstSize) {
+    ULONG i, n = 0;
+    if (DstSize == 0) return;
+    for (i = 0; i < Bytes && n + 1 < DstSize; i++) {
+        UCHAR c = Raw[i ^ 1]; /* ATA words store each char pair byte-swapped */
+        if (c == 0) break;
+        Dst[n++] = (char)c;
+    }
+    Dst[n] = 0;
+    FltTrimInPlace(Dst);
+}
+
+static void WriteAtaString(UCHAR *Raw, ULONG Bytes, const char *Val) {
+    char tmp[48];
+    ULONG i, len = FltStrLen(Val);
+    if (Bytes > sizeof(tmp)) Bytes = sizeof(tmp);
+    for (i = 0; i < Bytes; i++) tmp[i] = ' ';
+    for (i = 0; i < len && i < Bytes; i++) tmp[i] = Val[i];
+    for (i = 0; i < Bytes; i++) Raw[i] = (UCHAR)tmp[i ^ 1];
+}
+
+static void RewriteAtaIdentify(PDEVICE_OBJECT_X64 Fdo, UCHAR *Data, ULONG Len) {
+    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
+    const SPOOF_STORAGE_ENTRY *E;
+    char oldSerial[24], oldModel[44], oldFw[12];
+    char newSerial[64], newModel[64], newFw[16];
+    ULONG slot;
+
+    if (Len < 94) return;
+    ReadAtaString(Data + 20, 20, oldSerial, sizeof(oldSerial));
+    ReadAtaString(Data + 46, 8, oldFw, sizeof(oldFw));
+    ReadAtaString(Data + 54, 40, oldModel, sizeof(oldModel));
+    slot = MatchIdentity(oldSerial, oldModel);
+    if (slot == 0 && Ext && Ext->StorageSlot) slot = Ext->StorageSlot;
+    E = PlanEntry(slot);
+    if (!E) return;
+    if (slot != 0 && Ext) Ext->StorageSlot = slot;
+    PickField(newSerial, sizeof(newSerial), E->NewSerial, oldSerial);
+    PickField(newModel, sizeof(newModel), E->NewModel, oldModel);
+    PickField(newFw, sizeof(newFw), E->NewFirmware, oldFw);
+    WriteAtaString(Data + 20, 20, newSerial);
+    WriteAtaString(Data + 46, 8, newFw);
+    WriteAtaString(Data + 54, 40, newModel);
+}
+
+/* ---- PnP query-id wide-string rewriting ---- */
+
+typedef struct _SPOOF_TOKENPAIR {
+    WCHAR OldTok[96];
+    WCHAR NewTok[96];
+    ULONG OldLen;
+    ULONG NewLen;
+} SPOOF_TOKENPAIR;
+
+static ULONG WideLen(const WCHAR *S, ULONG Max) {
+    ULONG n = 0;
+    while (n < Max && S[n] != 0) n++;
+    return n;
+}
+static int WideCharEqCI(WCHAR A, WCHAR B) {
+    if (A >= 'a' && A <= 'z') A = (WCHAR)(A - 32);
+    if (B >= 'a' && B <= 'z') B = (WCHAR)(B - 32);
+    return A == B;
+}
+static int WideMatchCI(const WCHAR *A, const WCHAR *B, ULONG Len) {
+    ULONG i;
+    for (i = 0; i < Len; i++) {
+        if (!WideCharEqCI(A[i], B[i])) return 0;
+    }
+    return 1;
+}
+
+/* Build the PnP-token form of an ASCII string: uppercase, spaces become
+ * underscores, only printable ASCII is kept. */
+static void MakePnpToken(WCHAR *Dst, ULONG DstCap, const char *Src) {
+    ULONG i = 0, n = 0;
+    while (Src[i] && n + 1 < DstCap) {
+        char c = Src[i++];
+        if (c == ' ') c = '_';
+        if (c < 0x21 || c > 0x7E) continue;
+        Dst[n++] = (WCHAR)FltUpper(c);
+    }
+    Dst[n] = 0;
+}
+static void MakeSerialToken(WCHAR *Dst, ULONG DstCap, const char *Src) {
+    ULONG i = 0, n = 0;
+    while (Src[i] && n + 1 < DstCap) {
+        char c = Src[i++];
+        if (c < 0x21 || c > 0x7E) continue;
+        Dst[n++] = (WCHAR)FltUpper(c);
+    }
+    Dst[n] = 0;
+}
+
+static int BuildTokenPairs(const SPOOF_STORAGE_ENTRY *E, SPOOF_TOKENPAIR *Pairs, ULONG MaxPairs) {
+    ULONG n = 0;
+    if (E->OldModel[0] && E->NewModel[0] && n < MaxPairs) {
+        MakePnpToken(Pairs[n].OldTok, 96, E->OldModel);
+        MakePnpToken(Pairs[n].NewTok, 96, E->NewModel);
+        Pairs[n].OldLen = WideLen(Pairs[n].OldTok, 96);
+        Pairs[n].NewLen = WideLen(Pairs[n].NewTok, 96);
+        if (Pairs[n].OldLen > 0 && Pairs[n].NewLen > 0) n++;
+    }
+    if (E->OldFirmware[0] && E->NewFirmware[0] && n < MaxPairs) {
+        MakePnpToken(Pairs[n].OldTok, 96, E->OldFirmware);
+        MakePnpToken(Pairs[n].NewTok, 96, E->NewFirmware);
+        Pairs[n].OldLen = WideLen(Pairs[n].OldTok, 96);
+        Pairs[n].NewLen = WideLen(Pairs[n].NewTok, 96);
+        if (Pairs[n].OldLen > 0 && Pairs[n].NewLen > 0) n++;
+    }
+    if (E->OldSerial[0] && E->NewSerial[0] && n < MaxPairs) {
+        MakeSerialToken(Pairs[n].OldTok, 96, E->OldSerial);
+        MakeSerialToken(Pairs[n].NewTok, 96, E->NewSerial);
+        Pairs[n].OldLen = WideLen(Pairs[n].OldTok, 96);
+        Pairs[n].NewLen = WideLen(Pairs[n].NewTok, 96);
+        if (Pairs[n].OldLen > 0 && Pairs[n].NewLen > 0) n++;
+    }
+    return (int)n;
+}
+
+/* Scan/replace every token occurrence in Src. When Dst is NULL, only the
+ * output length is computed. Sets *Changed when any replacement happened. */
+static ULONG WideScanReplace(const WCHAR *Src, ULONG SrcLen, const SPOOF_TOKENPAIR *Pairs,
+    ULONG PairCount, WCHAR *Dst, ULONG DstCap, int *Changed) {
+    ULONG i = 0, out = 0;
+    while (i < SrcLen) {
+        ULONG k, matched = 0;
+        for (k = 0; k < PairCount; k++) {
+            if (Pairs[k].OldLen == 0 || i + Pairs[k].OldLen > SrcLen) continue;
+            if (WideMatchCI(Src + i, Pairs[k].OldTok, Pairs[k].OldLen)) {
+                ULONG j;
+                for (j = 0; j < Pairs[k].NewLen; j++) {
+                    if (Dst && out < DstCap) Dst[out] = Pairs[k].NewTok[j];
+                    out++;
+                }
+                i += Pairs[k].OldLen;
+                matched = 1;
+                if (Changed) *Changed = 1;
+                break;
+            }
+        }
+        if (!matched) {
+            if (Dst && out < DstCap) Dst[out] = Src[i];
+            out++;
+            i++;
+        }
+    }
+    return out;
+}
+
+/* Rewrite one wide string understood by IRP_MN_QUERY_ID (single null-terminated
+ * string, or multi-sz list). Returns a newly allocated buffer, or 0 when no
+ * entry matched. The old buffer is intentionally not freed (the PnP manager
+ * owns buffers it is given; leaking one tiny block per boot is harmless). */
+static WCHAR *RewriteQueryIdBuffer(PDEVICE_OBJECT_X64 Fdo, const WCHAR *Src, ULONG TotalChars) {
+    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
+    SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
+    const SPOOF_STORAGE_ENTRY *E = 0;
+    SPOOF_TOKENPAIR Pairs[3];
+    ULONG npairs = 0, i, outLen;
+    WCHAR *Dst;
+
+    if (!Plan || Plan->Count == 0 || !Src || TotalChars == 0) return 0;
+
+    /* Prefer the slot learned from a serial-bearing storage request; otherwise
+     * find the entry whose old model/serial appears in these IDs. */
+    if (Ext && Ext->StorageSlot) {
+        E = PlanEntry(Ext->StorageSlot);
+        if (E) {
+            npairs = (ULONG)BuildTokenPairs(E, Pairs, 3);
+            if (npairs > 0) {
+                int changed = 0;
+                WideScanReplace(Src, TotalChars - (TotalChars > 0 ? 0 : 0), Pairs, npairs, 0, 0, &changed);
+                if (!changed) E = 0;
+            } else E = 0;
+        }
+    }
+    if (!E) {
+        for (i = 0; i < Plan->Count; i++) {
+            npairs = (ULONG)BuildTokenPairs(&Plan->Entries[i], Pairs, 3);
+            if (npairs == 0) continue;
+            {
+                int changed = 0;
+                WideScanReplace(Src, TotalChars, Pairs, npairs, 0, 0, &changed);
+                if (changed) { E = &Plan->Entries[i]; break; }
+            }
+        }
+    }
+    if (!E || npairs == 0) return 0;
+
+    outLen = WideScanReplace(Src, TotalChars, Pairs, npairs, 0, 0, 0);
+    Dst = (WCHAR *)ExAllocatePoolWithTag(NonPagedPool, (outLen + 2) * (ULONG)sizeof(WCHAR), SPOOF_IO_TAG);
+    if (!Dst) return 0;
+    WideScanReplace(Src, TotalChars, Pairs, npairs, Dst, outLen + 1, 0);
+    Dst[outLen] = 0;
+    Dst[outLen + 1] = 0;
+    return Dst;
+}
+
+static void RewriteQueryId(PDEVICE_OBJECT_X64 Fdo, PIRP_X64 Irp) {
+    ULONG idType = SpoofCurSL(Irp)->Parameters.QueryId.IdType;
+    const WCHAR *Buf = (const WCHAR *)Irp->IoStatus.Information;
+    ULONG chars = 0, maxChars, i;
+    WCHAR *NewBuf;
+
+    if (!Buf) return;
+    if (idType == BUS_QUERY_CONTAINER_ID) return;
+
+    /* Compute the extent of the returned string block. Single IDs stop at the
+     * first NUL; multi-sz lists (HardwareIDs/CompatibleIDs) stop at a double
+     * NUL. Everything is bounded to keep a malformed buffer harmless. */
+    maxChars = 8192;
+    if (idType == BUS_QUERY_HARDWARE_IDS || idType == BUS_QUERY_COMPATIBLE_IDS) {
+        chars = 0;
+        while (chars + 1 < maxChars) {
+            if (Buf[chars] == 0 && Buf[chars + 1] == 0) { chars += 2; break; }
+            chars++;
+        }
+    } else {
+        chars = WideLen(Buf, maxChars);
+        if (chars == 0) return;
+        chars += 1; /* include NUL */
+    }
+    if (chars == 0) return;
+    (void)i;
+
+    NewBuf = RewriteQueryIdBuffer(Fdo, Buf, chars);
+    if (NewBuf) Irp->IoStatus.Information = (ULONG_PTR)NewBuf;
+}
+
+/* ---- completion routines ---- */
+
+typedef struct _SPOOF_IO_CTX {
+    PDEVICE_OBJECT_X64 Fdo;
+    ULONG PropertyId;
+} SPOOF_IO_CTX;
+
+static NTSTATUS QueryIdComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp, PVOID Context) {
+    (void)DeviceObject;
+    if (Irp->IoStatus.Status == STATUS_SUCCESS && Irp->IoStatus.Information != 0) {
+        PDEVICE_OBJECT_X64 Fdo = (PDEVICE_OBJECT_X64)Context;
+        if (Fdo) RewriteQueryId(Fdo, Irp);
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS FilterRemoveComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp, PVOID Context) {
+    PDEVICE_OBJECT_X64 Fdo = (PDEVICE_OBJECT_X64)Context;
+    PSPOOF_FILTER_EXTENSION Ext;
+    (void)DeviceObject;
+    (void)Irp;
+    if (!Fdo) return STATUS_SUCCESS;
+    Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
+    if (Ext && Ext->LowerDevice) {
+        IoDetachDevice(Ext->LowerDevice);
+        Ext->LowerDevice = 0;
+    }
+    IoDeleteDevice(Fdo);
+    return STATUS_SUCCESS;
+}
+
+static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
+    PIO_STACK_LOCATION_X64 Sl = SpoofCurSL(Irp);
+    ULONG code = Sl->Parameters.DeviceIoControl.IoControlCode;
+    ULONG outLen = Sl->Parameters.DeviceIoControl.OutputBufferLength;
+    ULONG infoLen = (ULONG)Irp->IoStatus.Information;
+    UCHAR *Sys = (UCHAR *)Irp->AssociatedIrp.SystemBuffer;
+    PDEVICE_OBJECT_X64 Fdo = C->Fdo;
+    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
+
+    if (!Sys || outLen == 0) return;
+
+    if (code == SPOOF_IOCTL_STORAGE_QUERY_PROPERTY) {
+        if (C->PropertyId == SPOOF_STORAGE_DEVICE_PROPERTY) {
+            ULONG newInfo = RewriteDeviceDescriptor(Fdo, Sys, outLen, FltMin(outLen, infoLen ? infoLen : outLen));
+            if (newInfo != Irp->IoStatus.Information) Irp->IoStatus.Information = newInfo;
+        } else if (C->PropertyId == SPOOF_STORAGE_DEVICE_ID_PROPERTY) {
+            ULONG lim = FltMin(outLen, infoLen ? infoLen : outLen);
+            const SPOOF_STORAGE_ENTRY *E = PlanEntry(Ext ? Ext->StorageSlot : 0);
+            if (!E) {
+                char ser[64], mod[64];
+                FltCopyTrim(ser, sizeof(ser), (const char *)Sys, lim);
+                FltCopyTrim(mod, sizeof(mod), (const char *)Sys, lim);
+                E = PlanEntry(MatchIdentity(ser, mod));
+            }
+            if (E) RewriteTokenBuffer(Sys, lim, E);
+        } else if (C->PropertyId == SPOOF_STORAGE_DEVICE_PROTOCOL_SPECIFIC) {
+            ULONG lim = FltMin(outLen, infoLen ? infoLen : outLen);
+            if (!RewriteNvmeBuffer(Sys, lim) && Ext && Ext->StorageSlot) {
+                /* Still nothing matched; descriptor content may be partial. */
+            }
+        }
+        return;
+    }
+
+    if (code == SPOOF_IOCTL_STORAGE_PROTOCOL_COMMAND) {
+        ULONG lim = FltMin(outLen, infoLen ? infoLen : outLen);
+        if (lim >= 0x50) {
+            ULONG proto = FltU32(Sys + 0x08);
+            ULONG dataOff = FltU32(Sys + 0x34);
+            ULONG dataLen = FltU32(Sys + 0x24);
+            if (proto == 3 && dataLen >= 72 && dataOff < outLen && dataLen <= outLen - dataOff) {
+                RewriteNvmeBuffer(Sys + dataOff, dataLen);
+            }
+        }
+        return;
+    }
+
+    if (code == SPOOF_IOCTL_SCSI_PASS_THROUGH || code == SPOOF_IOCTL_SCSI_PASS_THROUGH_DIRECT) {
+        int direct = (code == SPOOF_IOCTL_SCSI_PASS_THROUGH_DIRECT);
+        UCHAR *ptr = 0;
+        ULONG transfer, off, cdbLen;
+        if (outLen < 0x38) return;
+        cdbLen = Sys[6];
+        if (cdbLen < 6) return;
+        if (Sys[0x24] != 0x12) return;       /* SCSI INQUIRY */
+        if (Sys[0x08] != 1) return;          /* DataIn = device to host */
+        transfer = FltU32(Sys + 0x0C);
+        if (transfer == 0) return;
+        if (!direct) {
+            off = (ULONG)FltU64(Sys + 0x18);
+            if (off >= outLen || outLen - off < transfer) return;
+            ptr = Sys + off;
+        } else {
+            if (Irp->RequestorMode != KernelMode) return; /* user VA unsafe here */
+            ptr = (UCHAR *)(ULONG_PTR)FltU64(Sys + 0x18);
+            if (!ptr) return;
+        }
+        if (Sys[0x24 + 1] & 1) {
+            if (Sys[0x24 + 2] == 0x80) RewriteScsiVpd80(Fdo, ptr, transfer);
+        } else {
+            RewriteScsiInquiry(Fdo, ptr, transfer);
+        }
+        return;
+    }
+
+    if (code == SPOOF_IOCTL_ATA_PASS_THROUGH || code == SPOOF_IOCTL_ATA_PASS_THROUGH_DIRECT) {
+        int direct = (code == SPOOF_IOCTL_ATA_PASS_THROUGH_DIRECT);
+        UCHAR *ptr = 0;
+        ULONG transfer, off;
+        USHORT flags;
+        UCHAR cmd;
+        if (outLen < 0x30) return;
+        flags = FltU16(Sys + 0x02);
+        if ((flags & ATA_FLAGS_DATA_IN) == 0) return;
+        cmd = Sys[0x28 + 6];
+        if (cmd != ATA_CMD_IDENTIFY && cmd != ATA_CMD_IDENTIFY_PACKET) return;
+        transfer = FltU32(Sys + 0x08);
+        if (transfer < 512) return;
+        if (!direct) {
+            off = (ULONG)FltU64(Sys + 0x18);
+            if (off >= outLen || outLen - off < 512) return;
+            ptr = Sys + off;
+        } else {
+            if (Irp->RequestorMode != KernelMode) return;
+            ptr = (UCHAR *)(ULONG_PTR)FltU64(Sys + 0x18);
+            if (!ptr) return;
+        }
+        RewriteAtaIdentify(Fdo, ptr, 512);
+        return;
+    }
+}
+
+static NTSTATUS StorageIoComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp, PVOID Context) {
+    PSPOOF_IO_CTX C = (PSPOOF_IO_CTX)Context;
+    (void)DeviceObject;
+    if (C) {
+        if (Irp->IoStatus.Status == STATUS_SUCCESS) {
+            HandleStorageIoctl(C, Irp);
+        }
+        ExFreePoolWithTag(C, SPOOF_IO_TAG);
+    }
+    return STATUS_SUCCESS;
+}
+
+/* ---- filter PnP / dispatch entry points ---- */
+
+NTSTATUS SpoofStoragePnp(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
+    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)DeviceObject->DeviceExtension;
+    PIO_STACK_LOCATION_X64 Sl = SpoofCurSL(Irp);
+    if (Sl->MinorFunction == IRP_MN_REMOVE_DEVICE) {
+        SpoofCopySL(Irp);
+        SpoofSetCompletion(Irp, FilterRemoveComplete, DeviceObject);
+        return IoCallDriver(Ext->LowerDevice, Irp);
+    }
+    if (Sl->MinorFunction == IRP_MN_QUERY_ID) {
+        SpoofCopySL(Irp);
+        SpoofSetCompletion(Irp, QueryIdComplete, DeviceObject);
+        return IoCallDriver(Ext->LowerDevice, Irp);
+    }
+    SpoofSkipSL(Irp);
+    return IoCallDriver(Ext->LowerDevice, Irp);
+}
+
+NTSTATUS SpoofStorageDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
+    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)DeviceObject->DeviceExtension;
+    PIO_STACK_LOCATION_X64 Sl = SpoofCurSL(Irp);
+    SPOOF_IO_CTX *Ctx;
+
+    Ctx = (SPOOF_IO_CTX *)ExAllocatePoolWithTag(NonPagedPool, sizeof(SPOOF_IO_CTX), SPOOF_IO_TAG);
+    if (!Ctx) {
+        SpoofSkipSL(Irp);
+        return IoCallDriver(Ext->LowerDevice, Irp);
+    }
+    Ctx->Fdo = DeviceObject;
+    Ctx->PropertyId = 0xFFFFFFFFu;
+    if (Sl->Parameters.DeviceIoControl.IoControlCode == SPOOF_IOCTL_STORAGE_QUERY_PROPERTY) {
+        UCHAR *Sys = (UCHAR *)Irp->AssociatedIrp.SystemBuffer;
+        ULONG inLen = Sl->Parameters.DeviceIoControl.InputBufferLength;
+        if (Sys && inLen >= 4) Ctx->PropertyId = FltU32(Sys);
+    }
+    SpoofCopySL(Irp);
+    SpoofSetCompletion(Irp, StorageIoComplete, Ctx);
+    return IoCallDriver(Ext->LowerDevice, Irp);
+}
+
+NTSTATUS SpoofStoragePassThrough(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
+    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)DeviceObject->DeviceExtension;
+    SpoofSkipSL(Irp);
+    return IoCallDriver(Ext->LowerDevice, Irp);
+}
+
+NTSTATUS SpoofFilterAddDevice(PDRIVER_OBJECT_X64 DriverObject, PDEVICE_OBJECT_X64 Pdo) {
+    PDEVICE_OBJECT_X64 Fdo = 0;
+    PSPOOF_FILTER_EXTENSION Ext;
+    NTSTATUS Status;
+
+    Status = IoCreateDevice(DriverObject, sizeof(SPOOF_FILTER_EXTENSION), 0,
+        FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &Fdo);
+    if (Status != STATUS_SUCCESS) return Status;
+
+    Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
+    FltZero(Ext, sizeof(SPOOF_FILTER_EXTENSION));
+    Ext->Magic = SPOOF_EXT_MAGIC_FILTER;
+    Ext->PhysicalDevice = Pdo;
+    Ext->LowerDevice = IoAttachDeviceToDeviceStack(Fdo, Pdo);
+    if (!Ext->LowerDevice) {
+        IoDeleteDevice(Fdo);
+        return STATUS_NO_SUCH_DEVICE;
+    }
+
+    Fdo->Flags |= (Pdo->Flags & (DO_BUFFERED_IO | DO_DIRECT_IO | DO_POWER_PAGABLE | DO_POWER_INRUSH));
+    Fdo->DeviceType = Pdo->DeviceType;
+    Fdo->Characteristics = Pdo->Characteristics;
+    Fdo->StackSize = (CHAR)(Pdo->StackSize + 1);
+    Fdo->AlignmentRequirement = Pdo->AlignmentRequirement;
+    Fdo->Flags &= ~DO_DEVICE_INITIALIZING;
+    return STATUS_SUCCESS;
+}

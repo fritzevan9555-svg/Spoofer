@@ -22,10 +22,13 @@ import (
 
 // SMBIOS structure types we patch (DSP0134 §7.3).
 const (
-	TypeBIOS       = 0   // BIOS Runtime Services
-	TypeSystem     = 1   // System
-	TypeBaseboard  = 2   // Baseboard (motherboard)
-	TypeEndOfTable = 127 // End-of-Table (SMBIOS 3.x)
+	TypeBIOS         = 0   // BIOS Runtime Services
+	TypeSystem       = 1   // System
+	TypeBaseboard    = 2   // Baseboard (motherboard)
+	TypeChassis      = 3   // Chassis / enclosure
+	TypeProcessor    = 4   // Processor Information
+	TypeMemoryDevice = 17  // Memory Device (one structure per DIMM)
+	TypeEndOfTable   = 127 // End-of-Table (SMBIOS 3.x)
 )
 
 // Structure-header field offsets (common to every structure).
@@ -63,6 +66,45 @@ const (
 	biosStartAddr = 8 // 4-byte BIOS start address (segment<<16 | offset)
 )
 
+// Type 3 (Chassis) formatted-area offsets.
+const (
+	chassisManufacturer = 4 // string index
+	chassisVersion      = 6 // string index
+	chassisSerial       = 7 // string index
+	chassisAssetTag     = 8 // string index
+)
+
+// Type 4 (Processor Information) formatted-area offsets (DSP0134 §7.5).
+const (
+	procManufacturer   = 0x07 // string index
+	procVersion        = 0x10 // string index
+	procExternalClock  = 0x12 // u16 MHz
+	procMaxSpeed       = 0x14 // u16 MHz
+	procCurrentSpeed   = 0x16 // u16 MHz
+	procSerial         = 0x20 // string index
+	procAssetTag       = 0x21 // string index
+	procPartNumber     = 0x22 // string index
+	procCoreCount      = 0x23 // u8 (0xFF = see CoreCount2)
+	procCoreEnabled    = 0x24 // u8
+	procThreadCount    = 0x25 // u8
+	procCoreCount2     = 0x2A // u16
+	procCoreEnabled2   = 0x2C // u16
+	procThreadCount2   = 0x2E // u16
+	procThreadEnabled2 = 0x30 // u16
+)
+
+// Type 17 (Memory Device) formatted-area offsets (DSP0134 §7.18).
+const (
+	memTotalWidth   = 0x08 // u16
+	memDataWidth    = 0x0A // u16
+	memSize         = 0x0C // u16 (0 = unpopulated slot)
+	memSpeed        = 0x15 // u16
+	memManufacturer = 0x17 // string index
+	memSerial       = 0x18 // string index
+	memAssetTag     = 0x19 // string index
+	memPartNumber   = 0x1A // string index
+)
+
 // Structure is one parsed SMBIOS structure. Offsets are relative to the start
 // of the table blob the structure was parsed from.
 type Structure struct {
@@ -74,7 +116,10 @@ type Structure struct {
 	StringsEnd int    // one past the final NUL that terminates the string area
 	Formatted  []byte // table[Offset : Offset+Length]
 	StringArea []byte // table[StringsOff : StringsEnd]
-	ChecksumOK bool   // formatted area + string area sum to zero
+	// ChecksumOK is informational only: SMBIOS defines no per-structure
+	// checksum (only the entry point has one); this reports whether the
+	// formatted + string area happens to sum to zero mod 256.
+	ChecksumOK bool
 }
 
 // String returns the Nth string (1-based) from the structure's string area

@@ -627,7 +627,7 @@ exit 0
 // the firmware-table API and the plan is reported read-only.
 func (b *windowsBackend) planSmbios(spoofed *model.Report, st *State, write bool) ([]Change, []string) {
 	values := smbiosValues(spoofed)
-	if values == (smbios.Values{}) {
+	if values.IsZero() {
 		return nil, nil // nothing firmware-related to spoof
 	}
 
@@ -737,35 +737,72 @@ func (b *windowsBackend) planSmbios(spoofed *model.Report, st *State, write bool
 // firmwareField describes one identity field that differs between the current
 // tables and the spoofed values.
 type firmwareField struct {
-	name string
-	old  string
-	new  string
+	name     string
+	old, new string
+}
+
+// smbiosFieldPairs flattens two Values into (name, cur, tgt) triples. Every
+// spoofable field appears, including per-module Type 17 fields; cur and tgt
+// are strings so numeric fields compare uniformly. The per-module list is
+// bounded by tgt (the values a plan asked to write); missing cur modules read
+// as empty.
+func smbiosFieldPairs(cur, tgt smbios.Values) []struct{ name, cur, tgt string } {
+	str := func(n int) string {
+		if n == 0 {
+			return ""
+		}
+		return fmt.Sprint(n)
+	}
+	p := []struct{ name, cur, tgt string }{
+		{"Type1 Manufacturer", cur.SystemManufacturer, tgt.SystemManufacturer},
+		{"Type1 Product", cur.SystemProduct, tgt.SystemProduct},
+		{"Type1 Version", cur.SystemVersion, tgt.SystemVersion},
+		{"Type1 Serial", cur.SystemSerial, tgt.SystemSerial},
+		{"Type1 UUID", cur.SystemUUID, tgt.SystemUUID},
+		{"Type1 SKU", cur.SystemSKU, tgt.SystemSKU},
+		{"Type1 Family", cur.SystemFamily, tgt.SystemFamily},
+		{"Type2 Manufacturer", cur.BoardManufacturer, tgt.BoardManufacturer},
+		{"Type2 Product", cur.BoardProduct, tgt.BoardProduct},
+		{"Type2 Version", cur.BoardVersion, tgt.BoardVersion},
+		{"Type2 Serial", cur.BoardSerial, tgt.BoardSerial},
+		{"Type2 AssetTag", cur.BoardAssetTag, tgt.BoardAssetTag},
+		{"Type0 Vendor", cur.BIOSVendor, tgt.BIOSVendor},
+		{"Type0 Version", cur.BIOSVersion, tgt.BIOSVersion},
+		{"Type3 Manufacturer", cur.ChassisManufacturer, tgt.ChassisManufacturer},
+		{"Type3 Version", cur.ChassisVersion, tgt.ChassisVersion},
+		{"Type3 Serial", cur.ChassisSerial, tgt.ChassisSerial},
+		{"Type3 AssetTag", cur.ChassisAssetTag, tgt.ChassisAssetTag},
+		{"Type4 Manufacturer", cur.ProcessorManufacturer, tgt.ProcessorManufacturer},
+		{"Type4 Version", cur.ProcessorVersion, tgt.ProcessorVersion},
+		{"Type4 Serial", cur.ProcessorSerial, tgt.ProcessorSerial},
+		{"Type4 AssetTag", cur.ProcessorAssetTag, tgt.ProcessorAssetTag},
+		{"Type4 PartNumber", cur.ProcessorPartNumber, tgt.ProcessorPartNumber},
+		{"Type4 MaxSpeed", str(cur.ProcessorMaxSpeedMHz), str(tgt.ProcessorMaxSpeedMHz)},
+		{"Type4 CurrentSpeed", str(cur.ProcessorSpeedMHz), str(tgt.ProcessorSpeedMHz)},
+		{"Type4 CoreCount", str(cur.ProcessorCoreCount), str(tgt.ProcessorCoreCount)},
+		{"Type4 ThreadCount", str(cur.ProcessorThreadCount), str(tgt.ProcessorThreadCount)},
+	}
+	for i, m := range tgt.MemoryDevices {
+		var c smbios.MemoryDevice
+		if i < len(cur.MemoryDevices) {
+			c = cur.MemoryDevices[i]
+		}
+		prefix := fmt.Sprintf("Type17[%d] ", i)
+		p = append(p,
+			struct{ name, cur, tgt string }{prefix + "Manufacturer", c.Manufacturer, m.Manufacturer},
+			struct{ name, cur, tgt string }{prefix + "Serial", c.Serial, m.Serial},
+			struct{ name, cur, tgt string }{prefix + "AssetTag", c.AssetTag, m.AssetTag},
+			struct{ name, cur, tgt string }{prefix + "PartNumber", c.PartNumber, m.PartNumber},
+		)
+	}
+	return p
 }
 
 // firmwareFieldsWithDiff lists the identity fields whose target value differs
 // from what the tables currently carry (empty target values are not changes).
 func firmwareFieldsWithDiff(current, target smbios.Values) []firmwareField {
-	type pair struct {
-		name     string
-		cur, tgt string
-	}
-	pairs := []pair{
-		{"Type1 Manufacturer", current.SystemManufacturer, target.SystemManufacturer},
-		{"Type1 Product", current.SystemProduct, target.SystemProduct},
-		{"Type1 Version", current.SystemVersion, target.SystemVersion},
-		{"Type1 Serial", current.SystemSerial, target.SystemSerial},
-		{"Type1 UUID", current.SystemUUID, target.SystemUUID},
-		{"Type1 SKU", current.SystemSKU, target.SystemSKU},
-		{"Type2 Manufacturer", current.BoardManufacturer, target.BoardManufacturer},
-		{"Type2 Product", current.BoardProduct, target.BoardProduct},
-		{"Type2 Version", current.BoardVersion, target.BoardVersion},
-		{"Type2 Serial", current.BoardSerial, target.BoardSerial},
-		{"Type2 AssetTag", current.BoardAssetTag, target.BoardAssetTag},
-		{"Type0 Vendor", current.BIOSVendor, target.BIOSVendor},
-		{"Type0 Version", current.BIOSVersion, target.BIOSVersion},
-	}
 	var out []firmwareField
-	for _, p := range pairs {
+	for _, p := range smbiosFieldPairs(current, target) {
 		if p.tgt != "" && p.tgt != p.cur {
 			out = append(out, firmwareField{name: p.name, old: p.cur, new: p.tgt})
 		}
@@ -909,29 +946,10 @@ type smbiosFieldDiff struct {
 // smbiosFieldDiffs compares a recorded spoofed-values set against the values
 // the live tables currently carry.
 func smbiosFieldDiffs(want, got smbios.Values) []smbiosFieldDiff {
-	type pair struct {
-		name      string
-		want, got string
-	}
-	pairs := []pair{
-		{"Type1 Manufacturer", want.SystemManufacturer, got.SystemManufacturer},
-		{"Type1 Product", want.SystemProduct, got.SystemProduct},
-		{"Type1 Version", want.SystemVersion, got.SystemVersion},
-		{"Type1 Serial", want.SystemSerial, got.SystemSerial},
-		{"Type1 UUID", want.SystemUUID, got.SystemUUID},
-		{"Type1 SKU", want.SystemSKU, got.SystemSKU},
-		{"Type2 Manufacturer", want.BoardManufacturer, got.BoardManufacturer},
-		{"Type2 Product", want.BoardProduct, got.BoardProduct},
-		{"Type2 Version", want.BoardVersion, got.BoardVersion},
-		{"Type2 Serial", want.BoardSerial, got.BoardSerial},
-		{"Type2 AssetTag", want.BoardAssetTag, got.BoardAssetTag},
-		{"Type0 Vendor", want.BIOSVendor, got.BIOSVendor},
-		{"Type0 Version", want.BIOSVersion, got.BIOSVersion},
-	}
 	var out []smbiosFieldDiff
-	for _, p := range pairs {
-		if p.want != "" && p.want != p.got {
-			out = append(out, smbiosFieldDiff{name: p.name, want: p.want, got: p.got})
+	for _, p := range smbiosFieldPairs(got, want) {
+		if p.tgt != "" && p.tgt != p.cur {
+			out = append(out, smbiosFieldDiff{name: p.name, want: p.tgt, got: p.cur})
 		}
 	}
 	return out

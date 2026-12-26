@@ -33,15 +33,9 @@ func TestPlanPatchesSerialAndChecksum(t *testing.T) {
 	if got, ok := t1.String(4); !ok || got != "SN-XYZ-9999" {
 		t.Errorf("Type1 serial = (%q, %v), want SN-XYZ-9999", got, ok)
 	}
-	if !t1.ChecksumOK {
-		t.Errorf("Type1 checksum invalid after patch")
-	}
 	t2 := findStruct(t, work, TypeBaseboard)
 	if got, ok := t2.String(4); !ok || got != "SN-BRD-0003" {
 		t.Errorf("Type2 serial = (%q, %v), want SN-BRD-0003", got, ok)
-	}
-	if !t2.ChecksumOK {
-		t.Errorf("Type2 checksum invalid after patch")
 	}
 
 	// The original table must be untouched (patches are pure descriptions).
@@ -76,9 +70,6 @@ func TestPlanPatchesShorterStringSpacePadded(t *testing.T) {
 		if b != ' ' {
 			t.Errorf("slot padding byte = %#02x, want space", b)
 		}
-	}
-	if !t1.ChecksumOK {
-		t.Errorf("Type1 checksum invalid after space-padded patch")
 	}
 }
 
@@ -129,9 +120,6 @@ func TestPlanPatchesUUID(t *testing.T) {
 	}
 	if u[8] != 0x99 || u[9] != 0xaa {
 		t.Errorf("UUID last groups not BE: % x", u[8:])
-	}
-	if !t1.ChecksumOK {
-		t.Errorf("Type1 checksum invalid after UUID patch")
 	}
 
 	// Invalid UUID strings must be reported, not panic.
@@ -188,9 +176,10 @@ func TestApplyPatchesMismatchAndOverrun(t *testing.T) {
 	}
 }
 
+// TestPlanMultiFieldRewrite pins that patching many fields across several
+// structures (including the last formatted byte of each — there is no
+// SMBIOS per-structure checksum) still round-trips cleanly.
 func TestPlanChecksumRegenMath(t *testing.T) {
-	// A patch that changes many bytes in one structure must still leave the
-	// structure checksum at 0 mod 256 — the planner regenerates it exactly.
 	table := validTable(t)
 	plan, err := PlanPatches(table, Values{
 		SystemManufacturer: "Z",
@@ -222,10 +211,8 @@ func TestPlanChecksumRegenMath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseTable after patch: %v", err)
 	}
-	for _, st := range structs {
-		if !st.ChecksumOK {
-			t.Errorf("Type %d checksum invalid after full rewrite", st.Type)
-		}
+	if len(structs) != 4 {
+		t.Fatalf("expected 4 structures after patch, got %d", len(structs))
 	}
 	t1 := findStruct(t, work, TypeSystem)
 	if got, ok := t1.String(1); !ok || got != "Z" {

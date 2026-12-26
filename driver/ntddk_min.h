@@ -278,9 +278,9 @@ typedef struct _KEY_VALUE_PARTIAL_INFORMATION_X64 {
 /* ---- device object (x64 layout, transcribed from ReactOS iotypes.h) ----
  *   Type(2) Size(2) ReferenceCount(4) DriverObject(8) NextDevice(8)
  *   AttachedDevice(8) CurrentIrp(8) Timer(8) Flags(4) Characteristics(4)
- *   Vpb(8) DeviceExtension(8) DeviceType(4) StackSize(1) ...
- * We define fields only up to DeviceType/StackSize; anything past that is
- * irrelevant to this driver. */
+ *   Vpb(8) DeviceExtension(8) DeviceType(4) StackSize(1) Queue union(0x48)
+ *   AlignmentRequirement(4) ...
+ * Offsets verified against the real WDK (zig MinGW ddk/wdm.h) below. */
 typedef struct _DEVICE_OBJECT_X64 {
     CSHORT Type;          /* 0x00 */
     USHORT Size;          /* 0x02 */
@@ -297,7 +297,8 @@ typedef struct _DEVICE_OBJECT_X64 {
     ULONG DeviceType;     /* 0x48 */
     CHAR StackSize;       /* 0x4C */
     CHAR _pad0[3];        /* 0x4D */
-    LIST_ENTRY QueueListEntry; /* 0x50 (union with WCB; list head only) */
+    UCHAR _queue[0x48];   /* 0x50: union of LIST_ENTRY and WAIT_CONTEXT_BLOCK */
+    ULONG AlignmentRequirement; /* 0x98 */
 } DEVICE_OBJECT_X64, *PDEVICE_OBJECT_X64;
 
 /* ---- IRP (x64 layout) ----
@@ -415,12 +416,15 @@ typedef struct _IO_STACK_LOCATION_X64 {
             ULONG IoControlCode;      /* 0x18 */
             PVOID Type3InputBuffer;   /* 0x20 */
         } DeviceIoControl;
+        struct {         /* QueryId (IRP_MN_QUERY_ID) */
+            ULONG IdType;             /* 0x08 */
+        } QueryId;
         CHAR _params[32];
     } Parameters;
     struct _DEVICE_OBJECT_X64 *DeviceObject; /* 0x28 */
     struct _FILE_OBJECT_X64 *FileObject;     /* 0x30 */
-    VOID (*CompletionRoutine)(struct _DEVICE_OBJECT_X64 *, struct _IRP_X64 *,
-        struct _IO_STACK_LOCATION_X64 *); /* 0x38 */
+    NTSTATUS (*CompletionRoutine)(struct _DEVICE_OBJECT_X64 *,
+        struct _IRP_X64 *, PVOID); /* 0x38 */
     PVOID Context; /* 0x40 */
 } IO_STACK_LOCATION_X64, *PIO_STACK_LOCATION_X64;
 
@@ -464,6 +468,61 @@ typedef struct _DRIVER_OBJECT_X64 {
     VOID (*DriverUnload)(struct _DRIVER_OBJECT_X64 *); /* 0x68 */
     NTSTATUS (*MajorFunction[28])(struct _DEVICE_OBJECT_X64 *, struct _IRP_X64 *); /* 0x70 */
 } DRIVER_OBJECT_X64, *PDRIVER_OBJECT_X64;
+
+typedef NTSTATUS (*SPOOF_DRIVER_ADD_DEVICE)(PDRIVER_OBJECT_X64, PDEVICE_OBJECT_X64);
+
+typedef struct _DRIVER_EXTENSION_X64 {
+    PDRIVER_OBJECT_X64 DriverObject; /* 0x00 */
+    SPOOF_DRIVER_ADD_DEVICE AddDevice; /* 0x08 */
+    ULONG Count; /* 0x10 */
+    UNICODE_STRING ServiceKeyName; /* 0x18 */
+} DRIVER_EXTENSION_X64, *PDRIVER_EXTENSION_X64;
+
+/* ---- IRP stack-location helpers (inline forms of the WDK macros) ---- */
+#define SL_INVOKE_ON_CANCEL  0x20
+#define SL_INVOKE_ON_SUCCESS 0x40
+#define SL_INVOKE_ON_ERROR   0x80
+#define SL_PENDING_RETURNED  0x01
+#define DO_DEVICE_INITIALIZING 0x00000080
+#define DO_POWER_PAGABLE     0x00002000
+#define DO_POWER_INRUSH      0x00004000
+
+static inline PIO_STACK_LOCATION_X64 SpoofCurSL(PIRP_X64 Irp) {
+    return Irp->Tail.Overlay.u2.CurrentStackLocation;
+}
+static inline PIO_STACK_LOCATION_X64 SpoofNextSL(PIRP_X64 Irp) {
+    return Irp->Tail.Overlay.u2.CurrentStackLocation - 1;
+}
+/* Skip this driver's stack location when passing down (lower sees same slot). */
+static inline VOID SpoofSkipSL(PIRP_X64 Irp) {
+    Irp->CurrentLocation++;
+    Irp->Tail.Overlay.u2.CurrentStackLocation++;
+}
+/* Copy the parameters for the next lower driver (leaves completion fields clear). */
+static inline VOID SpoofCopySL(PIRP_X64 Irp) {
+    PIO_STACK_LOCATION_X64 Src = SpoofCurSL(Irp);
+    PIO_STACK_LOCATION_X64 Dst = SpoofNextSL(Irp);
+    const UCHAR *S = (const UCHAR *)Src;
+    UCHAR *D = (UCHAR *)Dst;
+    ULONG i;
+    for (i = 0; i < __builtin_offsetof(IO_STACK_LOCATION_X64, CompletionRoutine); i++) {
+        D[i] = S[i];
+    }
+    Dst->Control = 0;
+    Dst->CompletionRoutine = 0;
+    Dst->Context = 0;
+}
+/* Arm a completion routine in the next lower stack location. */
+static inline VOID SpoofSetCompletion(PIRP_X64 Irp,
+    NTSTATUS (*Routine)(PDEVICE_OBJECT_X64, PIRP_X64, PVOID), PVOID Context) {
+    PIO_STACK_LOCATION_X64 Next = SpoofNextSL(Irp);
+    Next->CompletionRoutine = Routine;
+    Next->Context = Context;
+    Next->Control = SL_INVOKE_ON_SUCCESS | SL_INVOKE_ON_ERROR | SL_INVOKE_ON_CANCEL;
+}
+static inline VOID SpoofMarkPending(PIRP_X64 Irp) {
+    SpoofCurSL(Irp)->Control |= SL_PENDING_RETURNED;
+}
 
 /* ---- kernel API prototypes (resolved from ntoskrnl at load time) ---- */
 extern ULONG DbgPrintEx(int ComponentId, int Level, const char *Fmt, ...);
@@ -576,5 +635,56 @@ typedef char ntddk_min_assert_kvpi_data[
     (__builtin_offsetof(KEY_VALUE_PARTIAL_INFORMATION_X64, Data) == 0x0C) ? 1 : -1];
 typedef char ntddk_min_assert_physaddr_size[
     (sizeof(PHYSICAL_ADDRESS) == 8) ? 1 : -1];
+typedef char ntddk_min_assert_devobj_align[
+    (__builtin_offsetof(DEVICE_OBJECT_X64, AlignmentRequirement) == 0x98) ? 1 : -1];
+typedef char ntddk_min_assert_drv_ext_adddev[
+    (__builtin_offsetof(DRIVER_EXTENSION_X64, AddDevice) == 0x08) ? 1 : -1];
+typedef char ntddk_min_assert_queryid_off[
+    (__builtin_offsetof(IO_STACK_LOCATION_X64, Parameters.QueryId.IdType) == 0x08) ? 1 : -1];
+typedef char ntddk_min_assert_isl_completion_off[
+    (__builtin_offsetof(IO_STACK_LOCATION_X64, CompletionRoutine) == 0x38) ? 1 : -1];
+
+/* ---- Plug and Play minor function codes ---- */
+#define IRP_MN_START_DEVICE            0x00
+#define IRP_MN_QUERY_REMOVE_DEVICE     0x01
+#define IRP_MN_REMOVE_DEVICE           0x02
+#define IRP_MN_CANCEL_REMOVE_DEVICE    0x03
+#define IRP_MN_STOP_DEVICE             0x04
+#define IRP_MN_QUERY_STOP_DEVICE       0x05
+#define IRP_MN_CANCEL_STOP_DEVICE      0x06
+#define IRP_MN_QUERY_CAPABILITIES      0x09
+#define IRP_MN_QUERY_ID                0x13
+#define IRP_MN_SURPRISE_REMOVAL        0x17
+
+/* BUS_QUERY_ID_TYPE values carried in Parameters.QueryId.IdType */
+#define BUS_QUERY_DEVICE_ID            0
+#define BUS_QUERY_HARDWARE_IDS         1
+#define BUS_QUERY_COMPATIBLE_IDS       2
+#define BUS_QUERY_INSTANCE_ID          3
+#define BUS_QUERY_DEVICE_SERIAL_NUMBER 4
+#define BUS_QUERY_CONTAINER_ID         5
+
+/* ---- storage control codes (winioctl.h / ntddscsi.h, x64-independent) ---- */
+#define SPOOF_IOCTL_SCSI_PASS_THROUGH          0x0004D004u
+#define SPOOF_IOCTL_SCSI_PASS_THROUGH_DIRECT   0x0004D014u
+#define SPOOF_IOCTL_ATA_PASS_THROUGH           0x0004D02Cu
+#define SPOOF_IOCTL_ATA_PASS_THROUGH_DIRECT    0x0004D030u
+#define SPOOF_IOCTL_STORAGE_QUERY_PROPERTY     0x002D1400u
+#define SPOOF_IOCTL_STORAGE_PROTOCOL_COMMAND   0x002DD3C0u
+#define SPOOF_IOCTL_STORAGE_FIRMWARE_GET_INFO  0x002D1C00u
+
+#define SPOOF_STORAGE_DEVICE_PROPERTY          0u
+#define SPOOF_STORAGE_DEVICE_ID_PROPERTY       2u
+#define SPOOF_STORAGE_DEVICE_PROTOCOL_SPECIFIC 50u
+
+#define ATA_FLAGS_DATA_IN  0x02
+#define ATA_CMD_IDENTIFY   0xEC
+#define ATA_CMD_IDENTIFY_PACKET 0xA1
+
+/* ---- extra kernel imports used by the storage filter ---- */
+extern PDEVICE_OBJECT_X64 IoAttachDeviceToDeviceStack(PDEVICE_OBJECT_X64 SourceDevice,
+    PDEVICE_OBJECT_X64 TargetDevice);
+extern VOID IoDetachDevice(PDEVICE_OBJECT_X64 TargetDevice);
+extern VOID ExFreePool(PVOID P);
 
 #endif /* NTDDK_MIN_H */

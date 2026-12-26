@@ -1,0 +1,222 @@
+package spoof
+
+import (
+	"encoding/binary"
+	"fmt"
+	"unicode/utf16"
+
+	"github.com/fritzevan9555-svg/spoofer/internal/model"
+)
+
+// Unified boot-plan envelope shared with the kernel driver. The driver reads
+// one obfuscated REG_BINARY value ("DriverData") from its service key at
+// DriverEntry and re-applies everything before any anti-cheat driver loads:
+//
+//	header:  "SPD2" | u32 version (2) | u32 sectionCount
+//	section: u32 type | u32 length | bytes[length]
+//
+// Section types:
+//
+//	1 = SMBIOS byte-patch plan (SPPT, internal/smbios/ser.go)
+//	2 = storage rewrite table   (SPST, storage.go)
+//	3 = CPU registry values     (SCPU, below)
+//
+// The stored value is XOR-obfuscated so the registry does not literally spell
+// out a patch plan; the driver decodes it with the same fixed byte mask.
+const (
+	driverDataMagic      = "SPD2"
+	driverDataVersion    = 2
+	driverDataHeaderSize = 12
+	driverSectionHeader  = 8
+
+	sectionSmbios  = 1
+	sectionStorage = 2
+	sectionCPU     = 3
+
+	cpuPlanMagic   = "SCPU"
+	cpuPlanVersion = 1
+	cpuRegSZ       = 1
+	cpuRegDword    = 4
+)
+
+// BuildDriverData assembles the SPD2 envelope from the section payloads.
+// Empty sections are skipped so a registry-only/SMBIOS-only plan stays small.
+func BuildDriverData(smbiosPlan, storagePlan, cpuPlan []byte) []byte {
+	sections := []struct {
+		typ  uint32
+		data []byte
+	}{
+		{sectionSmbios, smbiosPlan},
+		{sectionStorage, storagePlan},
+		{sectionCPU, cpuPlan},
+	}
+	count := 0
+	for _, s := range sections {
+		if len(s.data) > 0 {
+			count++
+		}
+	}
+	out := make([]byte, 0, driverDataHeaderSize+count*driverSectionHeader+len(smbiosPlan)+len(storagePlan)+len(cpuPlan))
+	hdr := make([]byte, driverDataHeaderSize)
+	copy(hdr[0:4], driverDataMagic)
+	binary.LittleEndian.PutUint32(hdr[4:8], driverDataVersion)
+	binary.LittleEndian.PutUint32(hdr[8:12], uint32(count))
+	out = append(out, hdr...)
+	for _, s := range sections {
+		if len(s.data) == 0 {
+			continue
+		}
+		sh := make([]byte, driverSectionHeader)
+		binary.LittleEndian.PutUint32(sh[0:4], s.typ)
+		binary.LittleEndian.PutUint32(sh[4:8], uint32(len(s.data)))
+		out = append(out, sh...)
+		out = append(out, s.data...)
+	}
+	return out
+}
+
+// DriverDataSections is the decoded form of an SPD2 envelope.
+type DriverDataSections struct {
+	Smbios  []byte
+	Storage []byte
+	CPU     []byte
+}
+
+// ParseDriverData decodes an SPD2 envelope.
+func ParseDriverData(data []byte) (DriverDataSections, error) {
+	var out DriverDataSections
+	if len(data) < driverDataHeaderSize {
+		return out, fmt.Errorf("driver data: truncated header (%d bytes)", len(data))
+	}
+	if string(data[0:4]) != driverDataMagic {
+		return out, fmt.Errorf("driver data: bad magic %q", string(data[0:4]))
+	}
+	if v := binary.LittleEndian.Uint32(data[4:8]); v != driverDataVersion {
+		return out, fmt.Errorf("driver data: unsupported version %d", v)
+	}
+	count := int(binary.LittleEndian.Uint32(data[8:12]))
+	off := driverDataHeaderSize
+	for i := 0; i < count; i++ {
+		if off+driverSectionHeader > len(data) {
+			return out, fmt.Errorf("driver data: section %d header truncated", i)
+		}
+		typ := binary.LittleEndian.Uint32(data[off : off+4])
+		n := int(binary.LittleEndian.Uint32(data[off+4 : off+8]))
+		off += driverSectionHeader
+		if n < 0 || off+n > len(data) {
+			return out, fmt.Errorf("driver data: section %d payload truncated", i)
+		}
+		payload := append([]byte(nil), data[off:off+n]...)
+		off += n
+		switch typ {
+		case sectionSmbios:
+			out.Smbios = payload
+		case sectionStorage:
+			out.Storage = payload
+		case sectionCPU:
+			out.CPU = payload
+		}
+	}
+	return out, nil
+}
+
+// ObfuscateDriverData applies the fixed rolling XOR mask the driver reverses
+// on read (and userland reverses when verifying the persisted value).
+func ObfuscateDriverData(data []byte) []byte {
+	out := make([]byte, len(data))
+	for i, b := range data {
+		out[i] = b ^ byte(0x5A+i*13)
+	}
+	return out
+}
+
+// CPUPlanEntry is one registry value the driver writes into
+// HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0 at boot. The kernel
+// rebuilds that key from CPUID on every boot, so a userland write is reverted
+// by the next reboot; the boot-start driver re-applies it before readers run.
+type CPUPlanEntry struct {
+	Name string
+	Type uint32 // cpuRegSZ | cpuRegDword
+	Data []byte
+}
+
+// CPUPlanFor builds the CPU registry section for a spoofed CPU.
+func CPUPlanFor(cpu model.CPU) []byte {
+	var entries []CPUPlanEntry
+	addSZ := func(name, val string) {
+		if val == "" {
+			return
+		}
+		u := utf16.Encode([]rune(val))
+		b := make([]byte, 2*len(u)+2) // include NUL terminator
+		for i, c := range u {
+			binary.LittleEndian.PutUint16(b[i*2:], c)
+		}
+		entries = append(entries, CPUPlanEntry{Name: name, Type: cpuRegSZ, Data: b})
+	}
+	addDword := func(name string, val uint32) {
+		b := make([]byte, 4)
+		binary.LittleEndian.PutUint32(b, val)
+		entries = append(entries, CPUPlanEntry{Name: name, Type: cpuRegDword, Data: b})
+	}
+	addSZ("ProcessorNameString", cpu.Model)
+	addSZ("VendorIdentifier", cpu.Vendor)
+	addSZ("Identifier", cpu.Processor)
+	addSZ("UpdateProcessorNameString", cpu.Model)
+	if cpu.BaseClockMHz > 0 {
+		addDword("~MHz", uint32(cpu.BaseClockMHz))
+	}
+	out := make([]byte, 12)
+	copy(out[0:4], cpuPlanMagic)
+	binary.LittleEndian.PutUint32(out[4:8], cpuPlanVersion)
+	binary.LittleEndian.PutUint32(out[8:12], uint32(len(entries)))
+	for _, e := range entries {
+		name := sanitizeStorageStr(e.Name, 255)
+		if name == "" || len(e.Data) > 0xFFFF {
+			continue
+		}
+		hdr := make([]byte, 4)
+		hdr[0] = byte(len(name))
+		hdr[1] = byte(e.Type)
+		binary.LittleEndian.PutUint16(hdr[2:4], uint16(len(e.Data)))
+		out = append(out, hdr...)
+		out = append(out, name...)
+		out = append(out, e.Data...)
+	}
+	return out
+}
+
+// ParseCPUPlan decodes the SCPU section (used by tests and verify).
+func ParseCPUPlan(data []byte) ([]CPUPlanEntry, error) {
+	if len(data) < 12 {
+		return nil, fmt.Errorf("cpu plan: truncated header (%d bytes)", len(data))
+	}
+	if string(data[0:4]) != cpuPlanMagic {
+		return nil, fmt.Errorf("cpu plan: bad magic %q", string(data[0:4]))
+	}
+	if v := binary.LittleEndian.Uint32(data[4:8]); v != cpuPlanVersion {
+		return nil, fmt.Errorf("cpu plan: unsupported version %d", v)
+	}
+	count := int(binary.LittleEndian.Uint32(data[8:12]))
+	off := 12
+	var out []CPUPlanEntry
+	for i := 0; i < count; i++ {
+		if off+4 > len(data) {
+			return nil, fmt.Errorf("cpu plan: entry %d header truncated", i)
+		}
+		nameLen := int(data[off])
+		typ := uint32(data[off+1])
+		dataLen := int(binary.LittleEndian.Uint16(data[off+2 : off+4]))
+		off += 4
+		if off+nameLen+dataLen > len(data) {
+			return nil, fmt.Errorf("cpu plan: entry %d payload truncated", i)
+		}
+		out = append(out, CPUPlanEntry{
+			Name: string(data[off : off+nameLen]),
+			Type: typ,
+			Data: append([]byte(nil), data[off+nameLen:off+nameLen+dataLen]...),
+		})
+		off += nameLen + dataLen
+	}
+	return out, nil
+}

@@ -1,6 +1,11 @@
 package spoof
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+
 	"github.com/fritzevan9555-svg/spoofer/internal/model"
 	"github.com/fritzevan9555-svg/spoofer/internal/smbios"
 )
@@ -58,7 +63,7 @@ func smbiosValues(r *model.Report) smbios.Values {
 	if r == nil {
 		return smbios.Values{}
 	}
-	return smbios.Values{
+	v := smbios.Values{
 		// Type 1 (System)
 		SystemUUID:         r.Identifiers.ComputerSystemUUID,
 		SystemManufacturer: r.Motherboard.Manufacturer,
@@ -66,6 +71,7 @@ func smbiosValues(r *model.Report) smbios.Values {
 		SystemVersion:      r.Motherboard.Version,
 		SystemSerial:       r.BIOS.Serial,
 		SystemSKU:          r.Identifiers.ComputerSystemSKU,
+		SystemFamily:       r.Motherboard.Model,
 		// Type 2 (Baseboard)
 		BoardManufacturer: r.Motherboard.Manufacturer,
 		BoardProduct:      r.Motherboard.Model,
@@ -75,5 +81,100 @@ func smbiosValues(r *model.Report) smbios.Values {
 		// Type 0 (BIOS)
 		BIOSVendor:  r.BIOS.Vendor,
 		BIOSVersion: r.BIOS.Version,
+		// Type 3 (Chassis): the enclosure shares the board identity in
+		// OEM machines; its serial tracks the system serial (Type 1) as
+		// Win32_SystemEnclosure.SerialNumber expects.
+		ChassisManufacturer: r.Motherboard.Manufacturer,
+		ChassisVersion:      r.Motherboard.Version,
+		ChassisSerial:       r.BIOS.Serial,
+		ChassisAssetTag:     r.Motherboard.AssetTag,
+		// Type 4 (Processor Information)
+		ProcessorManufacturer: smbiosCPUManufacturer(r.CPU.Vendor),
+		ProcessorVersion:      r.CPU.Model,
+		ProcessorSerial:       r.CPU.Serial,
+		ProcessorAssetTag:     smbiosCPUTag(r, "cpu-asset"),
+		ProcessorPartNumber:   smbiosCPUPart(r),
+		ProcessorMaxSpeedMHz:  smbiosCPUMaxMHz(r),
+		ProcessorSpeedMHz:     smbiosCPUMHz(r),
+		ProcessorCoreCount:    r.CPU.CoresPerSocket,
+		ProcessorThreadCount:  r.CPU.CoresPerSocket * r.CPU.ThreadsPerCore,
+	}
+	// Type 17 (Memory Device): one structure per installed DIMM, in table
+	// order; the report's module list comes from Win32_PhysicalMemory in the
+	// same order. An empty asset tag gets a deterministic one so the real
+	// board tag has something to be replaced with.
+	for i, m := range r.RAM.Modules {
+		dev := smbios.MemoryDevice{
+			Manufacturer: m.Manufacturer,
+			Serial:       m.SerialNumber,
+			AssetTag:     m.AssetTag,
+			PartNumber:   m.PartNumber,
+		}
+		if dev.AssetTag == "" {
+			dev.AssetTag = smbiosTag(fmt.Sprintf("ram-asset:%s:%d", r.Identifiers.MachineGUID, i), 8)
+		}
+		v.MemoryDevices = append(v.MemoryDevices, dev)
+	}
+	return v
+}
+
+// smbiosCPUManufacturer maps CPUID vendor strings (what Win32_Processor and
+// the CPU registry value carry) to the shorter marketing names SMBIOS Type 4
+// normally stores.
+func smbiosCPUManufacturer(vendor string) string {
+	switch {
+	case strings.Contains(strings.ToLower(vendor), "intel"):
+		return "Intel"
+	case strings.Contains(strings.ToLower(vendor), "amd"):
+		return "AMD"
+	default:
+		return vendor
+	}
+}
+
+func smbiosCPUMHz(r *model.Report) int {
+	if r.CPU.BaseClockMHz > 0 {
+		return int(r.CPU.BaseClockMHz)
+	}
+	return int(r.CPU.BoostClockMHz)
+}
+
+func smbiosCPUMaxMHz(r *model.Report) int {
+	if r.CPU.BoostClockMHz > r.CPU.BaseClockMHz {
+		return int(r.CPU.BoostClockMHz)
+	}
+	return smbiosCPUMHz(r)
+}
+
+// smbiosCPUTag derives a deterministic uppercase hex tag from the machine
+// identity (no random source; repeat applies of a profile stay identical).
+func smbiosTag(seed string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	h := sha256.Sum256([]byte(seed))
+	s := strings.ToUpper(hex.EncodeToString(h[:]))
+	if n > len(s) {
+		n = len(s)
+	}
+	return s[:n]
+}
+
+func smbiosCPUTag(r *model.Report, what string) string {
+	return smbiosTag(what+":"+r.Identifiers.MachineGUID+"|"+r.CPU.Serial, 10)
+}
+
+// smbiosCPUPart derives a plausible processor part number shaped like the
+// vendor's real numbering: boxed Intel "BX..." codes and AMD OPN "100-..."
+// numbers.
+func smbiosCPUPart(r *model.Report) string {
+	seed := "cpu-part:" + r.Identifiers.MachineGUID + "|" + r.CPU.Model
+	switch {
+	case strings.Contains(strings.ToLower(r.CPU.Vendor), "intel"):
+		return "BX" + smbiosTag(seed, 8)
+	case strings.Contains(strings.ToLower(r.CPU.Vendor), "amd"):
+		return "100-" + smbiosTag(seed, 9)
+	default:
+		return "PN" + smbiosTag(seed, 8)
 	}
 }

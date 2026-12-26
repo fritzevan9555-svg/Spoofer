@@ -32,9 +32,6 @@ func TestShortenedEarlyStringKeepsLaterStringsIntact(t *testing.T) {
 			t.Errorf("Type1 string %d = (%q, %v), want (%q, true)", i+1, got, ok, w)
 		}
 	}
-	if !t1.ChecksumOK {
-		t.Errorf("Type1 checksum invalid after shortening first string")
-	}
 }
 
 // TestShortenedLastStringPadsBeforeTerminator shortens the LAST string of an
@@ -63,9 +60,6 @@ func TestShortenedLastStringPadsBeforeTerminator(t *testing.T) {
 	for i, st := range structs {
 		if st.Type != types[i] {
 			t.Errorf("struct %d type = %d, want %d", i, st.Type, types[i])
-		}
-		if !st.ChecksumOK {
-			t.Errorf("struct %d (Type %d) checksum invalid", i, st.Type)
 		}
 	}
 	t0 := structs[0]
@@ -104,8 +98,5 @@ func TestMultipleShortenedStringsInOneArea(t *testing.T) {
 		if !ok || got != w {
 			t.Errorf("Type1 string %d = (%q,%v), want (%q,true)", i+1, got, ok, w)
 		}
-	}
-	if !t1.ChecksumOK {
-		t.Errorf("Type1 checksum invalid after multi-shorten")
 	}
 }

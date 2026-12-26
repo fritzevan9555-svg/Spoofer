@@ -1,0 +1,104 @@
+package spoof
+
+import (
+	"encoding/binary"
+	"testing"
+
+	"github.com/fritzevan9555-svg/spoofer/internal/model"
+)
+
+func TestDriverDataEnvelopeRoundTrip(t *testing.T) {
+	smbiosPlan := []byte("SPPT-fake-plan")
+	storagePlan := []byte("SPST-fake-storage")
+	cpuPlan := []byte("SCPU-fake-cpu")
+	blob := BuildDriverData(smbiosPlan, storagePlan, cpuPlan)
+	if len(blob) < driverDataHeaderSize {
+		t.Fatalf("blob too short: %d", len(blob))
+	}
+	if string(blob[:4]) != "SPD2" {
+		t.Errorf("magic = %q", blob[:4])
+	}
+	secs, err := ParseDriverData(blob)
+	if err != nil {
+		t.Fatalf("ParseDriverData: %v", err)
+	}
+	if string(secs.Smbios) != string(smbiosPlan) || string(secs.Storage) != string(storagePlan) || string(secs.CPU) != string(cpuPlan) {
+		t.Errorf("sections = %+v", secs)
+	}
+
+	// Empty sections are skipped (count matches the non-empty ones).
+	blob = BuildDriverData(nil, storagePlan, nil)
+	if c := binary.LittleEndian.Uint32(blob[8:12]); c != 1 {
+		t.Errorf("section count = %d, want 1", c)
+	}
+	secs, err = ParseDriverData(blob)
+	if err != nil {
+		t.Fatalf("parse sparse: %v", err)
+	}
+	if len(secs.Smbios) != 0 || len(secs.CPU) != 0 || string(secs.Storage) != string(storagePlan) {
+		t.Errorf("sparse sections = %+v", secs)
+	}
+
+	// Obfuscation round-trips and actually changes the bytes (not the magic).
+	obf := ObfuscateDriverData(blob)
+	if string(obf) == string(blob) {
+		t.Error("obfuscation was a no-op")
+	}
+	if string(obf[:4]) == "SPD2" {
+		t.Error("obfuscation left the magic plaintext")
+	}
+	if got := ObfuscateDriverData(obf); string(got) != string(blob) {
+		t.Error("obfuscate is not an involution")
+	}
+
+	if _, err := ParseDriverData([]byte("SPD2")); err == nil {
+		t.Error("truncated envelope should error")
+	}
+}
+
+func TestCPUPlanRoundTrip(t *testing.T) {
+	cpu := model.CPU{
+		Model:        "14th Gen Intel Core i9-14900K",
+		Vendor:       "GenuineIntel",
+		Processor:    "Intel64 Family 6 Model 183 Stepping 1",
+		BaseClockMHz: 3200,
+	}
+	data := CPUPlanFor(cpu)
+	entries, err := ParseCPUPlan(data)
+	if err != nil {
+		t.Fatalf("ParseCPUPlan: %v", err)
+	}
+	byName := map[string]CPUPlanEntry{}
+	for _, e := range entries {
+		byName[e.Name] = e
+	}
+	wantNames := []string{"ProcessorNameString", "VendorIdentifier", "Identifier", "UpdateProcessorNameString", "~MHz"}
+	for _, n := range wantNames {
+		if _, ok := byName[n]; !ok {
+			t.Errorf("missing CPU plan entry %q", n)
+		}
+	}
+	// ProcessorNameString is REG_SZ UTF-16LE with a trailing NUL.
+	e := byName["ProcessorNameString"]
+	if e.Type != cpuRegSZ {
+		t.Errorf("type = %d, want SZ", e.Type)
+	}
+	var got []rune
+	for i := 0; i+1 < len(e.Data); i += 2 {
+		u := binary.LittleEndian.Uint16(e.Data[i:])
+		if u == 0 {
+			break
+		}
+		got = append(got, rune(u))
+	}
+	if string(got) != cpu.Model {
+		t.Errorf("decoded name = %q, want %q", string(got), cpu.Model)
+	}
+	if len(e.Data)%2 != 0 || binary.LittleEndian.Uint16(e.Data[len(e.Data)-2:]) != 0 {
+		t.Errorf("REG_SZ data missing UTF-16 NUL terminator: %x", e.Data)
+	}
+	mhz := byName["~MHz"]
+	if mhz.Type != cpuRegDword || len(mhz.Data) != 4 || binary.LittleEndian.Uint32(mhz.Data) != 3200 {
+		t.Errorf("~MHz entry = %+v", mhz)
+	}
+}

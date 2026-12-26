@@ -7,27 +7,21 @@ import (
 
 // ---- synthetic table builder ------------------------------------------------
 //
-// The tests construct SMBIOS structure tables byte-by-byte so every parser and
-// planner decision is checked against known-good input. buildStruct mirrors
-// what firmware does: formatted area (with a computed checksum byte as its
-// last byte) followed by the string text area ("s1\0s2\0...\0\0", or a single
-// NUL when there are no strings).
-
+// buildStruct mirrors what firmware does: the formatted area followed by the
+// string text area ("s1\0s2\0...\0\0", or a single NUL when there are no
+// strings). SMBIOS has no per-structure checksum byte.
 func buildStruct(t *testing.T, typ uint8, handle uint16, formattedPayload []byte, strs []string) []byte {
 	t.Helper()
-	// formattedPayload carries the structure's bytes 00..NN *including* the
+	// formattedPayload carries the structure's formatted bytes including the
 	// type/length/handle slots (callers leave those zeroed); buildStruct
-	// overwrites them. The checksum byte is the LAST byte of the formatted
-	// area, so append a zero placeholder here and fill it after computing the
-	// sum over formatted area + string area.
-	body := append(append([]byte{}, formattedPayload...), 0)
-	if len(body) < 5 {
-		// Every structure has at least a 4-byte header plus the checksum byte.
-		body = append(body, make([]byte, 5-len(body))...)
+	// overwrites them.
+	body := append([]byte{}, formattedPayload...)
+	if len(body) < hdrMinSize {
+		body = append(body, make([]byte, hdrMinSize-len(body))...)
 	}
 	body[0] = typ
 	binary.LittleEndian.PutUint16(body[2:4], handle)
-	body[1] = byte(len(body)) // length includes the checksum byte
+	body[1] = byte(len(body))
 
 	area := make([]byte, 0, 64)
 	for _, s := range strs {
@@ -39,20 +33,19 @@ func buildStruct(t *testing.T, typ uint8, handle uint16, formattedPayload []byte
 	out := make([]byte, 0, len(body)+len(area))
 	out = append(out, body...)
 	out = append(out, area...)
-	out[len(body)-1] = byte(-int(checksum(out)))
 	return out
 }
 
-// type1Formatted builds a Type 1 formatted area (SMBIOS >= 2.4, length 0x1C)
+// type1Formatted builds a Type 1 formatted area (SMBIOS >= 2.4, length 0x1B)
 // with the given string indices and UUID bytes.
 func type1Formatted(mfr, product, version, serial uint8, sku, family uint8, uuid []byte) []byte {
-	f := make([]byte, 24) // offsets 0..23 (checksum appended by buildStruct)
+	f := make([]byte, 24) // offsets 0x00..0x17
 	f[4] = mfr
 	f[5] = product
 	f[6] = version
 	f[7] = serial
 	copy(f[8:24], uuid)
-	f = append(f, 0xFF) // wakeup type: unknown
+	f = append(f, 0xFF) // wakeup type @0x18: unknown
 	f = append(f, sku, family)
 	return f
 }
@@ -76,7 +69,7 @@ func validTable(t *testing.T) []byte {
 		type1Formatted(1, 2, 3, 4, 5, 6, uuid),
 		[]string{"Acme", "Model X", "1.0", "SN-SYS-0001", "SKU-77", "Family"})
 
-	// Type 2 (Baseboard): 0x11-byte formatted area + checksum = 0x12 length.
+	// Type 2 (Baseboard): real-format length 0x11 (no checksum byte).
 	f2 := make([]byte, 0x11)
 	f2[4], f2[5], f2[6], f2[7], f2[8] = 1, 2, 3, 4, 5
 	t2 := buildStruct(t, TypeBaseboard, 2, f2,
@@ -120,17 +113,14 @@ func TestParseTableValid(t *testing.T) {
 		if st.Type != types[i] {
 			t.Errorf("structure %d: type = %d, want %d", i, st.Type, types[i])
 		}
-		if !st.ChecksumOK {
-			t.Errorf("structure %d (Type %d): checksum invalid", i, st.Type)
-		}
 	}
 
 	t1 := structs[1]
 	if t1.Handle != 1 {
 		t.Errorf("Type1 handle = %d, want 1", t1.Handle)
 	}
-	if t1.Length != 0x1C {
-		t.Errorf("Type1 length = %#x, want 0x1C", t1.Length)
+	if t1.Length != 0x1B {
+		t.Errorf("Type1 length = %#x, want 0x1B", t1.Length)
 	}
 	for i, want := range []string{"Acme", "Model X", "1.0", "SN-SYS-0001", "SKU-77", "Family"} {
 		got, ok := t1.String(i + 1)
@@ -176,9 +166,6 @@ func TestParseEmptyStringAreaThenType0(t *testing.T) {
 	}
 	if structs[1].Type != TypeBIOS {
 		t.Errorf("structure 1 type = %d, want %d (desynced walk?)", structs[1].Type, TypeBIOS)
-	}
-	if !structs[1].ChecksumOK {
-		t.Errorf("structure 1 checksum invalid — walk desynced")
 	}
 	got, ok := structs[1].String(1)
 	if !ok || got != "AcmeBIOS" {
