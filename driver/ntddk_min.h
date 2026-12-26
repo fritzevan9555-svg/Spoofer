@@ -164,6 +164,7 @@ typedef UCHAR KPROCESSOR_MODE;
 /* ---- object attributes ---- */
 #define OBJ_KERNEL_HANDLE 0x00000200
 #define OBJ_FORCE_ACCESS_CHECK 0x00000400
+#define OBJ_CASE_INSENSITIVE 0x00000040
 
 /* ---- key values ---- */
 #define KEY_WRITE 0x20006
@@ -174,6 +175,10 @@ typedef UCHAR KPROCESSOR_MODE;
 #define REG_DWORD 4
 #define REG_QWORD 11
 #define REG_BINARY 3
+
+/* KeyValueInformationClass for ZwQueryValueKey: 0 = partial info (title+type+
+ * data), which is what a two-pass registry read uses. */
+#define KeyValuePartialInformation 0
 
 #define DO_BUFFERED_IO 0x00000004
 #define DO_EXCLUSIVE 0x00000020
@@ -296,11 +301,15 @@ typedef struct _DEVICE_OBJECT_X64 {
 } DEVICE_OBJECT_X64, *PDEVICE_OBJECT_X64;
 
 /* ---- IRP (x64 layout) ----
- * Offsets verified against ReactOS iotypes.h + community IRP tables:
+ * Offsets verified against the real Windows WDK (zig's any-windows-any/ddk/
+ * wdm.h) with _Static_assert probes: sizeof(IRP)=0xD0,
  *   SystemBuffer          = IRP + 0x18
- *   CurrentStackLocation  = IRP + 0xC0  (Tail @ 0x80: DriverContext[4]
- *                         occupies 0x80..0x9F, Thread 0xA0, AuxiliaryBuffer
- *                         0xA8, ListEntry 0xB0, CurrentStackLocation 0xC0)
+ *   UserBuffer            = IRP + 0x70
+ *   Tail                  = IRP + 0x78  (DriverContext[4] 0x78..0x97, Thread
+ *                         0x98, AuxiliaryBuffer 0xA0, ListEntry 0xA8,
+ *                         CurrentStackLocation 0xB8, OriginalFileObject 0xC0)
+ * An earlier revision used KIRQL=int (real: UCHAR), which shifted Tail to 0x80
+ * and CurrentStackLocation to 0xC0, corrupting every ISL read at runtime.
  */
 typedef struct _IRP_X64 {
     CSHORT Type;        /* 0x00 */

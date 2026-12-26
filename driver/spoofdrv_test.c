@@ -72,7 +72,7 @@ typedef struct _SPOOF_TEST_DUMP {
     ULONG IrpStackCount;     /* 0x34: IRP.StackCount */
     ULONG IrpCurrentLocation;/* 0x38: IRP.CurrentLocation */
     ULONG IrpFlags;          /* 0x3C: IRP.Flags */
-    ULONG_PTR CslField;      /* 0x40: raw pointer stored at IrpBase+0xC0 (CurrentStackLocation field) */
+    ULONG_PTR CslField;      /* 0x40: raw pointer stored at IrpBase+0xB8 (CurrentStackLocation field) */
     ULONG_PTR ExpectedIsl;   /* 0x48: IrpBase + sizeof(IRP_X64) — where OUR layout says the slot lives */
     ULONG IoStatus;          /* 0x50: IRP.IoStatus.Status (low 32) */
     ULONG _padStatus;        /* 0x54 */
@@ -141,7 +141,7 @@ static NTSTATUS TestCleanup(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
  * apart: the resolved IOCTL fields, the ISL pointer, the IRP pointer, and the
  * IRP-level state (Type/Size/StackCount/CurrentLocation/Flags). The decisive
  * check is IslPtr - IrpBase: for a StackSize=1 device the single ISL slot lives
- * at IRP+0xD8, so a correct dispatch reads IslPtr - IrpBase == 0xD8. Anything
+ * at IRP+0xD0, so a correct dispatch reads IslPtr - IrpBase == 0xD0. Anything
  * else means the CurrentStackLocation pointer does not point where we think.
  */
 static VOID FillDump(PSPOOF_TEST_DUMP D, PIRP_X64 Irp, PIO_STACK_LOCATION_X64 Sl,
@@ -263,7 +263,7 @@ static NTSTATUS TestDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp)
         /*
          * Unmatched IOCTL code — diagnostic path. Two sub-cases:
          *
-         *  1. The caller asked for a dump-sized output buffer (OutLen >= 120).
+         *  1. The caller asked for a dump-sized output buffer (OutLen >= 264).
          *     METHOD_BUFFERED sizes the system buffer max(In, Out), so it is
          *     valid here. Fill it with what the driver actually read (the
          *     resolved IoControlCode, the ISL pointer, the raw ISL bytes) and
@@ -282,7 +282,7 @@ static NTSTATUS TestDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp)
          *     exactly what the driver read instead.
          *
          *  2. The caller did NOT ask for a dump buffer (e.g. the stage-5 PING,
-         *     whose 8-byte output buffer cannot hold the dump). There is
+         *     whose 8-byte output buffer cannot hold the 264-byte dump). There is
          *     nowhere to put the diagnostic and the copy-back is suppressed by
          *     the error status anyway, so just answer with the truthful
          *     STATUS_INVALID_DEVICE_REQUEST ("Incorrect function"). The
