@@ -54,8 +54,10 @@ func RandomProfile(opts RandomOptions) (*Profile, error) {
 		p.NPU = randomNPU(rng)
 	}
 	p.Storage = randomStorage(rng, opts.Style)
-	p.Motherboard = randomMotherboard(rng, opts.Style)
+	// BIOS first: the board UUID's timestamp window is anchored to the BIOS
+	// release date, so the board cannot be "older" than its own firmware.
 	p.BIOS = randomBIOS(rng)
+	p.Motherboard = randomMotherboard(rng, opts.Style, p.BIOS.Date)
 	if opts.IncludeTPM || rng.IntN(3) != 0 {
 		p.TPM = randomTPM(rng)
 	}
@@ -71,7 +73,7 @@ func RandomProfile(opts RandomOptions) (*Profile, error) {
 	p.Webcams = randomWebcams(rng)
 	p.USB = randomUSB(rng)
 	p.Peripherals = randomPeripherals(rng, opts.Style)
-	p.Identifiers = randomIdentifiers(rng, opts.Hostname)
+	p.Identifiers = randomIdentifiers(rng, opts.Hostname, p.BIOS.Date, p.Network.Adapters)
 	p.Sensors = randomSensors(rng, p.CPU, p.GPU)
 	p.Health = randomHealth(rng)
 	return p, nil

@@ -380,22 +380,29 @@ func randomPeripherals(rng *mrand.Rand, style string) *model.Peripherals {
 	return per
 }
 
-func randomIdentifiers(rng *mrand.Rand, hostname string) *model.Identifiers {
+func randomIdentifiers(rng *mrand.Rand, hostname, biosDate string, adapters []model.Adapter) *model.Identifiers {
 	name := hostname
 	if name == "" {
 		prefixes := []string{"DESKTOP", "LAPTOP", "WORKSTATION", "SERVER", "PC"}
 		name = fmt.Sprintf("%s-%s", pick(rng, prefixes), randHex(rng, 7))
 	}
+	// WMI's IdentifyingNumber feeds BOTH ComputerSystemSKU and ProductID on
+	// read-back (see detect_windows_devices.go), and the SMBIOS Type 1 SKU
+	// patch carries ComputerSystemSKU — so the two must hold the same value
+	// or the report disagrees with WMI after a reboot.
+	sku := fmt.Sprintf("20%s%d", randHex(rng, 4), 1+rng.IntN(9))
 	return &model.Identifiers{
-		ComputerSystemUUID: randHex(rng, 32),
-		ComputerSystemSKU:  fmt.Sprintf("20%s%d", randHex(rng, 4), 1+rng.IntN(9)),
+		// Firmware-shaped v1 UUID: timestamp anchored to the BIOS date, node
+		// copied from the primary adapter's burned-in MAC (see random_uuid.go).
+		ComputerSystemUUID: randSystemUUID(rng, biosDate, primaryNodeMAC(adapters)),
+		ComputerSystemSKU:  sku,
 		BIOSLicense:        randHex(rng, 16),
-		MachineGUID:        randHex(rng, 32),
-		ProductID:          fmt.Sprintf("00543-%d", 100000+rng.IntN(900000)),
+		MachineGUID:        randMachineGUID(rng),
+		ProductID:          sku,
 		OSBuild:            fmt.Sprintf("26100.%d", 1+rng.IntN(4000)),
 		InstallationDate:   fmt.Sprintf("20%02d-%02d-%02d", 21+rng.IntN(5), 1+rng.IntN(12), 1+rng.IntN(28)),
 		BootFrom:           pick(rng, []string{"NVMe", "SATA", "USB"}),
-		WindowsProductID:   fmt.Sprintf("00543-%d", 100000+rng.IntN(900000)),
+		WindowsProductID:   randWindowsProductID(rng),
 		WindowsProductID2:  randHex(rng, 32),
 		Domain:             "",
 		Workgroup:          "WORKGROUP",

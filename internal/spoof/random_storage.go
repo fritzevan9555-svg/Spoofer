@@ -123,17 +123,20 @@ var mbCatalog = []struct {
 	{"Tyan", "S8030 GM1NE"},
 }
 
-func randomMotherboard(rng *mrand.Rand, style string) *model.Motherboard {
+func randomMotherboard(rng *mrand.Rand, style string, biosDate string) *model.Motherboard {
 	m := pick(rng, mbCatalog)
 	return &model.Motherboard{
 		Manufacturer: m.vendor,
 		Model:        m.model,
 		Version:      fmt.Sprintf("%d.%02d", 1+rng.IntN(3), rng.IntN(100)),
 		Serial:       randSerial(rng, "MB"),
-		UUID:         randHex(rng, 32),
-		ChassisType:  pick(rng, []string{"Desktop", "Tower", "Mini Tower", "Rack Mount Chassis", "Laptop"}),
-		AssetTag:     "",
-		Features:     []string{"USB 3.2 Gen 2x2", "PCIe 5.0", "M.2 NVMe", "Wi-Fi 6E", "2.5GbE LAN", "Audio CODEC"},
+		// Firmware-shaped v1/DCE UUID stamped before the BIOS release (the
+		// board cannot post-ship its own firmware); synthetic universal node
+		// since no adapter MAC is in scope here.
+		UUID:        randSystemUUID(rng, biosDate, ""),
+		ChassisType: pick(rng, []string{"Desktop", "Tower", "Mini Tower", "Rack Mount Chassis", "Laptop"}),
+		AssetTag:    "",
+		Features:    []string{"USB 3.2 Gen 2x2", "PCIe 5.0", "M.2 NVMe", "Wi-Fi 6E", "2.5GbE LAN", "Audio CODEC"},
 	}
 }
 
