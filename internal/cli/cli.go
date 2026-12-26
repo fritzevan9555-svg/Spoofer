@@ -151,7 +151,7 @@ func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	style := fs.String("style", "", "random style: gaming, workstation, budget, server, laptop, home-lab")
 	seed := fs.Int64("seed", 0, "random seed (0 = random)")
 	name := fs.String("name", "", "override profile name")
-	noSmbios := fs.Bool("no-smbios", false, "skip the kernel-driver SMBIOS patches (registry-only mode)")
+	noSmbios := fs.Bool("no-smbios", false, "skip the kernel-driver patches (registry-only mode)")
 	fs.Parse(restArgs())
 
 	if !ensureAdminOrElevate(stdout, stderr) {
@@ -172,6 +172,18 @@ func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
+	}
+	// CPUID cannot be virtualized from our driver, so keep the CPUID-visible
+	// CPU identity (model/vendor/cores/features) equal to the real processor
+	// and randomize only what CPUID does not expose (serial/lot/microcode).
+	// That keeps CPUID, SMBIOS Type 4, the boot-time CPU registry values and
+	// WMI in agreement on an auto-spoofed machine.
+	if real.CPU.Model != "" && p.CPU != nil {
+		cpu := real.CPU
+		cpu.Serial = p.CPU.Serial
+		cpu.Lot = p.CPU.Lot
+		cpu.MicrocodeUpdate = p.CPU.MicrocodeUpdate
+		p.CPU = &cpu
 	}
 	if *name != "" {
 		p.Name = *name
@@ -256,7 +268,7 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	save := fs.String("save", "", "save the resulting profile to this path")
 	name := fs.String("name", "", "override profile name")
 	dryRun := fs.Bool("dry-run", false, "show changes without applying (implies no --apply)")
-	noSmbios := fs.Bool("no-smbios", false, "skip the kernel-driver SMBIOS patches (registry-only mode)")
+	noSmbios := fs.Bool("no-smbios", false, "skip the kernel-driver patches (registry-only mode)")
 	fs.Parse(restArgs())
 
 	// Privileged work happens only when actually applying (and never for a

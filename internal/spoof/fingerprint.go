@@ -23,6 +23,7 @@ const (
 	regWuKey        = `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate`
 	regHwProfile    = `HKLM\SYSTEM\CurrentControlSet\Control\IDConfigDB\Hardware Profiles\0001`
 	regNetworkClass = `HKLM\SYSTEM\CurrentControlSet\Control\Network\` + classNetGUID
+	regSecureBoot   = `HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State\UEFISecureBootEnabled`
 )
 
 // FingerprintRegistryChanges returns the typed registry changes for the
@@ -79,6 +80,17 @@ func FingerprintRegistryChanges(r *model.Report) []Change {
 		add(regWuKey+`\PingId`, "SZ", strings.ToUpper(deterministicGUID("wu:"+r.Identifiers.MachineGUID)))
 		add(regWuKey+`\AccountDomainSid`, "SZ", accountDomainSID(r))
 		add(regHwProfile+`\HwProfileGuid`, "SZ", "{"+strings.ToUpper(deterministicGUID("hwprofile:"+r.Identifiers.MachineGUID))+"}")
+	}
+
+	// Secure Boot registry mirror. Confirm-SecureBootUEFI reads the UEFI
+	// variable directly, but the registry copy is what policies and a number
+	// of fingerprinting tools read; keep it consistent with the spoofed BIOS.
+	if strings.EqualFold(r.BIOS.FirmwareType, "UEFI") || r.BIOS.SecureBoot {
+		v := "0"
+		if r.BIOS.SecureBoot {
+			v = "1"
+		}
+		add(regSecureBoot, "DWORD", v)
 	}
 
 	// Per-adapter network identity keyed by the real interface GUID. These

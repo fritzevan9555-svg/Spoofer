@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Build the production SMBIOS kernel driver (mssmbios.sys) with the
-# zig-cc-only toolchain proven against real Windows (CI) and ReactOS loader
-# semantics. Output goes to internal/spoof/embed/ (go:embed target for the
-# .exe) unless a directory is given as $1.
+# Build the production msfirmware kernel driver with the zig-cc-only
+# toolchain proven against real Windows (CI) and ReactOS loader semantics.
+# Output goes to internal/spoof/embed/ (go:embed target for the .exe) unless a
+# directory is given as $1.
 #
 #   ZIG=/path/to/zig GO=/path/to/go scripts/builddrv.sh [outdir]
 #
 # Pipeline (each step verified):
 #   1. ntstub.dll  — link-time stubs for every WDK API the driver calls
 #                    (-fno-builtin is REQUIRED for the stub to link).
-#   2. spoofdrv.obj — driver compile, -Wall -Wextra -O2, zero warnings.
+#   2. spoofdrv.obj + storageflt.obj — driver compile, -Wall -Wextra -O2.
 #   3. shared link — entry = DriverEntry (what the kernel loader calls;
 #                    exports are only a manual-mapper hedge).
 #   4. fiximport   — rename the import descriptor ntoskrnl.dll -> ntoskrnl.exe
@@ -49,12 +49,14 @@ mkdir -p out "$OUT"
 
 "$ZIG" cc -target x86_64-windows-gnu -c driver/spoofdrv.c -o out/spoofdrv.obj \
   -Wall -Wextra -O2
+"$ZIG" cc -target x86_64-windows-gnu -c driver/storageflt.c -o out/storageflt.obj \
+  -Wall -Wextra -O2
 
 "$ZIG" cc -target x86_64-windows-gnu -shared -nostdlib \
-  '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/ntoskrnl.dll -o out/mssmbios.sys
+  '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/storageflt.obj out/ntoskrnl.dll -o out/msfirmware.sys
 
-"$GO" run ./cmd/fiximport -in out/mssmbios.sys -rename ntoskrnl.dll=ntoskrnl.exe -zerobuildtime
+"$GO" run ./cmd/fiximport -in out/msfirmware.sys -rename ntoskrnl.dll=ntoskrnl.exe -zerobuildtime
 
-cp out/mssmbios.sys "$OUT/mssmbios.sys"
-rm -f "$OUT/SpooferSmbios.sys"
-echo "builddrv: built $OUT/mssmbios.sys ($(wc -c < "$OUT/mssmbios.sys") bytes)"
+cp out/msfirmware.sys "$OUT/msfirmware.sys"
+rm -f "$OUT/mssmbios.sys" "$OUT/SpooferSmbios.sys"
+echo "builddrv: built $OUT/msfirmware.sys ($(wc -c < "$OUT/msfirmware.sys") bytes)"

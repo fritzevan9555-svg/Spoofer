@@ -18,8 +18,9 @@ const enumRoot = `HKLM\SYSTEM\CurrentControlSet\Enum`
 // enumEnumerators lists the enumerators walked by the Enum spoof. HID and
 // the remaining enumerators are deliberately left out: their FriendlyName
 // values are generic driver descriptions ("HID Keyboard Device") rather than
-// hardware identity.
-var enumEnumerators = []string{"USB", "USBSTOR", "SCSI"}
+// hardware identity. PCI is included for the GPU entry (FriendlyName matches
+// the real adapter name); its hardware-ID keys themselves are left alone.
+var enumEnumerators = []string{"USB", "USBSTOR", "SCSI", "PCI"}
 
 // EnumInstanceInput is one device-instance key enumerated from the Enum tree.
 type EnumInstanceInput struct {
@@ -105,6 +106,8 @@ func planEnumSpoof(instances []EnumInstanceInput, real, spoofed *model.Report) [
 			want = usbNames[key]
 		case "USBSTOR", "SCSI":
 			want = diskSpoofedModel(in.FriendlyName, real, spoofed)
+		case "PCI":
+			want = gpuSpoofedName(in.FriendlyName, real, spoofed)
 		default:
 			continue
 		}
@@ -138,6 +141,21 @@ func enumChanges(rec EnumRecord) []Change {
 // both reports carry the same non-zero drive count; the FriendlyName matches
 // exactly one real drive's model (case-insensitive); and the spoofed model at
 // that position differs from the current one.
+func gpuSpoofedName(current string, real, spoofed *model.Report) string {
+	if real == nil || spoofed == nil {
+		return ""
+	}
+	cur := strings.TrimSpace(current)
+	if cur == "" || !strings.EqualFold(cur, strings.TrimSpace(real.GPU.Name)) {
+		return ""
+	}
+	want := strings.TrimSpace(spoofed.GPU.Name)
+	if want == "" || strings.EqualFold(want, cur) {
+		return ""
+	}
+	return want
+}
+
 func diskSpoofedModel(current string, real, spoofed *model.Report) string {
 	if real == nil || spoofed == nil {
 		return ""

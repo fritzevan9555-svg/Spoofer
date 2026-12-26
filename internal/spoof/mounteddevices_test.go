@@ -247,6 +247,27 @@ func TestPlanMountedDevices_UnchangedSkipped(t *testing.T) {
 	}
 }
 
+func TestPlanVolumeGUIDRenames_BitLockerSafe(t *testing.T) {
+	oldGUID := "11111111-2222-3333-4444-555555555555"
+	vals := []MountValueInput{
+		{Name: `\??\Volume{` + oldGUID + `}`, Data: mbrBlob(0x1, 0)},
+		{Name: `\??\C:`, Data: mbrBlob(0x1, 0)},
+		{Name: `\??\Volume{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}`, Data: gptBlob("01020304-0506-0708-090a-0b0c0d0e0f10")},
+	}
+	recs := planVolumeGUIDRenames(vals, "seed")
+	if len(recs) != 2 {
+		t.Fatalf("records = %d, want 2 (volume GUID links only)", len(recs))
+	}
+	for _, rec := range recs {
+		if !strings.HasPrefix(rec.OldName, `\??\Volume{`) || !strings.HasPrefix(rec.Name, `\??\Volume{`) || rec.Name == rec.OldName {
+			t.Errorf("expected a renamed volume-GUID link, got %+v", rec)
+		}
+		if rec.Data != rec.OldData {
+			t.Errorf("BitLocker-safe rename must leave blob bytes untouched: %+v", rec)
+		}
+	}
+}
+
 func TestPlanMountedDevices_Deterministic(t *testing.T) {
 	vals := []MountValueInput{
 		{Name: `\??\Volume{11111111-2222-3333-4444-555555555555}`, Data: mbrBlob(0x1, 0)},

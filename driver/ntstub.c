@@ -140,6 +140,21 @@ long __cdecl IoBuildDeviceIoControlRequest(unsigned long IoControlCode, void *De
     void *InputBuffer, unsigned long InputBufferLength, void *SystemBuffer, unsigned long SystemBufferLength,
     int InternalDeviceIoControl, void *Event, void **Irp) { return 0; }
 
+extern void *__cdecl IoAttachDeviceToDeviceStack(void *SourceDevice, void *TargetDevice);
+void *__cdecl IoAttachDeviceToDeviceStack(void *SourceDevice, void *TargetDevice) { return 0; }
+
+extern void __cdecl IoDetachDevice(void *TargetDevice);
+void __cdecl IoDetachDevice(void *TargetDevice) {}
+
+extern void __cdecl ExFreePool(void *P);
+void __cdecl ExFreePool(void *P) {}
+
+extern long __cdecl PoCallDriver(void *DeviceObject, void *Irp);
+long __cdecl PoCallDriver(void *DeviceObject, void *Irp) { return 0; }
+
+extern void __cdecl PoStartNextPowerIrp(void *Irp);
+void __cdecl PoStartNextPowerIrp(void *Irp) {}
+
 extern long __cdecl IoCallDriver(void *DeviceObject, void *Irp);
 long __cdecl IoCallDriver(void *DeviceObject, void *Irp) { return 0; }
 

@@ -3,6 +3,7 @@ package spoof
 import (
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"unicode/utf16"
 
 	"github.com/fritzevan9555-svg/spoofer/internal/model"
@@ -163,6 +164,9 @@ func CPUPlanFor(cpu model.CPU) []byte {
 	addSZ("VendorIdentifier", cpu.Vendor)
 	addSZ("Identifier", cpu.Processor)
 	addSZ("UpdateProcessorNameString", cpu.Model)
+	if cpu.Vendor != "" || cpu.Model != "" {
+		addSZ("VendorDescription", strings.TrimSpace(cpu.Vendor+" "+cpu.Model))
+	}
 	if cpu.BaseClockMHz > 0 {
 		addDword("~MHz", uint32(cpu.BaseClockMHz))
 	}

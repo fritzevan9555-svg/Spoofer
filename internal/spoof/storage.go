@@ -73,6 +73,20 @@ func storagePlanEntries(real, spoofed *model.Report) []StorageEntry {
 			NewFirmware: strings.TrimSpace(nd.Firmware),
 			NewSerial:   strings.TrimSpace(nd.Serial),
 		}
+		// Keep the spoofed serial no longer than the real slot when the real
+		// serial is known: the same length-bounded replacement then fits every
+		// path that rewrites in place (VPD 0x83 / StorageDeviceIdProperty
+		// tokens, PnP instance id), instead of only the descriptor rebuild.
+		if n := len(e.OldSerial); n > 0 && len(e.NewSerial) > n {
+			maxLen := n
+			if maxLen < 8 {
+				maxLen = 8
+			}
+			if maxLen > storageSerialMax-1 {
+				maxLen = storageSerialMax - 1
+			}
+			e.NewSerial = sanitizeStorageStr(e.NewSerial, maxLen)
+		}
 		if e.OldModel == "" && e.OldSerial == "" {
 			continue // nothing the filter could match on
 		}

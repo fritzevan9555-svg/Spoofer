@@ -5,9 +5,10 @@ import (
 	"fmt"
 )
 
-// Serialized plan wire format, shared by the APPLY IOCTL input buffer and the
-// "PatchPlan" REG_BINARY value the .exe stores in the service registry key
-// (the driver reads it at DriverEntry to re-apply the spoof every boot).
+// Serialized plan wire format. The SPPT blob is section type 1 of the SPD2
+// "DriverData" envelope the .exe stores in the service registry key (the
+// driver reads it at DriverEntry to re-apply the spoof every boot) and is
+// also the input of the APPLY IOCTL, wrapped in that envelope.
 // All integers little-endian, mirroring driver/spoofdrv.c:
 //
 //	header: uint32 Magic ('SPPT'), uint32 Version (1), uint32 Count, uint32 Reserved
@@ -65,7 +66,7 @@ func SerializePlan(p *Plan) ([]byte, error) {
 
 // ParsePlan decodes the driver wire format. It is the exact inverse of
 // SerializePlan and is used by tests and by any tooling that needs to inspect
-// a persisted PatchPlan blob.
+// a persisted SPPT plan blob (e.g. one decoded out of an SPD2 envelope).
 func ParsePlan(buf []byte) (*Plan, error) {
 	if len(buf) < planHeaderSize {
 		return nil, fmt.Errorf("plan too short: %d bytes", len(buf))

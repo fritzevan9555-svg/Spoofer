@@ -58,12 +58,20 @@ type State struct {
 	// can read them back. Empty on state files created before GPT spoofing
 	// existed.
 	GptSpoofed []GptRecord `json:"gptSpoofed,omitempty"`
-	// SmbiosDriver records the in-memory SMBIOS table patches the kernel
-	// driver applied, so verify can read the patched tables back and restore
-	// can revert them and remove the boot plan. Nil on state files created
+	// SmbiosDriver records the kernel driver's applied plan (SMBIOS table
+	// patches, storage rewrite table, CPU registry values, and the DiskDrive
+	// class-filter registration), so verify can read everything back and
+	// restore can revert it and remove the driver. Nil on state files created
 	// before driver spoofing existed, and on systems where the driver could
 	// not be installed (registry-only mode).
 	SmbiosDriver *SmbiosDriverRecord `json:"smbiosDriver,omitempty"`
+	// EDIDSpoofed records the monitor EDID base blocks rewritten under
+	// Enum\DISPLAY so verify can read them back and restore can revert them
+	// through the normal registry-change backups.
+	EDIDSpoofed []EDIDRecord `json:"edidSpoofed,omitempty"`
+	// EnumDiskRenamed records the PnP disk instance keys renamed so their
+	// path carries the spoofed serial instead of the real one.
+	EnumDiskRenamed []EnumDiskRenameRecord `json:"enumDiskRenamed,omitempty"`
 }
 
 // Engine applies and restores spoof profiles.
@@ -157,7 +165,7 @@ func (e *Engine) DryRun(realReport *model.Report, p *Profile) (*ApplyResult, err
 	// The SMBIOS driver planner runs read-only (write=false, nil state): the
 	// table comes from the firmware-table API, nothing is installed or written.
 	if sp, ok := e.backend.(smbiosPlanner); ok && !e.SkipSmbiosDriver {
-		smbiosChangesList, smbiosWarnings := sp.planSmbios(spoofed, nil, false)
+		smbiosChangesList, smbiosWarnings := sp.planSmbios(realReport, spoofed, nil, false)
 		changes = append(changes, smbiosChangesList...)
 		warnings = append(warnings, smbiosWarnings...)
 	}
@@ -219,7 +227,7 @@ func (e *Engine) Apply(realReport *model.Report, p *Profile) (*ApplyResult, erro
 	// the spoofed firmware identity. Backends without the driver (or hosts
 	// where it cannot load) report a warning and keep registry-only spoofing.
 	if sp, ok := e.backend.(smbiosPlanner); ok && !e.SkipSmbiosDriver {
-		smbiosChangesList, smbiosWarnings := sp.planSmbios(spoofed, st, true)
+		smbiosChangesList, smbiosWarnings := sp.planSmbios(realReport, spoofed, st, true)
 		result.Changes = append(result.Changes, smbiosChangesList...)
 		result.Warnings = append(result.Warnings, smbiosWarnings...)
 	}

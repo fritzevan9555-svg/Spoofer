@@ -20,7 +20,7 @@ import (
 // during dry-run (write=false: plan against a table read without installing
 // anything, touch nothing).
 type smbiosPlanner interface {
-	planSmbios(spoofed *model.Report, st *State, write bool) ([]Change, []string)
+	planSmbios(real, spoofed *model.Report, st *State, write bool) ([]Change, []string)
 }
 
 // SmbiosDriverRecord persists what the kernel driver patched, so verify can
@@ -42,6 +42,15 @@ type SmbiosDriverRecord struct {
 	// long for its string slot); reported as warnings so the operator knows a
 	// field will diverge from the tables.
 	Skipped []smbios.Skip `json:"skipped,omitempty"`
+	// StorageEntries are the disk identity rewrites carried in the same boot
+	// plan (the DiskDrive upper filter applies them at boot).
+	StorageEntries []StorageEntry `json:"storageEntries,omitempty"`
+	// FilterInstalled records that the driver was added to the DiskDrive
+	// class UpperFilters list; FilterExisted/FilterBackup hold the original
+	// value so restore puts the class list back exactly.
+	FilterInstalled bool     `json:"filterInstalled,omitempty"`
+	FilterExisted   bool     `json:"filterExisted,omitempty"`
+	FilterBackup    []string `json:"filterBackup,omitempty"`
 }
 
 // smbiosValues maps a spoofed report onto the SMBIOS firmware identity. The

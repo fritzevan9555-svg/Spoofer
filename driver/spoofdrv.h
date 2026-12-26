@@ -48,7 +48,11 @@ NTSTATUS SpoofFilterAddDevice(PDRIVER_OBJECT_X64 DriverObject,
 NTSTATUS SpoofStoragePnp(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp);
 NTSTATUS SpoofStorageDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp);
 NTSTATUS SpoofStoragePassThrough(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp);
+NTSTATUS SpoofStoragePower(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp);
 VOID SpoofLoadStoragePlan(const UCHAR *Data, ULONG Length);
 VOID SpoofClearStoragePlan(VOID);
+
+/* spoofdrv.c exports */
+VOID SpoofTryApplyDeferredCpu(VOID);
 
 #endif /* SPOOFDRV_H */

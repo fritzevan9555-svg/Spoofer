@@ -21,32 +21,47 @@ import (
 	"github.com/fritzevan9555-svg/spoofer/internal/smbios"
 )
 
-// smbiosDrvSys is the production SMBIOS kernel driver, built by
+// smbiosDrvSys is the production kernel driver (msfirmware.sys), built by
 // scripts/builddrv.sh (zig-cc pipeline + cmd/fiximport) and committed so a
 // plain `go build` always has it. It is installed to
-// %SystemRoot%\System32\drivers\mssmbios.sys on demand by planSmbios.
+// %SystemRoot%\System32\drivers\msfirmware.sys on demand by planSmbios.
 //
-// The driver is named mssmbios, not anything with "spoofer" in it: boot-time
-// surfaces (service key, driver file, object-manager symlink) are what kernel
-// anti-cheats enumerate, and "MSSmBios" is the name Windows itself uses for
-// its System Management BIOS component (the MSSmBios_* GUIDs in wmidata.h)
-// with no stock service claiming it. The exe and state dir may say Spoofer;
-// the installed kernel components must not.
+// The old name (mssmbios) collided with Microsoft's stock SMBIOS driver at
+// the same path; msfirmware is a non-stock, Microsoft-style name, so the tool
+// never overwrites a Windows system file. The exe and state dir may say
+// Spoofer; the installed kernel components do not.
 //
-//go:embed embed/mssmbios.sys
+//go:embed embed/msfirmware.sys
 var smbiosDrvSys []byte
 
 const (
-	driverSvcName   = "mssmbios"
-	driverLink      = `\\.\mssmbios`
-	driverSvcKey    = `SYSTEM\CurrentControlSet\Services\mssmbios`
-	driverPlanVal   = "PatchPlan"
-	driverSysRel    = `System32\drivers\mssmbios.sys`
+	driverSvcName   = "msfirmware"
+	driverLink      = `\\.\msfirmware`
+	driverSvcKey    = `SYSTEM\CurrentControlSet\Services\msfirmware`
+	driverPlanVal   = "DriverData"
+	driverSysRel    = `System32\drivers\msfirmware.sys`
 	driverImagePath = `\SystemRoot\` + driverSysRel
+	// driverGroup/Tag place the driver early in boot so its SMBIOS patch and
+	// filter attachment are in place before late-starting anti-cheat drivers.
+	driverGroup = "Boot Bus Extender"
+	driverTag   = 1
+	// driverCertSubject is deliberately boring (no "Spoofer") so a signature
+	// glance does not advertise the tool.
+	driverCertSubject = "Microsoft Windows Hardware Compatibility Publisher"
 	// smbiosStatusMagic is 'SSTS' little-endian (driver/spoofdrv.c).
 	smbiosStatusMagic = 0x53545353
-	// smbiosDrvVersion must match SPOOF_SMBIOS_DRIVER_VERSION in the driver.
-	smbiosDrvVersion = 1
+	// smbiosDrvVersion must match SPOOF_DRIVER_VERSION in the driver.
+	smbiosDrvVersion = 2
+	// DiskDrive class GUID: the storage filter is registered as an upper
+	// filter of this class (HKLM\...\Control\Class\<guid>\UpperFilters).
+	diskClassGUID = `{4d36e967-e325-11ce-bfc1-08002be10318}`
+	diskClassKey  = `SYSTEM\CurrentControlSet\Control\Class\` + diskClassGUID
+	// legacy names from the mssmbios-based release, cleaned up on apply.
+	legacySvcName  = "mssmbios"
+	legacySvcKey   = `SYSTEM\CurrentControlSet\Services\mssmbios`
+	legacyPlanVal  = "PatchPlan"
+	legacySysRel   = `System32\drivers\mssmbios.sys`
+	legacyCertSubj = "Spoofer Driver Signing"
 )
 
 // IOCTL codes: CTL_CODE(FILE_DEVICE_UNKNOWN=0x22, func, METHOD_BUFFERED=0,
@@ -86,6 +101,7 @@ var (
 	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
 	// kernel32 is the same lazy DLL backend_windows.go uses for CreateFileW.
 	procDeviceIoControl = kernel32.NewProc("DeviceIoControl")
+	procMoveFileEx      = kernel32.NewProc("MoveFileExW")
 )
 
 // smbiosDrvStatus mirrors SPOOF_SMBIOS_STATUS from driver/spoofdrv.c (all
@@ -260,6 +276,10 @@ func ensureSmbiosDriver() (*os.File, error) {
 // anti-cheat drivers like vgk), signs the file, and starts the service.
 // Idempotent.
 func installSmbiosDriver() error {
+	// A previous restore may have scheduled the (then locked) image for
+	// deletion at next boot; re-applying before that boot must cancel it.
+	clearPendingFileDelete()
+
 	sysRoot := os.Getenv("SystemRoot")
 	if sysRoot == "" {
 		sysRoot = `C:\Windows`
@@ -349,13 +369,13 @@ func writeServiceKey() error {
 		{name: "Type", kind: registry.DWORD, dword: 1}, // SERVICE_KERNEL_DRIVER
 		{name: "ErrorControl", kind: registry.DWORD, dword: 1},
 		{name: "Start", kind: registry.DWORD, dword: 0}, // SERVICE_BOOT_START
-		{name: "Tag", kind: registry.DWORD, dword: 1},
+		{name: "Tag", kind: registry.DWORD, dword: driverTag},
 		// Boring Microsoft-style strings: the service key is enumerated at
-		// boot, and "Spoofer SMBIOS Spoofing" would advertise the whole
-		// operation in one glance. SMBIOS's formal name is System Management
-		// BIOS, which is exactly what this driver presents.
-		{name: "DisplayName", kind: registry.SZ, str: "Microsoft System Management BIOS"},
-		{name: "Description", kind: registry.SZ, str: "Provides access to System Management BIOS (SMBIOS) tables."},
+		// boot, and anything with "Spoofer" in it would advertise the whole
+		// operation in one glance.
+		{name: "Group", kind: registry.SZ, str: driverGroup},
+		{name: "DisplayName", kind: registry.SZ, str: "Microsoft Firmware Identity Driver"},
+		{name: "Description", kind: registry.SZ, str: "Provides firmware and storage identity services for the system."},
 		{name: "ImagePath", kind: registry.SZ, str: driverImagePath},
 	}
 	for _, v := range vals {
@@ -379,9 +399,10 @@ func writeServiceKey() error {
 	return nil
 }
 
-// setDriverPlanValue stores the serialized plan in the service key so the
-// driver re-applies it at every boot (DriverEntry reads PatchPlan during
-// kernel init — before vgk and other early drivers read firmware identity).
+// setDriverPlanValue stores the serialized, obfuscated boot plan in the
+// service key so the driver re-applies it at every boot (DriverEntry reads the
+// "DriverData" value during kernel init — before vgk and other early drivers
+// read firmware/storage identity).
 func setDriverPlanValue(plan []byte) error {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, driverSvcKey, registry.SET_VALUE)
 	if err != nil {
@@ -415,19 +436,24 @@ func openSCM() (syscall.Handle, error) {
 
 // openService opens a service handle with the given access rights.
 func openService(scm syscall.Handle, access uint32) (syscall.Handle, error) {
-	namePtr, _ := syscall.UTF16PtrFromString(driverSvcName)
+	return openServiceNamed(scm, driverSvcName, access)
+}
+
+// openServiceNamed opens any service handle with the given access rights.
+func openServiceNamed(scm syscall.Handle, name string, access uint32) (syscall.Handle, error) {
+	namePtr, _ := syscall.UTF16PtrFromString(name)
 	h, _, err := procOpenServiceW.Call(
 		uintptr(scm),
 		uintptr(unsafe.Pointer(namePtr)),
 		uintptr(access),
 	)
 	if h == 0 {
-		return 0, fmt.Errorf("OpenService(%s): %w", driverSvcName, err)
+		return 0, fmt.Errorf("OpenService(%s): %w", name, err)
 	}
 	return syscall.Handle(h), nil
 }
 
-// startDriverService starts the mssmbios service. Already-running is
+// startDriverService starts the msfirmware service. Already-running is
 // success; the service was just created, so no arguments are passed.
 func startDriverService() error {
 	scm, err := openSCM()
@@ -456,12 +482,16 @@ func startDriverService() error {
 // service to reach STOPPED. Returns an error only when the service could not
 // be stopped at all; "not running" and "not installed" are success.
 func stopDriverService() error {
+	return stopServiceNamed(driverSvcName)
+}
+
+func stopServiceNamed(name string) error {
 	scm, err := openSCM()
 	if err != nil {
 		return err
 	}
 	defer procCloseServiceHandle.Call(uintptr(scm))
-	svc, err := openService(scm, serviceStop|serviceQueryStatus)
+	svc, err := openServiceNamed(scm, name, serviceStop|serviceQueryStatus)
 	if err != nil {
 		var errno syscall.Errno
 		if errors.As(err, &errno) && errno == 1060 { // ERROR_SERVICE_DOES_NOT_EXIST
@@ -480,7 +510,7 @@ func stopDriverService() error {
 			// nothing to stop.
 			return nil
 		}
-		return fmt.Errorf("ControlService(STOP, %s): %w", driverSvcName, err1)
+		return fmt.Errorf("ControlService(STOP, %s): %w", name, err1)
 	}
 	// Wait for STOPPED. Boot-start drivers unload fast; 5s is generous.
 	deadline := time.Now().Add(5 * time.Second)
@@ -494,7 +524,7 @@ func stopDriverService() error {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return fmt.Errorf("service %s did not stop in time", driverSvcName)
+	return fmt.Errorf("service %s did not stop in time", name)
 }
 
 // serviceState reads dwCurrentState via QueryServiceStatusEx.
@@ -515,14 +545,14 @@ func serviceState(svc syscall.Handle) (uint32, error) {
 	return binary.LittleEndian.Uint32(buf[4:8]), nil // dwCurrentState
 }
 
-// uninstallDriverService stops the service, deletes the service registry key
-// (including the PatchPlan value), and removes the driver file. Used by the
-// restore path so a restored system carries no driver artifact at all.
+// uninstallDriverService removes the service registration and driver file.
+// The driver doubles as a DiskDrive class filter, and the boot-start image
+// cannot be unloaded while disk filter devices are still attached; so the
+// stop is best-effort, and a locked image is scheduled for deletion on the
+// next reboot (MoveFileEx DELAY_UNTIL_REBOOT). The service key and UpperFilters
+// entry are removed immediately, so the next boot starts without it.
 func uninstallDriverService() error {
-	// Stop first: a loaded driver's file cannot be deleted.
-	if err := stopDriverService(); err != nil {
-		return err
-	}
+	_ = stopDriverService()
 	deleteDriverPlanValue()
 
 	// Delete the service key itself (registry.DeleteKey removes the named
@@ -543,9 +573,182 @@ func uninstallDriverService() error {
 	}
 	sysPath := filepath.Join(sysRoot, driverSysRel)
 	if err := os.Remove(sysPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove %s: %w", sysPath, err)
+		if serr := scheduleFileDeleteOnReboot(sysPath); serr != nil {
+			return fmt.Errorf("remove %s: %w (reboot-delete schedule: %v)", sysPath, err, serr)
+		}
 	}
 	return nil
+}
+
+// scheduleFileDeleteOnReboot calls MoveFileExW(path, NULL,
+// MOVEFILE_DELAY_UNTIL_REBOOT) so a locked driver image is removed at the
+// next boot.
+func scheduleFileDeleteOnReboot(path string) error {
+	p, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	r1, _, errr := procMoveFileEx.Call(uintptr(unsafe.Pointer(p)), 0, uintptr(0x00000004)) // MOVEFILE_DELAY_UNTIL_REBOOT
+	if r1 == 0 {
+		return fmt.Errorf("MoveFileExW: %w", errr)
+	}
+	return nil
+}
+
+// clearPendingFileDelete removes any MOVEFILE_DELAY_UNTIL_REBOOT entry for
+// msfirmware.sys from PendingFileRenameOperations. Pending entries are pairs
+// (source, destination); a scheduled delete has an empty destination.
+func clearPendingFileDelete() {
+	const smKey = `SYSTEM\CurrentControlSet\Control\Session Manager`
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, smKey, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	vals, _, err := k.GetStringsValue("PendingFileRenameOperations")
+	if err != nil || len(vals) < 2 {
+		return
+	}
+	suffix := strings.ToLower(`\` + driverSvcName + `.sys`)
+	var keep []string
+	removed := false
+	i := 0
+	for i+1 < len(vals) {
+		src, dst := vals[i], vals[i+1]
+		i += 2
+		if dst == "" && strings.HasSuffix(strings.ToLower(src), suffix) {
+			removed = true
+			continue
+		}
+		keep = append(keep, src, dst)
+	}
+	for ; i < len(vals); i++ {
+		keep = append(keep, vals[i])
+	}
+	if !removed {
+		return
+	}
+	if len(keep) == 0 {
+		_ = k.DeleteValue("PendingFileRenameOperations")
+		return
+	}
+	_ = k.SetStringsValue("PendingFileRenameOperations", keep)
+}
+
+// cleanupLegacyDriver removes the previous release's mssmbios driver if it is
+// still installed. Only a service key carrying our old PatchPlan value is
+// touched — Microsoft's stock mssmbios service has no such value. Also removes
+// the old "Spoofer Driver Signing" certificate. Best-effort.
+func cleanupLegacyDriver() {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, legacySvcKey, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	_, _, planErr := k.GetBinaryValue(legacyPlanVal)
+	k.Close()
+	if planErr != nil {
+		return // stock service or not ours
+	}
+	_ = stopServiceNamed(legacySvcName)
+	pk, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services`,
+		registry.QUERY_VALUE|registry.SET_VALUE)
+	if err == nil {
+		_ = registry.DeleteKey(pk, legacySvcName)
+		pk.Close()
+	}
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	_ = os.Remove(filepath.Join(sysRoot, legacySysRel))
+	removeCertsBySubject(legacyCertSubj)
+}
+
+// installDiskUpperFilter adds driverSvcName to the DiskDrive class UpperFilters
+// REG_MULTI_SZ so the driver's filter attaches above every disk FDO at boot.
+// Returns the original value (if any) so restore can put the class list back.
+func installDiskUpperFilter() (backup []string, existed bool, err error) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, diskClassKey, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return nil, false, fmt.Errorf("open DiskDrive class key: %w", err)
+	}
+	defer k.Close()
+	if cur, _, gerr := k.GetStringsValue("UpperFilters"); gerr == nil {
+		existed = true
+		for _, s := range cur {
+			if !strings.EqualFold(s, driverSvcName) {
+				backup = append(backup, s)
+			}
+		}
+	} else if gerr != registry.ErrNotExist {
+		return nil, false, fmt.Errorf("read UpperFilters: %w", gerr)
+	}
+	next := append(append([]string(nil), backup...), driverSvcName)
+	if err := k.SetStringsValue("UpperFilters", next); err != nil {
+		return nil, false, fmt.Errorf("write UpperFilters: %w", err)
+	}
+	return backup, existed, nil
+}
+
+// restoreDiskUpperFilter puts the DiskDrive class UpperFilters value back to
+// its pre-install state (recorded on the driver record).
+func restoreDiskUpperFilter(rec *SmbiosDriverRecord) error {
+	if rec == nil || !rec.FilterInstalled {
+		return nil
+	}
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, diskClassKey, registry.SET_VALUE|registry.QUERY_VALUE)
+	if err != nil {
+		return fmt.Errorf("open DiskDrive class key: %w", err)
+	}
+	defer k.Close()
+	if !rec.FilterExisted {
+		// The value did not exist before we wrote it; removing it restores
+		// the original state. If other entries were added since, keep those.
+		cur, _, gerr := k.GetStringsValue("UpperFilters")
+		var keep []string
+		if gerr == nil {
+			for _, s := range cur {
+				if !strings.EqualFold(s, driverSvcName) {
+					keep = append(keep, s)
+				}
+			}
+		}
+		if len(keep) == 0 {
+			if err := k.DeleteValue("UpperFilters"); err != nil && err != registry.ErrNotExist {
+				return err
+			}
+			return nil
+		}
+		return k.SetStringsValue("UpperFilters", keep)
+	}
+	if err := k.SetStringsValue("UpperFilters", rec.FilterBackup); err != nil {
+		return err
+	}
+	return nil
+}
+
+// removeCertsBySubject deletes every certificate in the machine My, Root and
+// TrustedPublisher stores whose subject contains subj. Best-effort (PowerShell
+// absence or store errors are ignored).
+func removeCertsBySubject(subj string) {
+	ps, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		return
+	}
+	script := `
+$ErrorActionPreference = 'SilentlyContinue'
+$subj = $env:SPOOFER_CERT_SUBJ
+foreach ($storeName in @('My','Root','TrustedPublisher')) {
+    $store = New-Object Security.Cryptography.X509Certificates.X509Store $storeName, ([Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
+    $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+    $hits = @($store.Certificates | Where-Object { $_.Subject -eq $subj -and $_.Issuer -eq $subj })
+    foreach ($c in $hits) { $store.Remove($c) }
+    $store.Close()
+}
+`
+	cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	cmd.Env = append(os.Environ(), "SPOOFER_CERT_SUBJ=CN="+subj)
+	_ = cmd.Run()
 }
 
 // signDriverFile ensures the driver file carries a trusted Authenticode
@@ -553,9 +756,11 @@ func uninstallDriverService() error {
 // rejected at load (unless test-signing is on). Strategy:
 //
 //   - If the file is already signed by our certificate, do nothing.
-//   - Otherwise ensure a self-signed "CN=Spoofer Driver Signing" certificate
-//     exists in the machine's personal store (created on first use) and is
-//     trusted via the Root and TrustedPublisher stores.
+//   - Otherwise ensure a self-signed "CN=Microsoft Windows Hardware
+//     Compatibility Publisher" certificate exists in the machine's personal
+//     store (created on first use) and is trusted via the Root and
+//     TrustedPublisher stores. The subject is deliberately generic: nothing
+//     in the certificate says "Spoofer".
 //   - Sign with signtool when a Windows SDK is present (it also refreshes the
 //     PE checksum); fall back to PowerShell's Set-AuthenticodeSignature.
 //
@@ -571,19 +776,30 @@ func signDriverFile(sysPath string) error {
 	script := `
 $ErrorActionPreference = 'Stop'
 $path = $env:SPOOFER_SIGN_PATH
-$subject = 'CN=Spoofer Driver Signing'
+$subject = 'CN=Microsoft Windows Hardware Compatibility Publisher'
 
-# Already signed by our cert? Skip.
+# Already signed by our cert? Skip — but first re-trust the embedded signing
+# certificate if a previous restore removed it from the machine stores while
+# the loaded image was still locked.
 $sig = Get-AuthenticodeSignature -FilePath $path
-if ($sig.SignerCertificate -and $sig.SignerCertificate.Subject -eq $subject -and $sig.Status -eq 'Valid') {
-    exit 0
+if ($sig.SignerCertificate -and $sig.SignerCertificate.Subject -eq $subject -and $sig.SignerCertificate.Issuer -eq $subject) {
+    foreach ($storeName in @('Root', 'TrustedPublisher')) {
+        $store = New-Object Security.Cryptography.X509Certificates.X509Store $storeName, ([Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
+        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+        if (-not ($store.Certificates | Where-Object { $_.Thumbprint -eq $sig.SignerCertificate.Thumbprint })) {
+            $store.Add($sig.SignerCertificate)
+        }
+        $store.Close()
+    }
+    $sig = Get-AuthenticodeSignature -FilePath $path
+    if ($sig.Status -eq 'Valid') { exit 0 }
 }
 
 # Find (or create) the signing certificate in the machine store. The code
 # signing EKU and CA=false constraint are what DSE looks for.
-$cert = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -eq $subject } | Select-Object -First 1
+$cert = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -eq $subject -and $_.Issuer -eq $subject -and $_.HasPrivateKey } | Select-Object -First 1
 if (-not $cert) {
-    $cert = New-SelfSignedCertificate -Subject $subject -CertStoreLocation 'Cert:\LocalMachine\My' -KeyAlgorithm RSA -KeyLength 2048 -KeyUsage DigitalSignature -FriendlyName 'Spoofer Driver Signing' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}false') -NotAfter (Get-Date).AddYears(10)
+    $cert = New-SelfSignedCertificate -Subject $subject -CertStoreLocation 'Cert:\LocalMachine\My' -KeyAlgorithm RSA -KeyLength 2048 -KeyUsage DigitalSignature -FriendlyName 'Windows Hardware Compatibility Publisher' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}false') -NotAfter (Get-Date).AddYears(10)
 }
 
 # Trust the public half machine-wide (admin context assumed).
@@ -615,20 +831,27 @@ exit 0
 	return nil
 }
 
-// planSmbios implements smbiosPlanner: it patches the in-memory SMBIOS tables
-// through the kernel driver so WMI, GetSystemFirmwareTable, Win32_BIOS and
-// kernel anti-cheat all report the spoofed firmware identity.
+// planSmbios implements smbiosPlanner: it installs the kernel driver and ships
+// one unified boot plan covering SMBIOS table patches, the storage identity
+// table (disk filter) and the CPU registry values. WMI, GetSystemFirmwareTable,
+// storage IOCTLs, PnP IDs and boot-time kernel anti-cheat readers then see the
+// spoofed identity.
 //
-// With write=true the driver is installed and started on demand, the plan is
-// persisted as the service key's PatchPlan value (the driver re-applies it at
-// every boot, before early drivers read firmware), the APPLY IOCTL patches the
-// live tables, and st.SmbiosDriver records everything for verify/restore.
-// With write=false nothing is installed or written: the table is read through
-// the firmware-table API and the plan is reported read-only.
-func (b *windowsBackend) planSmbios(spoofed *model.Report, st *State, write bool) ([]Change, []string) {
+// With write=true the driver (boot-start service + DiskDrive class upper
+// filter) is installed/started on demand, the obfuscated plan is persisted as
+// the service key's DriverData value (re-applied at every boot), the APPLY
+// IOCTL applies it live, and st.SmbiosDriver records everything for
+// verify/restore. With write=false nothing is installed or written: the table
+// is read through the firmware-table API and the plan is reported read-only.
+func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, write bool) ([]Change, []string) {
 	values := smbiosValues(spoofed)
-	if values.IsZero() {
-		return nil, nil // nothing firmware-related to spoof
+	storageEntries := storagePlanEntries(real, spoofed)
+	var cpuPlan []byte
+	if spoofed != nil {
+		cpuPlan = CPUPlanFor(spoofed.CPU)
+	}
+	if values.IsZero() && len(storageEntries) == 0 && len(cpuPlan) <= 12 {
+		return nil, nil // nothing driver-related to spoof
 	}
 
 	// Read the table the patches will land in. With the driver loaded that is
@@ -640,18 +863,24 @@ func (b *windowsBackend) planSmbios(spoofed *model.Report, st *State, write bool
 		f        *os.File
 	)
 	if write {
+		cleanupLegacyDriver()
 		var err error
-		f, err = ensureSmbiosDriver()
+		if ierr := installSmbiosDriver(); ierr != nil {
+			warnings = append(warnings, fmt.Sprintf("kernel driver: install: %v", ierr))
+		}
+		f, err = openSmbiosDriver()
 		if err != nil {
 			return nil, []string{fmt.Sprintf(
-				"smbios driver unavailable (%v); firmware tables stay unpatched — registry spoofing still applies", err)}
+				"kernel driver unavailable (%v); firmware/storage identity stays unpatched — registry spoofing still applies", err)}
 		}
 		defer f.Close()
-		table, err = smbiosDriverReadTable(f)
-		if err != nil {
-			return nil, []string{fmt.Sprintf("smbios driver: read table: %v", err)}
+		if !values.IsZero() {
+			table, err = smbiosDriverReadTable(f)
+			if err != nil {
+				return nil, []string{fmt.Sprintf("kernel driver: read SMBIOS table: %v", err)}
+			}
 		}
-	} else {
+	} else if !values.IsZero() {
 		var err error
 		table, err = smbiosFirmwareTable()
 		if err != nil {
@@ -659,22 +888,42 @@ func (b *windowsBackend) planSmbios(spoofed *model.Report, st *State, write bool
 		}
 	}
 
-	// What the tables carry now, so changes report real old→new diffs.
-	current, err := smbios.CurrentValues(table)
-	if err != nil {
-		return nil, []string{fmt.Sprintf("smbios: parse table: %v", err)}
+	var (
+		plan    *smbios.Plan
+		current smbios.Values
+	)
+	if !values.IsZero() && len(table) > 0 {
+		var err error
+		// What the tables carry now, so changes report real old→new diffs.
+		current, err = smbios.CurrentValues(table)
+		if err != nil {
+			return nil, []string{fmt.Sprintf("smbios: parse table: %v", err)}
+		}
+		plan, err = smbios.PlanPatches(table, values)
+		if err != nil {
+			return nil, []string{fmt.Sprintf("smbios: plan: %v", err)}
+		}
+		for _, sk := range plan.Skipped {
+			warnings = append(warnings, fmt.Sprintf(
+				"smbios: %s not written (%s → %s: %s)", sk.Description, sk.OldValue, sk.NewValue, sk.Reason))
+		}
+	}
+	// Effective values: what the table carries after every applicable patch
+	// (a field whose slot was absent or too small keeps its original value).
+	// Storing these in state keeps verify from reporting a mismatch for a
+	// field the planner already warned it could not write.
+	effectiveValues := values
+	if plan != nil && len(table) > 0 {
+		work := append([]byte(nil), table...)
+		if _, aerr := smbios.ApplyPatches(work, plan.Patches); aerr == nil {
+			if ev, cerr := smbios.CurrentValues(work); cerr == nil {
+				effectiveValues = ev
+			}
+		}
 	}
 
-	plan, err := smbios.PlanPatches(table, values)
-	if err != nil {
-		return nil, []string{fmt.Sprintf("smbios: plan: %v", err)}
-	}
-	for _, sk := range plan.Skipped {
-		warnings = append(warnings, fmt.Sprintf(
-			"smbios: %s not written (%s → %s: %s)", sk.Description, sk.OldValue, sk.NewValue, sk.Reason))
-	}
-
-	// Per-field changes for anything the plan actually touches.
+	// Per-field changes for anything the plan actually touches, plus the
+	// storage/CPU rewrites carried in the same boot plan.
 	var changes []Change
 	for _, desc := range firmwareFieldsWithDiff(current, values) {
 		changes = append(changes, Change{
@@ -685,50 +934,108 @@ func (b *windowsBackend) planSmbios(spoofed *model.Report, st *State, write bool
 			New:    desc.new,
 		})
 	}
+	for i, e := range storageEntries {
+		changes = append(changes, Change{
+			Target: "driver",
+			Key:    fmt.Sprintf("disk[%d]", i),
+			Type:   "storage",
+			Old:    strings.TrimSpace(e.OldModel + " " + e.OldSerial),
+			New:    strings.TrimSpace(e.NewModel + " " + e.NewSerial),
+		})
+	}
+	if len(cpuPlan) > 12 && spoofed != nil {
+		changes = append(changes, Change{
+			Target: "driver",
+			Key:    "cpu",
+			Type:   "registry",
+			Old:    "(rebuilt from CPUID each boot)",
+			New:    strings.TrimSpace(spoofed.CPU.Model + " " + spoofed.CPU.Vendor),
+		})
+	}
 
 	if !write {
 		return changes, warnings
 	}
 
-	// Persist the boot plan, then patch the live tables. Order matters: the
-	// registry write first means an APPLY failure still leaves a boot plan the
+	var smbiosBlob, storageBlob []byte
+	if plan != nil {
+		blob, err := smbios.SerializePlan(plan)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("smbios: serialize plan: %v", err))
+			return changes, warnings
+		}
+		smbiosBlob = blob
+	}
+	if len(storageEntries) > 0 {
+		storageBlob = EncodeStoragePlan(storageEntries)
+	}
+	plain := BuildDriverData(smbiosBlob, storageBlob, cpuPlan)
+	stored := ObfuscateDriverData(plain)
+
+	// Persist the boot plan first: an APPLY failure still leaves a plan the
 	// next boot can apply.
-	blob, err := smbios.SerializePlan(plan)
-	if err != nil {
-		warnings = append(warnings, fmt.Sprintf("smbios: serialize plan: %v", err))
-		return changes, warnings
-	}
 	planPersisted := true
-	if err := setDriverPlanValue(blob); err != nil {
+	if err := setDriverPlanValue(stored); err != nil {
 		planPersisted = false
-		warnings = append(warnings, fmt.Sprintf("smbios: persist boot plan: %v", err))
+		warnings = append(warnings, fmt.Sprintf("kernel driver: persist boot plan: %v", err))
 	}
+
+	// Register the DiskDrive class upper filter (attaches at next boot).
+	filterBackup, filterExisted, filterErr := installDiskUpperFilter()
+	filterInstalled := filterErr == nil
+	if filterErr != nil {
+		warnings = append(warnings, fmt.Sprintf("disk filter: %v", filterErr))
+	}
+
 	patched := true
-	if err := smbiosDriverApply(f, blob); err != nil {
+	if err := smbiosDriverApply(f, plain); err != nil {
 		patched = false
-		warnings = append(warnings, fmt.Sprintf("smbios: apply: %v", err))
+		warnings = append(warnings, fmt.Sprintf("kernel driver: apply: %v", err))
+	}
+
+	// PnP disk instance keys whose names embed the real serial (USBSTOR, ...)
+	// move to the spoofed serial so the boot-time query-id rewrite finds the
+	// same instance key instead of creating a duplicate.
+	if patched && len(storageEntries) > 0 {
+		enumChanges, enumWarnings := applyEnumDiskSerialRenames(storageEntries, st)
+		changes = append(changes, enumChanges...)
+		warnings = append(warnings, enumWarnings...)
 	}
 
 	// Record whatever happened: even a failed APPLY must be recorded so
 	// restore deletes a boot plan that made it into the registry (and verify
 	// can report the divergence instead of going silent).
-	if planPersisted || patched {
+	if planPersisted || patched || filterInstalled {
+		patchCount := 0
+		var skipped []smbios.Skip
+		if plan != nil {
+			patchCount = len(plan.Patches)
+			skipped = plan.Skipped
+		}
 		st.SmbiosDriver = &SmbiosDriverRecord{
-			Patched:    patched,
-			PatchCount: len(plan.Patches),
-			TableLen:   len(table),
-			Values:     values,
-			Skipped:    plan.Skipped,
+			Patched:         patched,
+			PatchCount:      patchCount,
+			TableLen:        len(table),
+			Values:          effectiveValues,
+			Skipped:         skipped,
+			StorageEntries:  storageEntries,
+			FilterInstalled: filterInstalled,
+			FilterExisted:   filterExisted,
+			FilterBackup:    filterBackup,
 		}
 	}
 	if len(changes) == 0 {
-		// Values already matched the tables (re-apply): still report the
-		// driver activity so the change list is never silently empty.
+		// Values already matched (re-apply): still report the driver activity
+		// so the change list is never silently empty.
+		patchCount := 0
+		if plan != nil {
+			patchCount = len(plan.Patches)
+		}
 		changes = append(changes, Change{
 			Target: "driver",
 			Key:    driverSvcName,
 			Type:   "SMBIOS",
-			New:    fmt.Sprintf("%d patches (tables already current)", len(plan.Patches)),
+			New:    fmt.Sprintf("%d patches (identity already current)", patchCount),
 		})
 	}
 	return changes, warnings
@@ -825,20 +1132,23 @@ func verifySmbiosDriver(st *State) ([]VerifyItem, []string) {
 	}
 
 	// Boot-plan persistence is checked on every path: the driver re-applies
-	// PatchPlan at every boot, so a missing value means the next boot will
+	// DriverData at every boot, so a missing value means the next boot will
 	// come up unpatched no matter what the live tables say.
-	items = append(items, verifyDriverPlan(rec))
+	items = append(items, verifyDriverPlan(st))
 
-	if !rec.Patched {
+	if !rec.Patched && !rec.Values.IsZero() {
 		add("driver smbios", "skipped", "tables patched", "live apply failed",
 			"the driver installed but the APPLY IOCTL was rejected; re-apply to patch the live tables")
+		return items, warnings
+	}
+	if rec.Values.IsZero() {
 		return items, warnings
 	}
 
 	f, err := openSmbiosDriver()
 	if err != nil {
 		add("driver smbios", "missing", "driver loaded and patched", "driver not loaded",
-			"the mssmbios service is not running; re-apply or start it")
+			"the msfirmware service is not running; re-apply or start it")
 		return items, warnings
 	}
 	defer f.Close()
@@ -878,14 +1188,8 @@ func verifySmbiosDriver(st *State) ([]VerifyItem, []string) {
 	// One aggregate ok item when fields matched, so the verify output shows
 	// the table surface was actually exercised.
 	nonEmpty := 0
-	for _, v := range [...]string{
-		rec.Values.SystemManufacturer, rec.Values.SystemProduct, rec.Values.SystemVersion,
-		rec.Values.SystemSerial, rec.Values.SystemUUID, rec.Values.SystemSKU,
-		rec.Values.BoardManufacturer, rec.Values.BoardProduct, rec.Values.BoardVersion,
-		rec.Values.BoardSerial, rec.Values.BoardAssetTag,
-		rec.Values.BIOSVendor, rec.Values.BIOSVersion,
-	} {
-		if v != "" {
+	for _, p := range smbiosFieldPairs(current, rec.Values) {
+		if p.tgt != "" {
 			nonEmpty++
 		}
 	}
@@ -896,11 +1200,12 @@ func verifySmbiosDriver(st *State) ([]VerifyItem, []string) {
 	return items, warnings
 }
 
-// verifyDriverPlan checks the persisted boot plan in the service key against
-// the recorded patch count. The plan is what makes the spoof survive reboots
-// (the driver re-applies it during kernel init), so it is verified on every
-// path, including records whose live APPLY failed.
-func verifyDriverPlan(rec *SmbiosDriverRecord) VerifyItem {
+// verifyDriverPlan checks the persisted unified boot plan in the service key
+// against what was recorded at apply time. The plan is what makes the spoof
+// survive reboots (the driver re-applies it during kernel init), so it is
+// verified on every path, including records whose live APPLY failed.
+func verifyDriverPlan(st *State) VerifyItem {
+	rec := st.SmbiosDriver
 	check := "registry " + driverSvcKey + "\\" + driverPlanVal
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, driverSvcKey, registry.QUERY_VALUE)
 	if err != nil {
@@ -918,21 +1223,69 @@ func verifyDriverPlan(rec *SmbiosDriverRecord) VerifyItem {
 			Detail: "the next boot will not re-apply the spoof",
 		}
 	}
-	p, perr := smbios.ParsePlan(blob)
+	plain := ObfuscateDriverData(blob)
+	secs, perr := ParseDriverData(plain)
 	if perr != nil {
-		return VerifyItem{Check: check, Status: "mismatch", Expected: "valid plan", Actual: perr.Error()}
+		return VerifyItem{Check: check, Status: "mismatch", Expected: "valid SPD2 boot plan", Actual: perr.Error()}
 	}
-	if len(p.Patches) != rec.PatchCount {
+	patchCount := 0
+	if len(secs.Smbios) > 0 {
+		p, err := smbios.ParsePlan(secs.Smbios)
+		if err != nil {
+			return VerifyItem{Check: check, Status: "mismatch", Expected: "valid SMBIOS plan", Actual: err.Error()}
+		}
+		patchCount = len(p.Patches)
+	}
+	if patchCount != rec.PatchCount {
 		return VerifyItem{
 			Check: check, Status: "mismatch",
-			Expected: fmt.Sprintf("%d patches", rec.PatchCount),
-			Actual:   fmt.Sprintf("%d patches", len(p.Patches)),
+			Expected: fmt.Sprintf("%d SMBIOS patches", rec.PatchCount),
+			Actual:   fmt.Sprintf("%d SMBIOS patches", patchCount),
+		}
+	}
+	diskCount := 0
+	if len(secs.Storage) > 0 {
+		entries, err := DecodeStoragePlan(secs.Storage)
+		if err != nil {
+			return VerifyItem{Check: check, Status: "mismatch", Expected: "valid storage plan", Actual: err.Error()}
+		}
+		diskCount = len(entries)
+		if diskCount != len(rec.StorageEntries) {
+			return VerifyItem{
+				Check: check, Status: "mismatch",
+				Expected: fmt.Sprintf("%d storage entries", len(rec.StorageEntries)),
+				Actual:   fmt.Sprintf("%d storage entries", diskCount),
+			}
+		}
+	}
+	if len(rec.StorageEntries) > 0 && diskCount == 0 {
+		return VerifyItem{
+			Check: check, Status: "mismatch",
+			Expected: fmt.Sprintf("%d storage entries", len(rec.StorageEntries)),
+			Actual:   "none in boot plan",
+		}
+	}
+	cpuOK := true
+	if len(secs.CPU) > 0 {
+		if entries, err := ParseCPUPlan(secs.CPU); err != nil {
+			cpuOK = false
+		} else if len(entries) == 0 && st.Report != nil && strings.TrimSpace(st.Report.CPU.Model) != "" {
+			cpuOK = false
+		}
+	} else if st.Report != nil && strings.TrimSpace(st.Report.CPU.Model) != "" {
+		cpuOK = false
+	}
+	if !cpuOK {
+		return VerifyItem{
+			Check: check, Status: "mismatch",
+			Expected: "CPU registry section present",
+			Actual:   fmt.Sprintf("cpu section bytes=%d", len(secs.CPU)),
 		}
 	}
 	return VerifyItem{
 		Check: check, Status: "ok",
-		Expected: fmt.Sprintf("%d patches", rec.PatchCount),
-		Actual:   fmt.Sprintf("%d patches", len(p.Patches)),
+		Expected: fmt.Sprintf("%d SMBIOS patches", rec.PatchCount),
+		Actual:   fmt.Sprintf("%d SMBIOS patches, %d storage entries, cpu=%v", patchCount, diskCount, len(secs.CPU) > 0),
 	}
 }
 
@@ -962,6 +1315,9 @@ func smbiosFieldDiffs(want, got smbios.Values) []smbiosFieldDiff {
 func restoreSmbiosDriver(st *State, uninstall bool) ([]Change, []string) {
 	var changes []Change
 	var warnings []string
+	// Always sweep the previous release's mssmbios service/file/cert if it
+	// is still around, even when this state file predates the new driver.
+	cleanupLegacyDriver()
 	rec := st.SmbiosDriver
 	if rec == nil {
 		return changes, warnings
@@ -994,9 +1350,23 @@ func restoreSmbiosDriver(st *State, uninstall bool) ([]Change, []string) {
 	// next boot of an uninstalled driver.
 	deleteDriverPlanValue()
 
+	// Put the DiskDrive class UpperFilters list back exactly as it was.
+	if rec.FilterInstalled {
+		if err := restoreDiskUpperFilter(rec); err != nil {
+			warnings = append(warnings, fmt.Sprintf("disk filter: restore UpperFilters: %v", err))
+		} else {
+			changes = append(changes, Change{
+				Target: "driver",
+				Key:    diskClassKey + `\UpperFilters`,
+				Type:   "filter",
+				New:    "(restored)",
+			})
+		}
+	}
+
 	if uninstall {
 		if err := uninstallDriverService(); err != nil {
-			warnings = append(warnings, fmt.Sprintf("smbios: uninstall driver: %v", err))
+			warnings = append(warnings, fmt.Sprintf("driver: uninstall service: %v", err))
 		} else {
 			changes = append(changes, Change{
 				Target: "driver",
@@ -1005,6 +1375,7 @@ func restoreSmbiosDriver(st *State, uninstall bool) ([]Change, []string) {
 				New:    "(uninstalled)",
 			})
 		}
+		removeCertsBySubject(driverCertSubject)
 	}
 	return changes, warnings
 }

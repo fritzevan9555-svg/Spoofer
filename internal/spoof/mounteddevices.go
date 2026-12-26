@@ -147,6 +147,37 @@ func deriveMBRSig(seed string, old uint32) uint32 {
 	return s
 }
 
+// planVolumeGUIDRenames is the BitLocker-safe subset of planMountedDevices:
+// it renames \??\Volume{guid} links deterministically but leaves every blob's
+// bytes untouched, so no on-disk MBR signature / GPT GUID needs to move (the
+// mount manager still matches the renamed entry by the unchanged blob).
+func planVolumeGUIDRenames(vals []MountValueInput, seed string) []MountRecord {
+	var recs []MountRecord
+	for _, v := range vals {
+		name := strings.TrimSpace(v.Name)
+		if !strings.HasPrefix(name, `\??\Volume{`) || !strings.HasSuffix(name, `}`) {
+			continue
+		}
+		guid := name[len(`\??\Volume{`) : len(name)-1]
+		if !isValidGUID(guid) {
+			continue
+		}
+		newName := `\??\Volume{` + strings.ToUpper(deterministicGUID("volume:"+seed+"|"+strings.ToLower(guid))) + `}`
+		if newName == name {
+			continue
+		}
+		recs = append(recs, MountRecord{
+			Name:    newName,
+			OldName: name,
+			Type:    "BINARY",
+			Data:    hex.EncodeToString(v.Data),
+			OldData: hex.EncodeToString(v.Data),
+		})
+	}
+	sort.Slice(recs, func(i, j int) bool { return recs[i].Name < recs[j].Name })
+	return recs
+}
+
 // planMountedDevices derives the MountedDevices rewrite from the enumerated
 // values. Volume-GUID links are renamed to a deterministic GUID derived from
 // the old GUID and the machine seed; MBR blobs get a new disk signature derived

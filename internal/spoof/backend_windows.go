@@ -106,13 +106,28 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	changes = append(changes, videoChangesList...)
 	warnings = append(warnings, videoWarnings...)
 
+	// Monitor EDID base blocks under Enum\DISPLAY carry the monitor's
+	// manufacturer/product/serial; rewrite them to the spoofed display.
+	edidChangesList, edidWarnings := applyEDIDSpoof(report, st)
+	changes = append(changes, edidChangesList...)
+	warnings = append(warnings, edidWarnings...)
+
 	// MountedDevices holds the mount manager's volume database: volume-GUID
 	// symbolic links and per-volume unique-id blobs (MBR disk signature +
 	// partition offset, or GPT partition GUID). Boot-time anti-cheat and disk
 	// tools read it, and the volume GUIDs are a stable machine fingerprint, so
 	// they must carry the spoofed identity. MBR signatures are patched on disk
-	// too, or the next reboot reverts them.
-	mountChangesList, mountWarnings := applyMountedDevicesSpoof(report, st)
+	// too, or the next reboot reverts them. On a BitLocker-protected system the
+	// on-disk disk/partition GUID rewrites are skipped (they can trigger a
+	// recovery prompt); volume-GUID link renames still apply.
+	skipDiskIDs := false
+	if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
+		skipDiskIDs = true
+		warnings = append(warnings, fmt.Sprintf(
+			"BitLocker active on %s: skipped on-disk disk-signature/GPT-GUID rewrites to avoid a recovery prompt",
+			strings.Join(bl, ", ")))
+	}
+	mountChangesList, mountWarnings := applyMountedDevicesSpoof(report, st, skipDiskIDs)
 	changes = append(changes, mountChangesList...)
 	warnings = append(warnings, mountWarnings...)
 
@@ -212,14 +227,30 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 			describe(c)
 		}
 	}
+	for _, rec := range planEDIDSpoof(enumerateEDIDValues(), report.Displays) {
+		describe(Change{Target: "registry", Key: rec.KeyPath, Type: "BINARY", New: rec.EDID})
+	}
 
 	// MountedDevices: the planner is pure, so running it against the current
 	// enumeration reproduces apply's plan exactly. The value names contain
 	// backslashes, so the generic describe() (which splits at the last
 	// backslash) cannot read them back — the current blob is already in each
 	// record's OldData, so the change is reported directly.
+	skipDiskIDs := false
+	if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
+		skipDiskIDs = true
+		warnings = append(warnings, fmt.Sprintf(
+			"BitLocker active on %s: would skip on-disk disk-signature/GPT-GUID rewrites",
+			strings.Join(bl, ", ")))
+	}
 	if vals := enumerateMountedDevices(); len(vals) > 0 {
-		for _, rec := range planMountedDevices(vals, report.Identifiers.MachineGUID) {
+		var mountRecs []MountRecord
+		if skipDiskIDs {
+			mountRecs = planVolumeGUIDRenames(vals, report.Identifiers.MachineGUID)
+		} else {
+			mountRecs = planMountedDevices(vals, report.Identifiers.MachineGUID)
+		}
+		for _, rec := range mountRecs {
 			changes = append(changes, Change{
 				Target: "registry",
 				Key:    mountedDevicesRoot + `\` + rec.Name,
@@ -228,35 +259,39 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 				New:    rec.Data,
 			})
 		}
-		// On-disk MBR signature patches: report the current signature as Old.
-		sigMap := mountSigMap(vals, report.Identifiers.MachineGUID)
-		for n := 0; n < 64; n++ {
-			f, err := openPhysicalDrive(n)
-			if err != nil {
-				continue
+		if !skipDiskIDs {
+			// On-disk MBR signature patches: report the current signature as Old.
+			sigMap := mountSigMap(vals, report.Identifiers.MachineGUID)
+			for n := 0; n < 64; n++ {
+				f, err := openPhysicalDrive(n)
+				if err != nil {
+					continue
+				}
+				sector, err := readBootSector(f)
+				f.Close()
+				if err != nil || len(sector) < mbrSigOff+mbrSigSize {
+					continue
+				}
+				old := binary.LittleEndian.Uint32(sector[mbrSigOff : mbrSigOff+mbrSigSize])
+				newSig, ok := sigMap[old]
+				if !ok || newSig == old {
+					continue
+				}
+				changes = append(changes, Change{
+					Target: "disksig", Key: fmt.Sprintf("PhysicalDrive%d", n),
+					Old: fmt.Sprintf("%08X", old), New: fmt.Sprintf("%08X", newSig),
+				})
 			}
-			sector, err := readBootSector(f)
-			f.Close()
-			if err != nil || len(sector) < mbrSigOff+mbrSigSize {
-				continue
-			}
-			old := binary.LittleEndian.Uint32(sector[mbrSigOff : mbrSigOff+mbrSigSize])
-			newSig, ok := sigMap[old]
-			if !ok || newSig == old {
-				continue
-			}
-			changes = append(changes, Change{
-				Target: "disksig", Key: fmt.Sprintf("PhysicalDrive%d", n),
-				Old: fmt.Sprintf("%08X", old), New: fmt.Sprintf("%08X", newSig),
-			})
 		}
 	}
 
 	// On-disk GPT tables: the same read-only plan apply runs — disk GUID and
 	// partition-GUID rewrites per GPT disk, reported instead of written.
-	gptDryChanges, gptDryWarnings := dryRunGPT(report.Identifiers.MachineGUID)
-	changes = append(changes, gptDryChanges...)
-	warnings = append(warnings, gptDryWarnings...)
+	if !skipDiskIDs {
+		gptDryChanges, gptDryWarnings := dryRunGPT(report.Identifiers.MachineGUID)
+		changes = append(changes, gptDryChanges...)
+		warnings = append(warnings, gptDryWarnings...)
+	}
 
 	// Volume serials: read the boot sectors, never write.
 	for _, v := range report.Storage.Volumes {
@@ -288,6 +323,11 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 func (b *windowsBackend) Restore(st *State) ([]Change, []string, error) {
 	var changes []Change
 	var warnings []string
+	// Undo PnP disk instance renames first so FriendlyName backups recorded
+	// under the old instance paths land back on the old keys.
+	renameChanges, renameWarnings := restoreEnumDiskSerialRenames(st)
+	changes = append(changes, renameChanges...)
+	warnings = append(warnings, renameWarnings...)
 	keys := make([]string, 0, len(st.Backups))
 	for k := range st.Backups {
 		keys = append(keys, k)
@@ -501,6 +541,9 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 			items = append(items, verifyRegistryChange(c))
 		}
 	}
+	enumDiskItems, enumDiskWarnings := verifyEnumDiskRenames(st)
+	items = append(items, enumDiskItems...)
+	warnings = append(warnings, enumDiskWarnings...)
 
 	// MountedDevices: the planned volume-GUID renames, blob patches and
 	// on-disk MBR signatures were persisted in state at apply time; empty on
@@ -515,6 +558,17 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 	gptItems, gptWarnings := verifyGPTSpoof(st)
 	items = append(items, gptItems...)
 	warnings = append(warnings, gptWarnings...)
+
+	// Monitor EDID values: read every patched base block back.
+	edidItems, edidWarnings := verifyEDIDSpoof(st)
+	items = append(items, edidItems...)
+	warnings = append(warnings, edidWarnings...)
+
+	// Disk identity rewrites (storage filter): ok after the filter attaches at
+	// boot, skipped (reboot required) before it.
+	storageItems, storageWarnings := verifyStorageSpoof(st)
+	items = append(items, storageItems...)
+	warnings = append(warnings, storageWarnings...)
 
 	// 3. Volume serials, read back from the boot sectors.
 	for _, v := range r.Storage.Volumes {
@@ -956,13 +1010,22 @@ func openPhysicalDrive(index int) (*os.File, error) {
 // there is nothing to rewrite; the on-disk halves (MBR signatures, GPT tables)
 // always run, since a disk's own GUIDs are fingerprints even with no mounted
 // volume to keep consistent.
-func applyMountedDevicesSpoof(r *model.Report, st *State) ([]Change, []string) {
+//
+// When skipDiskIDs is true (BitLocker-protected system) only the volume-GUID
+// link renames are applied: the MBR signature / GPT GUID rewrites move the
+// on-disk unique ids and can trigger a BitLocker recovery prompt.
+func applyMountedDevicesSpoof(r *model.Report, st *State, skipDiskIDs bool) ([]Change, []string) {
 	var changes []Change
 	var warnings []string
 
 	vals := enumerateMountedDevices()
 	if len(vals) > 0 {
-		recs := planMountedDevices(vals, r.Identifiers.MachineGUID)
+		var recs []MountRecord
+		if skipDiskIDs {
+			recs = planVolumeGUIDRenames(vals, r.Identifiers.MachineGUID)
+		} else {
+			recs = planMountedDevices(vals, r.Identifiers.MachineGUID)
+		}
 		if len(recs) > 0 {
 			st.MountSpoofed = recs
 			k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\MountedDevices`, registry.SET_VALUE|registry.QUERY_VALUE)
@@ -991,18 +1054,22 @@ func applyMountedDevicesSpoof(r *model.Report, st *State) ([]Change, []string) {
 			}
 		}
 
-		sigChanges, sigWarnings := applyDiskSigPatches(vals, r.Identifiers.MachineGUID, st)
-		changes = append(changes, sigChanges...)
-		warnings = append(warnings, sigWarnings...)
+		if !skipDiskIDs {
+			sigChanges, sigWarnings := applyDiskSigPatches(vals, r.Identifiers.MachineGUID, st)
+			changes = append(changes, sigChanges...)
+			warnings = append(warnings, sigWarnings...)
+		}
 	}
 
-	// On-disk GPT tables: partition GUIDs (+ disk GUIDs) rewritten on every
-	// GPT disk, primary and backup copies. The registry blobs above already
-	// carry the same new partition GUIDs (deriveGptPartGUID is shared), so
-	// the boot-time blob match against the patched table succeeds.
-	gptChanges, gptWarnings := applyGPTSpoof(r.Identifiers.MachineGUID, st)
-	changes = append(changes, gptChanges...)
-	warnings = append(warnings, gptWarnings...)
+	if !skipDiskIDs {
+		// On-disk GPT tables: partition GUIDs (+ disk GUIDs) rewritten on every
+		// GPT disk, primary and backup copies. The registry blobs above already
+		// carry the same new partition GUIDs (deriveGptPartGUID is shared), so
+		// the boot-time blob match against the patched table succeeds.
+		gptChanges, gptWarnings := applyGPTSpoof(r.Identifiers.MachineGUID, st)
+		changes = append(changes, gptChanges...)
+		warnings = append(warnings, gptWarnings...)
+	}
 	return changes, warnings
 }
 

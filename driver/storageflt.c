@@ -135,10 +135,6 @@ static const SPOOF_STORAGE_ENTRY *PlanEntry(ULONG slot) {
     if (!Plan || slot == 0 || slot > Plan->Count) return 0;
     return &Plan->Entries[slot - 1];
 }
-static ULONG PlanCount(VOID) {
-    SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
-    return Plan ? Plan->Count : 0;
-}
 
 /* Match a real drive identity against the plan. Serial matches (exact, then
  * prefix for space/truncation differences) win over model matches. Returns
@@ -205,7 +201,7 @@ static void ExtractCStr(const char *Buf, ULONG Limit, ULONG Off, char *Dst, ULON
  * Information length. */
 static ULONG RewriteDeviceDescriptor(PDEVICE_OBJECT_X64 Fdo, UCHAR *Buf, ULONG OutLen, ULONG InfoLen) {
     PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
-    ULONG limit = FltMin(OutLen, InfoLen);
+    ULONG limit = OutLen;
     ULONG serialOff, modelOff, revOff, vendorOff;
     char oldVendor[64], oldModel[128], oldRev[32], oldSerial[64];
     char newVendor[64], newModel[128], newRev[32], newSerial[64];
@@ -214,9 +210,10 @@ static ULONG RewriteDeviceDescriptor(PDEVICE_OBJECT_X64 Fdo, UCHAR *Buf, ULONG O
     UCHAR hdr[0x24];
     ULONG i;
 
+    /* Trust only the output buffer capacity and the descriptor's own Size
+     * field, never IoStatus.Information (varies by Windows version/provider). */
     if (limit < 0x24) return InfoLen;
-    if (FltU32(Buf + 4) > 0x24 && FltU32(Buf + 4) < limit) limit = FltU32(Buf + 4);
-    if (limit < 0x24) limit = FltMin(OutLen, InfoLen);
+    if (FltU32(Buf + 4) >= 0x24 && FltU32(Buf + 4) < limit) limit = FltU32(Buf + 4);
     if (limit < 0x24) return InfoLen;
 
     vendorOff = FltU32(Buf + 0x0C);
@@ -259,8 +256,6 @@ static ULONG RewriteDeviceDescriptor(PDEVICE_OBJECT_X64 Fdo, UCHAR *Buf, ULONG O
         off = 0x24 + rawLen;
         for (i = 0; i < 0x24; i++) Buf[i] = hdr[i];
         /* Raw properties stay at 0x24..0x24+rawLen (unchanged). */
-        FltU32PlaceHelper:
-        (void)0;
         {
             ULONG vOff = 0, mOff = 0, rOff = 0, sOff = 0;
             const char *strs[4];
@@ -377,21 +372,11 @@ static int RewriteNvmeBuffer(PUCHAR Buf, ULONG Len) {
         }
         if (!found) continue;
         {
-            char val[48];
-            ULONG k;
+            char val[SPOOF_STORAGE_SERIAL_MAX + 1];
             PickField(val, sizeof(val), E->NewSerial, E->OldSerial);
             PutSpaced((char *)Buf + pos, 20, val);
-            PickField(val, sizeof(val), E->NewModel, E->OldModel);
-            /* Model/new strings may be longer than the 48-byte local. */
-            {
-                const char *src = (E->NewModel[0] ? E->NewModel : E->OldModel);
-                PutSpaced((char *)Buf + pos + 20, 40, src);
-            }
-            {
-                const char *src = (E->NewFirmware[0] ? E->NewFirmware : E->OldFirmware);
-                PutSpaced((char *)Buf + pos + 60, 8, src);
-            }
-            k = 0; (void)k;
+            PutSpaced((char *)Buf + pos + 20, 40, E->NewModel[0] ? E->NewModel : E->OldModel);
+            PutSpaced((char *)Buf + pos + 60, 8, E->NewFirmware[0] ? E->NewFirmware : E->OldFirmware);
         }
         return 1;
     }
@@ -399,12 +384,6 @@ static int RewriteNvmeBuffer(PUCHAR Buf, ULONG Len) {
 }
 
 /* ---- SCSI pass-through (INQUIRY / VPD 0x80) ---- */
-
-static int LooksLikeUuid(char *Dst, ULONG DstSize, const char *Line) {
-    /* Containers are "UUID" strings; no disk-identity plan entry matches them. */
-    FltCopyTrim(Dst, DstSize, Line, FltStrLen(Line));
-    return Dst[0] != 0;
-}
 
 static void RewriteScsiInquiry(PDEVICE_OBJECT_X64 Fdo, UCHAR *Data, ULONG Len) {
     PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
@@ -533,18 +512,7 @@ static int WideMatchCI(const WCHAR *A, const WCHAR *B, ULONG Len) {
     return 1;
 }
 
-/* Build the PnP-token form of an ASCII string: uppercase, spaces become
- * underscores, only printable ASCII is kept. */
-static void MakePnpToken(WCHAR *Dst, ULONG DstCap, const char *Src) {
-    ULONG i = 0, n = 0;
-    while (Src[i] && n + 1 < DstCap) {
-        char c = Src[i++];
-        if (c == ' ') c = '_';
-        if (c < 0x21 || c > 0x7E) continue;
-        Dst[n++] = (WCHAR)FltUpper(c);
-    }
-    Dst[n] = 0;
-}
+/* Build the serial token form: uppercase ASCII without whitespace. */
 static void MakeSerialToken(WCHAR *Dst, ULONG DstCap, const char *Src) {
     ULONG i = 0, n = 0;
     while (Src[i] && n + 1 < DstCap) {
@@ -555,22 +523,13 @@ static void MakeSerialToken(WCHAR *Dst, ULONG DstCap, const char *Src) {
     Dst[n] = 0;
 }
 
+// BuildTokenPairs builds the upper-case serial replacement pair. PnP query-id
+// rewriting is deliberately limited to the serial-bearing ids (InstanceID,
+// DeviceSerialNumber): leaving DeviceID/HardwareIDs untouched keeps the
+// existing INF binding and Enum device-id key stable, while the instance
+// serial (the unique hardware-ban anchor) changes.
 static int BuildTokenPairs(const SPOOF_STORAGE_ENTRY *E, SPOOF_TOKENPAIR *Pairs, ULONG MaxPairs) {
     ULONG n = 0;
-    if (E->OldModel[0] && E->NewModel[0] && n < MaxPairs) {
-        MakePnpToken(Pairs[n].OldTok, 96, E->OldModel);
-        MakePnpToken(Pairs[n].NewTok, 96, E->NewModel);
-        Pairs[n].OldLen = WideLen(Pairs[n].OldTok, 96);
-        Pairs[n].NewLen = WideLen(Pairs[n].NewTok, 96);
-        if (Pairs[n].OldLen > 0 && Pairs[n].NewLen > 0) n++;
-    }
-    if (E->OldFirmware[0] && E->NewFirmware[0] && n < MaxPairs) {
-        MakePnpToken(Pairs[n].OldTok, 96, E->OldFirmware);
-        MakePnpToken(Pairs[n].NewTok, 96, E->NewFirmware);
-        Pairs[n].OldLen = WideLen(Pairs[n].OldTok, 96);
-        Pairs[n].NewLen = WideLen(Pairs[n].NewTok, 96);
-        if (Pairs[n].OldLen > 0 && Pairs[n].NewLen > 0) n++;
-    }
     if (E->OldSerial[0] && E->NewSerial[0] && n < MaxPairs) {
         MakeSerialToken(Pairs[n].OldTok, 96, E->OldSerial);
         MakeSerialToken(Pairs[n].NewTok, 96, E->NewSerial);
@@ -619,28 +578,28 @@ static WCHAR *RewriteQueryIdBuffer(PDEVICE_OBJECT_X64 Fdo, const WCHAR *Src, ULO
     PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
     SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
     const SPOOF_STORAGE_ENTRY *E = 0;
-    SPOOF_TOKENPAIR Pairs[3];
+    SPOOF_TOKENPAIR Pairs[1];
     ULONG npairs = 0, i, outLen;
     WCHAR *Dst;
 
     if (!Plan || Plan->Count == 0 || !Src || TotalChars == 0) return 0;
 
     /* Prefer the slot learned from a serial-bearing storage request; otherwise
-     * find the entry whose old model/serial appears in these IDs. */
+     * find the entry whose old serial appears in this instance id. */
     if (Ext && Ext->StorageSlot) {
         E = PlanEntry(Ext->StorageSlot);
         if (E) {
-            npairs = (ULONG)BuildTokenPairs(E, Pairs, 3);
+            npairs = (ULONG)BuildTokenPairs(E, Pairs, 1);
             if (npairs > 0) {
                 int changed = 0;
-                WideScanReplace(Src, TotalChars - (TotalChars > 0 ? 0 : 0), Pairs, npairs, 0, 0, &changed);
+                WideScanReplace(Src, TotalChars, Pairs, npairs, 0, 0, &changed);
                 if (!changed) E = 0;
             } else E = 0;
         }
     }
     if (!E) {
         for (i = 0; i < Plan->Count; i++) {
-            npairs = (ULONG)BuildTokenPairs(&Plan->Entries[i], Pairs, 3);
+            npairs = (ULONG)BuildTokenPairs(&Plan->Entries[i], Pairs, 1);
             if (npairs == 0) continue;
             {
                 int changed = 0;
@@ -663,30 +622,14 @@ static WCHAR *RewriteQueryIdBuffer(PDEVICE_OBJECT_X64 Fdo, const WCHAR *Src, ULO
 static void RewriteQueryId(PDEVICE_OBJECT_X64 Fdo, PIRP_X64 Irp) {
     ULONG idType = SpoofCurSL(Irp)->Parameters.QueryId.IdType;
     const WCHAR *Buf = (const WCHAR *)Irp->IoStatus.Information;
-    ULONG chars = 0, maxChars, i;
+    ULONG chars;
     WCHAR *NewBuf;
 
     if (!Buf) return;
-    if (idType == BUS_QUERY_CONTAINER_ID) return;
-
-    /* Compute the extent of the returned string block. Single IDs stop at the
-     * first NUL; multi-sz lists (HardwareIDs/CompatibleIDs) stop at a double
-     * NUL. Everything is bounded to keep a malformed buffer harmless. */
-    maxChars = 8192;
-    if (idType == BUS_QUERY_HARDWARE_IDS || idType == BUS_QUERY_COMPATIBLE_IDS) {
-        chars = 0;
-        while (chars + 1 < maxChars) {
-            if (Buf[chars] == 0 && Buf[chars + 1] == 0) { chars += 2; break; }
-            chars++;
-        }
-    } else {
-        chars = WideLen(Buf, maxChars);
-        if (chars == 0) return;
-        chars += 1; /* include NUL */
-    }
+    if (idType != BUS_QUERY_INSTANCE_ID && idType != BUS_QUERY_DEVICE_SERIAL_NUMBER) return;
+    chars = WideLen(Buf, 8192);
     if (chars == 0) return;
-    (void)i;
-
+    chars += 1; /* include NUL */
     NewBuf = RewriteQueryIdBuffer(Fdo, Buf, chars);
     if (NewBuf) Irp->IoStatus.Information = (ULONG_PTR)NewBuf;
 }
@@ -696,11 +639,12 @@ static void RewriteQueryId(PDEVICE_OBJECT_X64 Fdo, PIRP_X64 Irp) {
 typedef struct _SPOOF_IO_CTX {
     PDEVICE_OBJECT_X64 Fdo;
     ULONG PropertyId;
-} SPOOF_IO_CTX;
+    ULONG Aux; /* SMART_RCV_DRIVE_DATA: command byte captured from input */
+} SPOOF_IO_CTX, *PSPOOF_IO_CTX;
 
 static NTSTATUS QueryIdComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp, PVOID Context) {
     (void)DeviceObject;
-    if (Irp->IoStatus.Status == STATUS_SUCCESS && Irp->IoStatus.Information != 0) {
+    if ((LONG)Irp->IoStatus.Status >= 0 && Irp->IoStatus.Information != 0) {
         PDEVICE_OBJECT_X64 Fdo = (PDEVICE_OBJECT_X64)Context;
         if (Fdo) RewriteQueryId(Fdo, Irp);
     }
@@ -740,13 +684,22 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
         } else if (C->PropertyId == SPOOF_STORAGE_DEVICE_ID_PROPERTY) {
             ULONG lim = FltMin(outLen, infoLen ? infoLen : outLen);
             const SPOOF_STORAGE_ENTRY *E = PlanEntry(Ext ? Ext->StorageSlot : 0);
-            if (!E) {
-                char ser[64], mod[64];
-                FltCopyTrim(ser, sizeof(ser), (const char *)Sys, lim);
-                FltCopyTrim(mod, sizeof(mod), (const char *)Sys, lim);
-                E = PlanEntry(MatchIdentity(ser, mod));
+            if (E) {
+                RewriteTokenBuffer(Sys, lim, E);
+            } else {
+                /* No prior serial-bearing query on this device: probe every
+                 * entry's tokens (serial/model/firmware) in the returned IDs. */
+                SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
+                ULONG i;
+                if (Plan) {
+                    for (i = 0; i < Plan->Count; i++) {
+                        if (RewriteTokenBuffer(Sys, lim, &Plan->Entries[i])) {
+                            if (Ext) Ext->StorageSlot = i + 1;
+                            break;
+                        }
+                    }
+                }
             }
-            if (E) RewriteTokenBuffer(Sys, lim, E);
         } else if (C->PropertyId == SPOOF_STORAGE_DEVICE_PROTOCOL_SPECIFIC) {
             ULONG lim = FltMin(outLen, infoLen ? infoLen : outLen);
             if (!RewriteNvmeBuffer(Sys, lim) && Ext && Ext->StorageSlot) {
@@ -797,6 +750,17 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
         return;
     }
 
+    if (code == SPOOF_IOCTL_SMART_RCV_DRIVE_DATA) {
+        /* SENDCMDOUTPARAMS: cBufferSize(4) + DRIVERSTATUS(12) then the
+         * 512-byte data buffer at offset 16. The command was captured from
+         * SENDCMDINPARAMS.irDriveRegs.bCommandReg (offset 10) in dispatch. */
+        if (C->Aux != ATA_CMD_IDENTIFY && C->Aux != ATA_CMD_IDENTIFY_PACKET) return;
+        if (outLen >= 16 + 512 && (infoLen == 0 || infoLen >= 16 + 512)) {
+            RewriteAtaIdentify(Fdo, Sys + 16, 512);
+        }
+        return;
+    }
+
     if (code == SPOOF_IOCTL_ATA_PASS_THROUGH || code == SPOOF_IOCTL_ATA_PASS_THROUGH_DIRECT) {
         int direct = (code == SPOOF_IOCTL_ATA_PASS_THROUGH_DIRECT);
         UCHAR *ptr = 0;
@@ -828,7 +792,7 @@ static NTSTATUS StorageIoComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp,
     PSPOOF_IO_CTX C = (PSPOOF_IO_CTX)Context;
     (void)DeviceObject;
     if (C) {
-        if (Irp->IoStatus.Status == STATUS_SUCCESS) {
+        if ((LONG)Irp->IoStatus.Status >= 0) {
             HandleStorageIoctl(C, Irp);
         }
         ExFreePoolWithTag(C, SPOOF_IO_TAG);
@@ -867,10 +831,15 @@ NTSTATUS SpoofStorageDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp
     }
     Ctx->Fdo = DeviceObject;
     Ctx->PropertyId = 0xFFFFFFFFu;
+    Ctx->Aux = 0;
     if (Sl->Parameters.DeviceIoControl.IoControlCode == SPOOF_IOCTL_STORAGE_QUERY_PROPERTY) {
         UCHAR *Sys = (UCHAR *)Irp->AssociatedIrp.SystemBuffer;
         ULONG inLen = Sl->Parameters.DeviceIoControl.InputBufferLength;
         if (Sys && inLen >= 4) Ctx->PropertyId = FltU32(Sys);
+    } else if (Sl->Parameters.DeviceIoControl.IoControlCode == SPOOF_IOCTL_SMART_RCV_DRIVE_DATA) {
+        UCHAR *Sys = (UCHAR *)Irp->AssociatedIrp.SystemBuffer;
+        ULONG inLen = Sl->Parameters.DeviceIoControl.InputBufferLength;
+        if (Sys && inLen >= 11) Ctx->Aux = Sys[10]; /* bCommandReg */
     }
     SpoofCopySL(Irp);
     SpoofSetCompletion(Irp, StorageIoComplete, Ctx);
@@ -881,6 +850,13 @@ NTSTATUS SpoofStoragePassThrough(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) 
     PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)DeviceObject->DeviceExtension;
     SpoofSkipSL(Irp);
     return IoCallDriver(Ext->LowerDevice, Irp);
+}
+
+NTSTATUS SpoofStoragePower(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
+    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)DeviceObject->DeviceExtension;
+    PoStartNextPowerIrp(Irp);
+    SpoofSkipSL(Irp);
+    return PoCallDriver(Ext->LowerDevice, Irp);
 }
 
 NTSTATUS SpoofFilterAddDevice(PDRIVER_OBJECT_X64 DriverObject, PDEVICE_OBJECT_X64 Pdo) {
@@ -908,5 +884,8 @@ NTSTATUS SpoofFilterAddDevice(PDRIVER_OBJECT_X64 DriverObject, PDEVICE_OBJECT_X6
     Fdo->StackSize = (CHAR)(Pdo->StackSize + 1);
     Fdo->AlignmentRequirement = Pdo->AlignmentRequirement;
     Fdo->Flags &= ~DO_DEVICE_INITIALIZING;
+    /* HKLM\HARDWARE exists by the time disk PnP startups run; retry the CPU
+     * registry plan here if DriverEntry ran too early for it. */
+    SpoofTryApplyDeferredCpu();
     return STATUS_SUCCESS;
 }
