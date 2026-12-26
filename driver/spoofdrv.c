@@ -47,9 +47,14 @@
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 #define SPOOF_SMBIOS_DRIVER_VERSION 1u
-#define SPOOF_SMBIOS_NAME L"SpooferSmbios"
-#define SPOOF_SMBIOS_DEVICE_NAME L"\\Device\\SpooferSmbios"
-#define SPOOF_SMBIOS_LINK_NAME L"\\DosDevices\\SpooferSmbios"
+/* Named to blend in with Microsoft's ms* driver family: "MSSmBios" is the
+ * System Management BIOS component name Windows itself uses internally (the
+ * MSSmBios_* GUIDs in wmidata.h), and no stock Windows service claims the
+ * mssmbios name. The tool that installs this driver is free to be called
+ * Spoofer; the driver it installs should not advertise that. */
+#define SPOOF_SMBIOS_NAME L"mssmbios"
+#define SPOOF_SMBIOS_DEVICE_NAME L"\\Device\\mssmbios"
+#define SPOOF_SMBIOS_LINK_NAME L"\\DosDevices\\mssmbios"
 #define SPOOF_SMBIOS_TAG 0x466f7053u /* 'SopF' */
 
 /* Serialized plan format. */
@@ -643,7 +648,7 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject,
 
 static VOID SmbiosUnload(PDRIVER_OBJECT_X64 DriverObject) {
     PSPOOF_SMBIOS_EXTENSION Ext;
-    DbgPrintEx(78, 0, "Spoofer SMBIOS driver: unload\n");
+    DbgPrintEx(78, 0, "mssmbios: unload\n");
     if (g_DeviceObject) {
         Ext = (PSPOOF_SMBIOS_EXTENSION)g_DeviceObject->DeviceExtension;
         if (Ext) {
@@ -694,7 +699,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject,
         &g_DeviceName, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN,
         FALSE, &DeviceObject);
     if (Status != STATUS_SUCCESS) {
-        DbgPrintEx(78, 0, "Spoofer SMBIOS: IoCreateDevice failed 0x%08X\n",
+        DbgPrintEx(78, 0, "mssmbios: IoCreateDevice failed 0x%08X\n",
             (unsigned int)Status);
         return Status;
     }
@@ -725,7 +730,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject,
 
     Status = IoCreateSymbolicLink(&g_LinkName, &g_DeviceName);
     if (Status != STATUS_SUCCESS) {
-        DbgPrintEx(78, 0, "Spoofer SMBIOS: IoCreateSymbolicLink failed 0x%08X\n",
+        DbgPrintEx(78, 0, "mssmbios: IoCreateSymbolicLink failed 0x%08X\n",
             (unsigned int)Status);
         IoDeleteDevice(DeviceObject);
         return Status;
@@ -741,7 +746,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject,
         NTSTATUS ScanStatus = ScanSmbios(Ext);
         if (ScanStatus != STATUS_SUCCESS) {
             DbgPrintEx(78, 0,
-                "Spoofer SMBIOS: no SMBIOS table (0x%08X); registry-only mode\n",
+                "mssmbios: no SMBIOS table (0x%08X); registry-only mode\n",
                 (unsigned int)ScanStatus);
         }
     }
@@ -757,20 +762,20 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject,
         if (Status == STATUS_SUCCESS) {
             NTSTATUS ApplyStatus = ApplyPlan(Ext, RegPlan, RegPlanSize);
             DbgPrintEx(78, 0,
-                "Spoofer SMBIOS: boot plan %s (%u entries)\n",
+                "mssmbios: boot plan %s (%u entries)\n",
                 ApplyStatus == STATUS_SUCCESS ? "applied" : "rejected",
                 (unsigned int)Ext->PatchCount);
             ExFreePoolWithTag(RegPlan, SPOOF_SMBIOS_TAG);
         } else if (Status != STATUS_OBJECT_NAME_NOT_FOUND) {
             DbgPrintEx(78, 0,
-                "Spoofer SMBIOS: PatchPlan read failed 0x%08X\n",
+                "mssmbios: PatchPlan read failed 0x%08X\n",
                 (unsigned int)Status);
         }
         /* STATUS_OBJECT_NAME_NOT_FOUND = no plan yet; nothing to do. */
     }
 
     DbgPrintEx(78, 0,
-        "Spoofer SMBIOS driver: loaded v%u (table=%p len=%u patched=%u)\n",
+        "mssmbios: loaded v%u (table=%p len=%u patched=%u)\n",
         (unsigned int)SPOOF_SMBIOS_DRIVER_VERSION, (void *)Ext->TableBase,
         (unsigned int)Ext->TableLength, (unsigned int)Ext->Patched);
     return STATUS_SUCCESS;

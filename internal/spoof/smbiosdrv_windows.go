@@ -24,17 +24,24 @@ import (
 // smbiosDrvSys is the production SMBIOS kernel driver, built by
 // scripts/builddrv.sh (zig-cc pipeline + cmd/fiximport) and committed so a
 // plain `go build` always has it. It is installed to
-// %SystemRoot%\System32\drivers\SpooferSmbios.sys on demand by planSmbios.
+// %SystemRoot%\System32\drivers\mssmbios.sys on demand by planSmbios.
 //
-//go:embed embed/SpooferSmbios.sys
+// The driver is named mssmbios, not anything with "spoofer" in it: boot-time
+// surfaces (service key, driver file, object-manager symlink) are what kernel
+// anti-cheats enumerate, and "MSSmBios" is the name Windows itself uses for
+// its System Management BIOS component (the MSSmBios_* GUIDs in wmidata.h)
+// with no stock service claiming it. The exe and state dir may say Spoofer;
+// the installed kernel components must not.
+//
+//go:embed embed/mssmbios.sys
 var smbiosDrvSys []byte
 
 const (
-	driverSvcName   = "SpooferSmbios"
-	driverLink      = `\\.\SpooferSmbios`
-	driverSvcKey    = `SYSTEM\CurrentControlSet\Services\SpooferSmbios`
+	driverSvcName   = "mssmbios"
+	driverLink      = `\\.\mssmbios`
+	driverSvcKey    = `SYSTEM\CurrentControlSet\Services\mssmbios`
 	driverPlanVal   = "PatchPlan"
-	driverSysRel    = `System32\drivers\SpooferSmbios.sys`
+	driverSysRel    = `System32\drivers\mssmbios.sys`
 	driverImagePath = `\SystemRoot\` + driverSysRel
 	// smbiosStatusMagic is 'SSTS' little-endian (driver/spoofdrv.c).
 	smbiosStatusMagic = 0x53545353
@@ -343,8 +350,12 @@ func writeServiceKey() error {
 		{name: "ErrorControl", kind: registry.DWORD, dword: 1},
 		{name: "Start", kind: registry.DWORD, dword: 0}, // SERVICE_BOOT_START
 		{name: "Tag", kind: registry.DWORD, dword: 1},
-		{name: "DisplayName", kind: registry.SZ, str: "Spoofer SMBIOS Spoofing"},
-		{name: "Description", kind: registry.SZ, str: "Patches SMBIOS tables in memory so every read path (WMI, GetSystemFirmwareTable, anti-cheat) sees the spoofed firmware identity. Installed by the Spoofer tool."},
+		// Boring Microsoft-style strings: the service key is enumerated at
+		// boot, and "Spoofer SMBIOS Spoofing" would advertise the whole
+		// operation in one glance. SMBIOS's formal name is System Management
+		// BIOS, which is exactly what this driver presents.
+		{name: "DisplayName", kind: registry.SZ, str: "Microsoft System Management BIOS"},
+		{name: "Description", kind: registry.SZ, str: "Provides access to System Management BIOS (SMBIOS) tables."},
 		{name: "ImagePath", kind: registry.SZ, str: driverImagePath},
 	}
 	for _, v := range vals {
@@ -416,7 +427,7 @@ func openService(scm syscall.Handle, access uint32) (syscall.Handle, error) {
 	return syscall.Handle(h), nil
 }
 
-// startDriverService starts the SpooferSmbios service. Already-running is
+// startDriverService starts the mssmbios service. Already-running is
 // success; the service was just created, so no arguments are passed.
 func startDriverService() error {
 	scm, err := openSCM()
@@ -790,7 +801,7 @@ func verifySmbiosDriver(st *State) ([]VerifyItem, []string) {
 	f, err := openSmbiosDriver()
 	if err != nil {
 		add("driver smbios", "missing", "driver loaded and patched", "driver not loaded",
-			"the SpooferSmbios service is not running; re-apply or start it")
+			"the mssmbios service is not running; re-apply or start it")
 		return items, warnings
 	}
 	defer f.Close()

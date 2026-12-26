@@ -130,19 +130,19 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path out | Out-Null
           zig cc -target x86_64-windows-gnu -c driver/spoofdrv.c -o out/spoofdrv.obj -Wall -Wextra -O2
-          zig cc -target x86_64-windows-gnu -shared -nostdlib '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/ntoskrnl.dll -o out/SpooferSmbios.sys
-          go run ./cmd/fiximport -in out/SpooferSmbios.sys -rename ntoskrnl.dll=ntoskrnl.exe
-          python scripts/pecheck.py out/SpooferSmbios.sys
-          # The exe embeds internal/spoof/embed/SpooferSmbios.sys. Overwrite it
+          zig cc -target x86_64-windows-gnu -shared -nostdlib '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/ntoskrnl.dll -o out/mssmbios.sys
+          go run ./cmd/fiximport -in out/mssmbios.sys -rename ntoskrnl.dll=ntoskrnl.exe
+          python scripts/pecheck.py out/mssmbios.sys
+          # The exe embeds internal/spoof/embed/mssmbios.sys. Overwrite it
           # with the image just built so the end-to-end run below exercises the
           # same bytes the loader validated; a committed embed that drifted
           # from driver/ shows up as a warning here.
-          $fresh = Get-FileHash out/SpooferSmbios.sys -Algorithm SHA256
-          $committed = "internal/spoof/embed/SpooferSmbios.sys"
+          $fresh = Get-FileHash out/mssmbios.sys -Algorithm SHA256
+          $committed = "internal/spoof/embed/mssmbios.sys"
           if ((Get-FileHash $committed -Algorithm SHA256).Hash -ne $fresh.Hash) {
             Write-Host "::warning::committed embed differs from the freshly built driver - rerun scripts/builddrv.sh and commit"
           }
-          Copy-Item -Force out/SpooferSmbios.sys $committed
+          Copy-Item -Force out/mssmbios.sys $committed
       - name: End-to-end production driver (spoofer auto/verify/restore)
         shell: pwsh
         run: |
@@ -151,10 +151,10 @@ jobs:
           ./out/spoofer.exe auto --seed 424242
           if ($LASTEXITCODE -ne 0) { throw "spoofer auto failed ($LASTEXITCODE)" }
           # The SCM must hold a running boot-start service after apply.
-          $svc = Get-CimInstance Win32_Service -Filter "Name='SpooferSmbios'"
-          if (-not $svc) { throw "SpooferSmbios service missing after apply" }
-          if ($svc.State -ne "Running") { throw "SpooferSmbios state after apply: $($svc.State)" }
-          if ($svc.StartMode -ne "Boot") { throw "SpooferSmbios StartMode after apply: $($svc.StartMode)" }
+          $svc = Get-CimInstance Win32_Service -Filter "Name='mssmbios'"
+          if (-not $svc) { throw "mssmbios service missing after apply" }
+          if ($svc.State -ne "Running") { throw "mssmbios state after apply: $($svc.State)" }
+          if ($svc.StartMode -ne "Boot") { throw "mssmbios StartMode after apply: $($svc.StartMode)" }
           # The exe's own verify pass reads the patched tables back through
           # the driver (status + boot plan + field-level read-back).
           ./out/spoofer.exe verify
@@ -181,9 +181,9 @@ jobs:
           # Restore must leave no driver artifact behind.
           ./out/spoofer.exe restore
           if ($LASTEXITCODE -ne 0) { throw "spoofer restore failed ($LASTEXITCODE)" }
-          $svc = Get-CimInstance Win32_Service -Filter "Name='SpooferSmbios'" -ErrorAction SilentlyContinue
-          if ($svc) { throw "SpooferSmbios service still present after restore (state $($svc.State))" }
-          if (Test-Path "$env:SystemRoot\System32\drivers\SpooferSmbios.sys") {
+          $svc = Get-CimInstance Win32_Service -Filter "Name='mssmbios'" -ErrorAction SilentlyContinue
+          if ($svc) { throw "mssmbios service still present after restore (state $($svc.State))" }
+          if (Test-Path "$env:SystemRoot\System32\drivers\mssmbios.sys") {
             throw "driver file still present after restore"
           }
           Write-Host "production driver end-to-end: PASS"
@@ -196,7 +196,7 @@ jobs:
           name: driver-artifacts
           path: |
             out/spoofdrv-test.sys
-            out/SpooferSmbios.sys
+            out/mssmbios.sys
             out/spoofdrv_test.obj
             out/spoofdrv.obj
             out/ntoskrnl.dll

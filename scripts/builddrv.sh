@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the production SMBIOS kernel driver (SpooferSmbios.sys) with the
+# Build the production SMBIOS kernel driver (mssmbios.sys) with the
 # zig-cc-only toolchain proven against real Windows (CI) and ReactOS loader
 # semantics. Output goes to internal/spoof/embed/ (go:embed target for the
 # .exe) unless a directory is given as $1.
@@ -51,9 +51,10 @@ mkdir -p out "$OUT"
   -Wall -Wextra -O2
 
 "$ZIG" cc -target x86_64-windows-gnu -shared -nostdlib \
-  '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/ntoskrnl.dll -o out/SpooferSmbios.sys
+  '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/ntoskrnl.dll -o out/mssmbios.sys
 
-"$GO" run ./cmd/fiximport -in out/SpooferSmbios.sys -rename ntoskrnl.dll=ntoskrnl.exe
+"$GO" run ./cmd/fiximport -in out/mssmbios.sys -rename ntoskrnl.dll=ntoskrnl.exe
 
-cp out/SpooferSmbios.sys "$OUT/SpooferSmbios.sys"
-echo "builddrv: built $OUT/SpooferSmbios.sys ($(wc -c < "$OUT/SpooferSmbios.sys") bytes)"
+cp out/mssmbios.sys "$OUT/mssmbios.sys"
+rm -f "$OUT/SpooferSmbios.sys"
+echo "builddrv: built $OUT/mssmbios.sys ($(wc -c < "$OUT/mssmbios.sys") bytes)"

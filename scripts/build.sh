@@ -7,7 +7,7 @@ mkdir -p dist
 
 # Regenerate the embedded SMBIOS kernel driver from driver/ source so release
 # binaries never ship a stale .sys. Zig is optional: without it the committed
-# internal/spoof/embed/SpooferSmbios.sys is embedded as-is (go build then works
+# internal/spoof/embed/mssmbios.sys is embedded as-is (go build then works
 # on any machine with only the Go toolchain).
 ZIG_BIN="${ZIG:-}"
 if [ -z "$ZIG_BIN" ]; then
@@ -23,12 +23,12 @@ if [ -n "$ZIG_BIN" ]; then
   echo "Rebuilding embedded SMBIOS kernel driver..."
   ZIG="$ZIG_BIN" scripts/builddrv.sh
   if command -v python3 >/dev/null 2>&1; then
-    python3 scripts/pecheck.py internal/spoof/embed/SpooferSmbios.sys
+    python3 scripts/pecheck.py internal/spoof/embed/mssmbios.sys
   else
     echo "warning: python3 not found; skipping pecheck on the rebuilt driver"
   fi
 else
-  echo "note: zig not found; embedding committed internal/spoof/embed/SpooferSmbios.sys"
+  echo "note: zig not found; embedding committed internal/spoof/embed/mssmbios.sys"
 fi
 
 VERSION="${VERSION:-dev}"
