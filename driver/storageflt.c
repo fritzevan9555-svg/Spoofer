@@ -738,8 +738,20 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
             if (off >= outLen || outLen - off < transfer) return;
             ptr = Sys + off;
         } else {
-            if (Irp->RequestorMode != KernelMode) return; /* user VA unsafe here */
-            ptr = (UCHAR *)(ULONG_PTR)FltU64(Sys + 0x18);
+            /* Direct I/O: the data buffer is described by the IRP's MDL. Map
+             * it to a system VA so it can be touched regardless of the
+             * requestor mode (a user buffer's VA is not valid in kernel space
+             * without the mapping). IRQL <= DISPATCH_LEVEL here, which is the
+             * max MmGetSystemAddressForMdlSafe allows. */
+            if (Irp->MdlAddress) {
+                ptr = (UCHAR *)MmGetSystemAddressForMdlSafe((PMDL_X64)Irp->MdlAddress, NormalPagePriority);
+            }
+            if (!ptr) {
+                /* No MDL or the mapping failed: fall back to the raw DataBuffer
+                 * pointer, but only when it is a kernel VA. */
+                if (Irp->RequestorMode != KernelMode) return;
+                ptr = (UCHAR *)(ULONG_PTR)FltU64(Sys + 0x18);
+            }
             if (!ptr) return;
         }
         if (Sys[0x24 + 1] & 1) {
@@ -779,8 +791,15 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
             if (off >= outLen || outLen - off < 512) return;
             ptr = Sys + off;
         } else {
-            if (Irp->RequestorMode != KernelMode) return;
-            ptr = (UCHAR *)(ULONG_PTR)FltU64(Sys + 0x18);
+            /* Direct I/O: map the IRP's MDL to a system VA (see the SCSI
+             * branch above for why a user VA cannot be touched directly). */
+            if (Irp->MdlAddress) {
+                ptr = (UCHAR *)MmGetSystemAddressForMdlSafe((PMDL_X64)Irp->MdlAddress, NormalPagePriority);
+            }
+            if (!ptr) {
+                if (Irp->RequestorMode != KernelMode) return;
+                ptr = (UCHAR *)(ULONG_PTR)FltU64(Sys + 0x18);
+            }
             if (!ptr) return;
         }
         RewriteAtaIdentify(Fdo, ptr, 512);

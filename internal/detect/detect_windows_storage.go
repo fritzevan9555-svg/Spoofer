@@ -351,6 +351,9 @@ func detectTPM(r *model.Report) {
 		Activated:       t.IsActivated_InitialValue,
 		Owned:           t.IsOwned_InitialValue,
 	}
+	// Win32_Tpm does not expose the firmware version; read the chip's
+	// FIRMWARE_VERSION properties through TBS (read-only).
+	fillTPMFirmwareVersion(r)
 }
 
 // ---- PCIe ----

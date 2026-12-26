@@ -112,6 +112,20 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	changes = append(changes, edidChangesList...)
 	warnings = append(warnings, edidWarnings...)
 
+	// The UEFI SecureBoot variable: Confirm-SecureBootUEFI reads the variable
+	// store directly, so the registry mirror above is not enough for tools
+	// that bypass the registry.
+	uefiChangesList, uefiWarnings := applySecureBootVar(report, st)
+	changes = append(changes, uefiChangesList...)
+	warnings = append(warnings, uefiWarnings...)
+
+	// TPM 2.0 NV indices: OEM provisioning blobs and platform strings live in
+	// the chip's NV, readable by any tool that talks TBS directly (WMI's
+	// Win32_Tpm only exposes a slice of it). Rewrite the spoofable ones.
+	tpmChangesList, tpmWarnings := applyTPMNVSpoof(report, st)
+	changes = append(changes, tpmChangesList...)
+	warnings = append(warnings, tpmWarnings...)
+
 	// MountedDevices holds the mount manager's volume database: volume-GUID
 	// symbolic links and per-volume unique-id blobs (MBR disk signature +
 	// partition offset, or GPT partition GUID). Boot-time anti-cheat and disk
@@ -230,6 +244,17 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 	for _, rec := range planEDIDSpoof(enumerateEDIDValues(), report.Displays) {
 		describe(Change{Target: "registry", Key: rec.KeyPath, Type: "BINARY", New: rec.EDID})
 	}
+
+	// UEFI SecureBoot variable: read the variable store, report the write
+	// Apply would make. Nothing is written and nothing is recorded.
+	uefiDryChanges, uefiDryWarnings := dryRunSecureBootVar(report)
+	changes = append(changes, uefiDryChanges...)
+	warnings = append(warnings, uefiDryWarnings...)
+
+	// TPM NV: same scan and seed as apply, reported instead of written.
+	tpmDryChanges, tpmDryWarnings := dryRunTPMNV(report)
+	changes = append(changes, tpmDryChanges...)
+	warnings = append(warnings, tpmDryWarnings...)
 
 	// MountedDevices: the planner is pure, so running it against the current
 	// enumeration reproduces apply's plan exactly. The value names contain
@@ -377,6 +402,14 @@ func (b *windowsBackend) Restore(st *State) ([]Change, []string, error) {
 	drvChangesList, drvWarnings := restoreSmbiosDriver(st, true)
 	changes = append(changes, drvChangesList...)
 	warnings = append(warnings, drvWarnings...)
+	// The UEFI SecureBoot variable is reverted from its persisted record.
+	uefiChangesList, uefiWarnings := restoreUEFIVar(st)
+	changes = append(changes, uefiChangesList...)
+	warnings = append(warnings, uefiWarnings...)
+	// The TPM NV rewrites are reverted from their persisted originals.
+	tpmChangesList, tpmWarnings := restoreTPMNVSpoof(st)
+	changes = append(changes, tpmChangesList...)
+	warnings = append(warnings, tpmWarnings...)
 	broadcastEnvChange()
 	return changes, warnings, nil
 }
@@ -563,6 +596,16 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 	edidItems, edidWarnings := verifyEDIDSpoof(st)
 	items = append(items, edidItems...)
 	warnings = append(warnings, edidWarnings...)
+
+	// UEFI SecureBoot variable: read the variable store back. The record is
+	// empty on older state files and on systems where the write was skipped.
+	items = append(items, verifySecureBootVar(st)...)
+
+	// TPM NV: read every recorded index back. Empty on older state files and
+	// on machines where nothing was spoofable.
+	tpmItems, tpmWarnings := verifyTPMNVSpoof(st)
+	items = append(items, tpmItems...)
+	warnings = append(warnings, tpmWarnings...)
 
 	// Disk identity rewrites (storage filter): ok after the filter attaches at
 	// boot, skipped (reboot required) before it.

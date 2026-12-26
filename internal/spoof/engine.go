@@ -14,7 +14,7 @@ import (
 
 // Change records one modification made while applying a profile.
 type Change struct {
-	Target string `json:"target"` // registry | env | state
+	Target string `json:"target"` // registry | env | uefi | disksig | gpt | volume | driver | state
 	Key    string `json:"key"`
 	Type   string `json:"type,omitempty"` // SZ | DWORD | MULTI | BINARY (hex); empty = SZ
 	Old    string `json:"old,omitempty"`
@@ -72,6 +72,18 @@ type State struct {
 	// EnumDiskRenamed records the PnP disk instance keys renamed so their
 	// path carries the spoofed serial instead of the real one.
 	EnumDiskRenamed []EnumDiskRenameRecord `json:"enumDiskRenamed,omitempty"`
+	// SecureBootVar records the UEFI SecureBoot variable write (original value
+	// and attributes), so restore can put the original back and verify can
+	// read the variable back. Nil on state files created before UEFI variable
+	// spoofing existed, on legacy-BIOS systems, and where the write was
+	// skipped (BitLocker PCR7 risk, firmware refusing runtime writes).
+	SecureBootVar *UEFIVarRecord `json:"secureBootVar,omitempty"`
+	// TPMNVSpoofed records the TPM 2.0 NV index rewrites (index -> original
+	// and spoofed bytes, hex), so restore can write the originals back and
+	// verify can read the spoofed bytes back. Empty on state files created
+	// before TPM NV spoofing existed, on machines without a TPM 2.0, and when
+	// no NV index passed the spoofability filters.
+	TPMNVSpoofed []TPMNVRewriteRecord `json:"tpmNVSpoofed,omitempty"`
 }
 
 // Engine applies and restores spoof profiles.

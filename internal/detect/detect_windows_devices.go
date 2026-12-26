@@ -35,6 +35,12 @@ func detectNetwork(r *model.Report) {
 	if err := wmi.Query("SELECT * FROM Win32_NetworkAdapter", &adapters); err != nil {
 		return
 	}
+	// Adapters whose device-class key carries an explicit NetworkAddress
+	// override. NDIS 6.x has no OID for the burned-in address, so the only way
+	// to tell a burned-in MAC from an override is to check the registry: with
+	// an override, the MAC WMI reports *is* the override and the burned-in
+	// address is not observable.
+	overrides := networkAddressOverrides()
 	for _, a := range adapters {
 		if !a.PhysicalAdapter {
 			continue
@@ -53,16 +59,60 @@ func detectNetwork(r *model.Report) {
 		if a.NetConnectionStatus == 2 {
 			status = "Up"
 		}
+		mac := normalizeMAC(a.MACAddress)
+		// PermanentMAC is the burned-in address. Without an override the current
+		// MAC *is* the burned-in one; with one, leave it empty rather than
+		// mislabel the override as burned-in (primaryNodeMAC then falls back to
+		// the current MAC, which is the best available).
+		permMAC := mac
+		if overrides[strings.ToUpper(strings.TrimSpace(a.GUID))] {
+			permMAC = ""
+		}
 		r.Network.Adapters = append(r.Network.Adapters, model.Adapter{
 			Name:          clean(a.Name),
 			AdapterType:   atype,
 			Manufacturer:  clean(a.Manufacturer),
 			GUID:          strings.TrimSpace(a.GUID),
-			MAC:           normalizeMAC(a.MACAddress),
+			MAC:           mac,
+			PermanentMAC:  permMAC,
 			LinkSpeedMbps: int(a.Speed / 1000000),
 			Status:        status,
 		})
 	}
+}
+
+// networkAddressOverrides returns the set of adapter GUIDs (NetCfgInstanceId)
+// whose network device-class key carries an explicit NetworkAddress override.
+// An empty set means every adapter reports its burned-in address.
+func networkAddressOverrides() map[string]bool {
+	out := map[string]bool{}
+	const classGUID = `{4d36e972-e325-11ce-bfc1-08002be10318}`
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Class\`+classGUID, registry.ENUMERATE_SUB_KEYS|registry.QUERY_VALUE)
+	if err != nil {
+		return out
+	}
+	defer k.Close()
+	subs, err := k.ReadSubKeyNames(-1)
+	if err != nil {
+		return out
+	}
+	for _, sub := range subs {
+		if len(sub) != 4 || !strings.HasPrefix(sub, "0") {
+			continue
+		}
+		sk, err := registry.OpenKey(k, sub, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		guid, _, err := sk.GetStringValue("NetCfgInstanceId")
+		if err == nil {
+			if _, _, err2 := sk.GetStringValue("NetworkAddress"); err2 == nil {
+				out[strings.ToUpper(strings.TrimSpace(guid))] = true
+			}
+		}
+		sk.Close()
+	}
+	return out
 }
 
 func normalizeMAC(s string) string {

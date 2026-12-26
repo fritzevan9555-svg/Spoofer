@@ -53,6 +53,9 @@ long __cdecl MmMapIoSpace(unsigned long long PhysBase, unsigned long long Number
 extern void __cdecl MmUnmapIoSpace(void *BaseAddress, unsigned long long NumberOfBytes);
 void __cdecl MmUnmapIoSpace(void *BaseAddress, unsigned long long NumberOfBytes) {}
 
+extern void *__cdecl MmGetSystemAddressForMdlSafe(void *Mdl, unsigned long Priority);
+void *__cdecl MmGetSystemAddressForMdlSafe(void *Mdl, unsigned long Priority) { return 0; }
+
 extern long __cdecl IoCreateDevice(void *DriverObject, unsigned long DeviceExtensionSize,
     const void *DeviceName, unsigned long DeviceType, unsigned long DeviceCharacteristics,
     unsigned long Exclusive, void **DeviceObject);

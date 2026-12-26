@@ -1,0 +1,343 @@
+package tpm
+
+import (
+	"encoding/binary"
+	"testing"
+)
+
+func TestBuildGetCapabilityFixed(t *testing.T) {
+	cmd := BuildGetCapabilityFixed()
+	// header 10 + cap 4 + property 4 + count 4 + moreData 1 = 23.
+	if len(cmd) != 23 {
+		t.Fatalf("command length %d, want 23", len(cmd))
+	}
+	if got := binary.BigEndian.Uint16(cmd[0:2]); got != stNoSessions {
+		t.Fatalf("tag %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[2:6]); got != uint32(len(cmd)) {
+		t.Fatalf("size field %d != actual %d", got, len(cmd))
+	}
+	if got := binary.BigEndian.Uint32(cmd[6:10]); got != ccGetCapability {
+		t.Fatalf("code %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[10:14]); got != capTPMProperties {
+		t.Fatalf("capability %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[14:18]); got != ptFamilyIndicator {
+		t.Fatalf("property %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[18:22]); got != fixedPropCount {
+		t.Fatalf("count %d", got)
+	}
+	if cmd[22] != 0 {
+		t.Fatalf("moreData should be 0")
+	}
+}
+
+func TestParseHeaderNoSessions(t *testing.T) {
+	resp := []byte{
+		0x80, 0x01, // tag
+		0x00, 0x00, 0x00, 0x0A, // size
+		0x00, 0x00, 0x00, 0x00, // RC_SUCCESS
+	}
+	code, off, _, err := ParseHeader(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != RcSuccess || off != 10 {
+		t.Fatalf("code=%#x off=%d", code, off)
+	}
+}
+
+func TestParseHeaderSessions(t *testing.T) {
+	// ST_SESSIONS response: u32 parameter-area length at offset 10 (our
+	// commands produce no response handles), then the parameters, then any
+	// trailing auth-response entries.
+	resp := []byte{
+		0x80, 0x02,
+		0x00, 0x00, 0x00, 0x14,
+		0x00, 0x00, 0x00, 0x00, // RC
+		0x00, 0x00, 0x00, 0x04, // parameter-area length
+		0xAA, 0xBB, 0xCC, 0xDD, // params
+		0x00, 0x00, // trailing auth response (callers ignore it)
+	}
+	code, off, paramLen, err := ParseHeader(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != RcSuccess || off != 14 || paramLen != 4 {
+		t.Fatalf("code=%#x off=%d paramLen=%d", code, off, paramLen)
+	}
+	if resp[off] != 0xAA {
+		t.Fatal("payload not found at expected offset")
+	}
+	// Out-of-range parameter length errors.
+	bad := []byte{
+		0x80, 0x02,
+		0x00, 0x00, 0x00, 0x0E,
+		0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0xFF, 0xFF, // length 65535 > buffer
+		0xAA,
+	}
+	if _, _, _, err := ParseHeader(bad); err == nil {
+		t.Fatal("out-of-range parameter length should error")
+	}
+}
+
+func TestParseHeaderTruncated(t *testing.T) {
+	if _, _, _, err := ParseHeader([]byte{0x80, 0x01}); err == nil {
+		t.Fatal("short header should error")
+	}
+	bad := []byte{0x12, 0x34, 0, 0, 0, 10, 0, 0, 0, 0}
+	if _, _, _, err := ParseHeader(bad); err == nil {
+		t.Fatal("bad tag should error")
+	}
+}
+
+func TestParseTaggedProperties(t *testing.T) {
+	// count=2, two entries.
+	body := []byte{
+		0x00, 0x00, 0x00, 0x02,
+		0x00, 0x00, 0x01, 0x0B, 0x07, 0x02, 0x00, 0x1E, // 0x10B = 0x0702001E
+		0x00, 0x00, 0x01, 0x0C, 0x00, 0x00, 0x00, 0x05, // 0x10C = 5
+	}
+	props, err := ParseTaggedProperties(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(props) != 2 {
+		t.Fatalf("count %d", len(props))
+	}
+	if props[0].Property != ptFirmwareVersion1 || props[0].Value != 0x0702001E {
+		t.Fatalf("first prop %#x/%#x", props[0].Property, props[0].Value)
+	}
+	if props[1].Property != ptFirmwareVersion2 || props[1].Value != 5 {
+		t.Fatalf("second prop %#x/%#x", props[1].Property, props[1].Value)
+	}
+	if _, err := ParseTaggedProperties([]byte{0, 0, 0, 9}); err == nil {
+		t.Fatal("count out of range should error")
+	}
+}
+
+func TestParseNVPublic(t *testing.T) {
+	// TPMS_NV_PUBLIC: index 0x01400000, sha256, attrs, no policy, size 16.
+	public := []byte{
+		0x01, 0x40, 0x00, 0x00, // nvIndex
+		0x00, 0x0B, // nameAlg sha256
+		0x20, 0x00, 0x00, 0x72, // attributes: WRITTEN + ownerwrite/ppread...
+		0x00, 0x00, // authPolicy size 0
+		0x00, 0x10, // dataSize 16
+	}
+	blob := append([]byte{0x00, byte(len(public))}, public...)
+	p, err := ParseNVPublic(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Index != 0x01400000 || p.NameAlg != AlgSHA256 || p.DataSize != 16 || p.PolicyLen != 0 {
+		t.Fatalf("decoded %#v", p)
+	}
+	if p.Attributes&NvWritten == 0 {
+		t.Fatal("WRITTEN bit not decoded")
+	}
+	// With a policy.
+	public2 := []byte{
+		0x01, 0x40, 0x00, 0x01,
+		0x00, 0x0B,
+		0x20, 0x00, 0x00, 0x72,
+		0x00, 0x04, 0xDE, 0xAD, 0xBE, 0xEF, // policy len 4
+		0x00, 0x08,
+	}
+	blob2 := append([]byte{0x00, byte(len(public2))}, public2...)
+	p2, err := ParseNVPublic(blob2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.PolicyLen != 4 || p2.DataSize != 8 {
+		t.Fatalf("policy decode %#v", p2)
+	}
+	// Truncated.
+	if _, err := ParseNVPublic([]byte{0x00, 0x20, 0x01}); err == nil {
+		t.Fatal("truncated blob should error")
+	}
+}
+
+func TestParseNVReadBody(t *testing.T) {
+	// ParseHeader has already skipped the response auth area, so the body
+	// is the bare TPM2B: size 3 + "ABC".
+	body := []byte{
+		0x00, 0x03, 0x41, 0x42, 0x43,
+	}
+	data, err := ParseNVReadBody(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "ABC" {
+		t.Fatalf("data %q", data)
+	}
+	// Single byte.
+	body2 := []byte{
+		0x00, 0x01, 0xFF,
+	}
+	data2, err := ParseNVReadBody(body2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data2) != 1 || data2[0] != 0xFF {
+		t.Fatalf("data2 %v", data2)
+	}
+	// Empty blob.
+	data3, err := ParseNVReadBody([]byte{0x00, 0x00})
+	if err != nil || len(data3) != 0 {
+		t.Fatalf("empty blob: %v %v", data3, err)
+	}
+	// Truncated and over-long sizes error.
+	if _, err := ParseNVReadBody([]byte{0x00, 0x05, 0x01}); err == nil {
+		t.Fatal("truncated blob should error")
+	}
+	if _, err := ParseNVReadBody([]byte{0x00}); err == nil {
+		t.Fatal("missing size field should error")
+	}
+}
+
+func TestBuildNVWriteAuthLayout(t *testing.T) {
+	cmd := BuildNVWriteAuth(RhOwner, 0x01400000, []byte{1, 2, 3}, 0)
+	// header 10 + authHandle 4 + nvIndex 4 + data TPM2B (2+3) + offset 2 +
+	// authorizationSize 4 (value 9) + session 9 = 38
+	if len(cmd) != 38 {
+		t.Fatalf("len %d, want 38", len(cmd))
+	}
+	if got := binary.BigEndian.Uint16(cmd[0:2]); got != stSessions {
+		t.Fatalf("tag %#x, want TPM_ST_SESSIONS", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[2:6]); got != uint32(len(cmd)) {
+		t.Fatalf("size field %d != actual %d", got, len(cmd))
+	}
+	if got := binary.BigEndian.Uint32(cmd[10:14]); got != RhOwner {
+		t.Fatalf("auth handle %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[14:18]); got != 0x01400000 {
+		t.Fatalf("nv index %#x", got)
+	}
+	if got := binary.BigEndian.Uint16(cmd[18:20]); got != 3 {
+		t.Fatalf("data size %d", got)
+	}
+	if string(cmd[20:23]) != "\x01\x02\x03" {
+		t.Fatalf("data %v", cmd[20:23])
+	}
+	if got := binary.BigEndian.Uint16(cmd[23:25]); got != 0 {
+		t.Fatalf("offset %d", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[25:29]); got != 9 {
+		t.Fatalf("auth area size %d, want 9 (session entries only)", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[29:33]); got != rsPW {
+		t.Fatalf("session handle %#x", got)
+	}
+	if got := binary.BigEndian.Uint16(cmd[33:35]); got != 0 {
+		t.Fatalf("nonce size %d", got)
+	}
+	if cmd[35] != sessAttrs {
+		t.Fatalf("session attrs %#x", cmd[35])
+	}
+	if got := binary.BigEndian.Uint16(cmd[36:38]); got != 0 {
+		t.Fatalf("hmac size %d", got)
+	}
+	// No-auth variant: no authorization area at all — the parameters end the
+	// command and the tag stays TPM_ST_NO_SESSIONS.
+	cmd2 := BuildNVWrite(RhOwner, 0x01400000, []byte{1, 2, 3}, 0)
+	if len(cmd2) != 25 {
+		t.Fatalf("no-auth len %d, want 25", len(cmd2))
+	}
+	if got := binary.BigEndian.Uint16(cmd2[0:2]); got != stNoSessions {
+		t.Fatalf("no-auth tag %#x, want TPM_ST_NO_SESSIONS", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd2[2:6]); got != uint32(len(cmd2)) {
+		t.Fatalf("no-auth size field %d != actual %d", got, len(cmd2))
+	}
+	if got := binary.BigEndian.Uint16(cmd2[23:25]); got != 0 {
+		t.Fatalf("no-auth offset %d", got)
+	}
+}
+
+func TestBuildNVReadLayout(t *testing.T) {
+	cmd := BuildNVRead(RhOwner, 0x01400000, 16, 0)
+	// header 10 + authHandle 4 + nvIndex 4 + size 2 + offset 2 = 22, no
+	// authorization area under TPM_ST_NO_SESSIONS.
+	if len(cmd) != 22 {
+		t.Fatalf("len %d, want 22", len(cmd))
+	}
+	if got := binary.BigEndian.Uint16(cmd[0:2]); got != stNoSessions {
+		t.Fatalf("tag %#x, want TPM_ST_NO_SESSIONS", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[2:6]); got != uint32(len(cmd)) {
+		t.Fatalf("size field %d != actual %d", got, len(cmd))
+	}
+	if got := binary.BigEndian.Uint32(cmd[10:14]); got != RhOwner {
+		t.Fatalf("auth handle %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[14:18]); got != 0x01400000 {
+		t.Fatalf("nv index %#x", got)
+	}
+	if got := binary.BigEndian.Uint16(cmd[18:20]); got != 16 {
+		t.Fatalf("size %d", got)
+	}
+	if got := binary.BigEndian.Uint16(cmd[20:22]); got != 0 {
+		t.Fatalf("offset %d", got)
+	}
+	// Session variant: 35 bytes — authorization area (field value 9 + the
+	// 9-byte empty session) trails the parameters under TPM_ST_SESSIONS.
+	cmd2 := BuildNVReadAuth(RhOwner, 0x01400000, 16, 0)
+	if len(cmd2) != 35 {
+		t.Fatalf("auth len %d, want 35", len(cmd2))
+	}
+	if got := binary.BigEndian.Uint16(cmd2[0:2]); got != stSessions {
+		t.Fatalf("auth tag %#x, want TPM_ST_SESSIONS", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd2[2:6]); got != uint32(len(cmd2)) {
+		t.Fatalf("auth size field %d != actual %d", got, len(cmd2))
+	}
+	if got := binary.BigEndian.Uint32(cmd2[22:26]); got != 9 {
+		t.Fatalf("auth area size %d, want 9 (session entries only)", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd2[26:30]); got != rsPW {
+		t.Fatalf("session handle %#x", got)
+	}
+	if cmd2[32] != sessAttrs {
+		t.Fatalf("session attrs %#x", cmd2[32])
+	}
+}
+
+func TestFirmwareVersion(t *testing.T) {
+	// 7.85.4352.0: v1 = (7<<16)|85, v2 = (4352<<16)|0.
+	props := []TaggedProperty{
+		{Property: ptFirmwareVersion1, Value: 0x00070055},
+		{Property: ptFirmwareVersion2, Value: 0x11000000},
+	}
+	got, ok := FirmwareVersion(props)
+	if !ok {
+		t.Fatal("expected a version")
+	}
+	if got != "7.85.4352.0" {
+		t.Fatalf("got %q", got)
+	}
+	// Only v1 present still formats.
+	got, ok = FirmwareVersion([]TaggedProperty{{Property: ptFirmwareVersion1, Value: 0x00020003}})
+	if !ok || got != "2.3.0.0" {
+		t.Fatalf("got %q ok=%v", got, ok)
+	}
+	// Both zero -> false.
+	if _, ok := FirmwareVersion([]TaggedProperty{
+		{Property: ptFirmwareVersion1, Value: 0},
+		{Property: ptFirmwareVersion2, Value: 0},
+	}); ok {
+		t.Fatal("all-zero version should report false")
+	}
+	// Absent -> false.
+	if _, ok := FirmwareVersion(nil); ok {
+		t.Fatal("absent version should report false")
+	}
+	// Unrelated properties ignored.
+	if _, ok := FirmwareVersion([]TaggedProperty{{Property: ptLevel, Value: 0}}); ok {
+		t.Fatal("unrelated props should report false")
+	}
+}

@@ -442,6 +442,29 @@ typedef struct _FILE_OBJECT_X64 {
     PVOID _pad2[8];
 } FILE_OBJECT_X64;
 
+/* ---- MDL (x64 layout, transcribed from the real WDK sdk wdm.h) ----
+ * Next(8) Size(2) MdlFlags(2) pad(4) Process(8) MappedSystemVa(8) StartVa(8)
+ * ByteCount(4) ByteOffset(4) => sizeof(MDL)=0x30, MappedSystemVa @0x18.
+ * Only MappedSystemVa/ByteOffset/ByteCount are meaningful to a filter; the
+ * rest is opaque. The static asserts below pin the layout. */
+typedef struct _MDL_X64 {
+    struct _MDL_X64 *Next;  /* 0x00 */
+    CSHORT Size;            /* 0x08 */
+    CSHORT MdlFlags;        /* 0x0A (WDK: UCHAR MdlFlags + pad) */
+    VOID *Process;          /* 0x10 (struct _EPROCESS *) */
+    PVOID MappedSystemVa;   /* 0x18 */
+    PVOID StartVa;          /* 0x20 */
+    ULONG ByteCount;        /* 0x28 */
+    ULONG ByteOffset;       /* 0x2C */
+} MDL_X64, *PMDL_X64;
+
+/* MM_PAGE_PRIORITY (wdm.h): the mapping-failure tolerance for
+ * MmGetSystemAddressForMdlSafe. NormalPagePriority is the conventional
+ * choice for non-critical local-filesystem requests. */
+#define LowPagePriority    0
+#define NormalPagePriority 16
+#define HighPagePriority   32
+
 /* ---- DRIVER_OBJECT (x64 layout, from ReactOS iotypes.h) ----
  * Type(2) Size(2) DeviceObject(8) Flags(4) pad(4) DriverStart(8)
  * DriverSize(4) pad(4) DriverSection(8) DriverExtension(8)
@@ -577,6 +600,9 @@ extern VOID KeStallExecutionProcessor(ULONG Microseconds);
 extern PVOID MmMapIoSpace(PHYSICAL_ADDRESS PhysicalAddress,
     ULONG_PTR NumberOfBytes, int CacheType);
 extern VOID MmUnmapIoSpace(PVOID BaseAddress, ULONG_PTR NumberOfBytes);
+/* Returns a system VA for an MDL, mapping it if needed; NULL on failure.
+ * IRQL <= DISPATCH_LEVEL (safe from an IRP completion routine). */
+extern PVOID MmGetSystemAddressForMdlSafe(PMDL_X64 Mdl, ULONG Priority);
 
 /* ---- static asserts: pin the x64 layouts we depend on ----
  * All values verified against the real Windows WDK (zig's bundled
@@ -642,6 +668,11 @@ typedef char ntddk_min_assert_queryid_off[
     (__builtin_offsetof(IO_STACK_LOCATION_X64, Parameters.QueryId.IdType) == 0x08) ? 1 : -1];
 typedef char ntddk_min_assert_isl_completion_off[
     (__builtin_offsetof(IO_STACK_LOCATION_X64, CompletionRoutine) == 0x38) ? 1 : -1];
+typedef char ntddk_min_assert_mdl_size[(sizeof(MDL_X64) == 0x30) ? 1 : -1];
+typedef char ntddk_min_assert_mdl_mappedva[
+    (__builtin_offsetof(MDL_X64, MappedSystemVa) == 0x18) ? 1 : -1];
+typedef char ntddk_min_assert_mdl_bytecount[
+    (__builtin_offsetof(MDL_X64, ByteCount) == 0x28) ? 1 : -1];
 
 /* ---- Plug and Play minor function codes ---- */
 #define IRP_MN_START_DEVICE            0x00

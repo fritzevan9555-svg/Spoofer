@@ -83,9 +83,10 @@ func FingerprintRegistryChanges(r *model.Report) []Change {
 	}
 
 	// Secure Boot registry mirror. Confirm-SecureBootUEFI reads the UEFI
-	// variable directly, but the registry copy is what policies and a number
-	// of fingerprinting tools read; keep it consistent with the spoofed BIOS.
-	if strings.EqualFold(r.BIOS.FirmwareType, "UEFI") || r.BIOS.SecureBoot {
+	// variable directly (see applySecureBootVar), but the registry copy is
+	// what policies and a number of fingerprinting tools read; keep it
+	// consistent with the spoofed BIOS.
+	if isUEFIFirmware(r) || r.BIOS.SecureBoot {
 		v := "0"
 		if r.BIOS.SecureBoot {
 			v = "1"
