@@ -58,12 +58,23 @@ type State struct {
 	// can read them back. Empty on state files created before GPT spoofing
 	// existed.
 	GptSpoofed []GptRecord `json:"gptSpoofed,omitempty"`
+	// SmbiosDriver records the in-memory SMBIOS table patches the kernel
+	// driver applied, so verify can read the patched tables back and restore
+	// can revert them and remove the boot plan. Nil on state files created
+	// before driver spoofing existed, and on systems where the driver could
+	// not be installed (registry-only mode).
+	SmbiosDriver *SmbiosDriverRecord `json:"smbiosDriver,omitempty"`
 }
 
 // Engine applies and restores spoof profiles.
 type Engine struct {
 	StateDir string
-	backend  Backend
+	// SkipSmbiosDriver disables the optional kernel-driver SMBIOS patches
+	// (registry-only mode). The driver is used by default on Windows; this
+	// escape hatch exists for debugging and for hosts where an extra
+	// boot-start service is unwanted.
+	SkipSmbiosDriver bool
+	backend          Backend
 }
 
 // NewEngine creates an engine using the platform backend.
@@ -143,6 +154,13 @@ func (e *Engine) DryRun(realReport *model.Report, p *Profile) (*ApplyResult, err
 		changes = append(changes, enumChangesList...)
 		warnings = append(warnings, enumWarnings...)
 	}
+	// The SMBIOS driver planner runs read-only (write=false, nil state): the
+	// table comes from the firmware-table API, nothing is installed or written.
+	if sp, ok := e.backend.(smbiosPlanner); ok && !e.SkipSmbiosDriver {
+		smbiosChangesList, smbiosWarnings := sp.planSmbios(spoofed, nil, false)
+		changes = append(changes, smbiosChangesList...)
+		warnings = append(warnings, smbiosWarnings...)
+	}
 	// Env changes go through a throwaway state: DryRun must not record.
 	envChanges := spoofEnv(spoofed, &State{EnvVars: map[string]string{}})
 	changes = append(changes, envChanges...)
@@ -193,6 +211,17 @@ func (e *Engine) Apply(realReport *model.Report, p *Profile) (*ApplyResult, erro
 		enumChangesList, enumWarnings := ep.planEnum(realReport, spoofed, st, true)
 		result.Changes = append(result.Changes, enumChangesList...)
 		result.Warnings = append(result.Warnings, enumWarnings...)
+	}
+
+	// 1c. SMBIOS table patches through the optional kernel driver: install
+	// and start it on demand, persist the boot plan in the service key, and
+	// patch the live tables so WMI/firmware-table/anti-cheat readers all see
+	// the spoofed firmware identity. Backends without the driver (or hosts
+	// where it cannot load) report a warning and keep registry-only spoofing.
+	if sp, ok := e.backend.(smbiosPlanner); ok && !e.SkipSmbiosDriver {
+		smbiosChangesList, smbiosWarnings := sp.planSmbios(spoofed, st, true)
+		result.Changes = append(result.Changes, smbiosChangesList...)
+		result.Warnings = append(result.Warnings, smbiosWarnings...)
 	}
 
 	// 2. Environment variables.

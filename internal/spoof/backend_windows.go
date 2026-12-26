@@ -331,6 +331,12 @@ func (b *windowsBackend) Restore(st *State) ([]Change, []string, error) {
 	gptChangesList, gptWarnings := restoreGPTSpoof(st)
 	changes = append(changes, gptChangesList...)
 	warnings = append(warnings, gptWarnings...)
+	// The SMBIOS driver spoof is reverted from its persisted record: RESTORE
+	// the live tables, delete the boot plan, and uninstall the driver so a
+	// restored machine carries no driver artifact at all.
+	drvChangesList, drvWarnings := restoreSmbiosDriver(st, true)
+	changes = append(changes, drvChangesList...)
+	warnings = append(warnings, drvWarnings...)
 	broadcastEnvChange()
 	return changes, warnings, nil
 }
@@ -569,6 +575,14 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 		item.Status = "ok"
 		items = append(items, item)
 	}
+
+	// SMBIOS driver: the in-memory table patches were persisted in state at
+	// apply time; nil on older state files and on hosts running registry-only.
+	// Read the live tables back through the driver.
+	drvItems, drvWarnings := verifySmbiosDriver(st)
+	items = append(items, drvItems...)
+	warnings = append(warnings, drvWarnings...)
+
 	return items, warnings
 }
 

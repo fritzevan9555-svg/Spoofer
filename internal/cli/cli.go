@@ -175,6 +175,7 @@ func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	style := fs.String("style", "", "random style: gaming, workstation, budget, server, laptop, home-lab")
 	seed := fs.Int64("seed", 0, "random seed (0 = random)")
 	name := fs.String("name", "", "override profile name")
+	noSmbios := fs.Bool("no-smbios", false, "skip the kernel-driver SMBIOS patches (registry-only mode)")
 	fs.Parse(restArgs())
 
 	if !requireAdmin(stderr) {
@@ -202,6 +203,7 @@ func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "engine: %v\n", err)
 		return 1
 	}
+	engine.SkipSmbiosDriver = *noSmbios
 	fmt.Fprintf(stdout, "Applying profile %q...\n", p.Name)
 	result, err := engine.Apply(real, p)
 	if err != nil {
@@ -273,6 +275,7 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	save := fs.String("save", "", "save the resulting profile to this path")
 	name := fs.String("name", "", "override profile name")
 	dryRun := fs.Bool("dry-run", false, "show changes without applying (implies no --apply)")
+	noSmbios := fs.Bool("no-smbios", false, "skip the kernel-driver SMBIOS patches (registry-only mode)")
 	fs.Parse(restArgs())
 
 	var p *spoof.Profile
@@ -327,6 +330,7 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "engine: %v\n", err)
 			return 1
 		}
+		engine.SkipSmbiosDriver = *noSmbios
 		result, err := engine.DryRun(real, p)
 		if err != nil {
 			fmt.Fprintf(stderr, "dry-run: %v\n", err)
@@ -363,6 +367,7 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "engine: %v\n", err)
 		return 1
 	}
+	engine.SkipSmbiosDriver = *noSmbios
 	result, err := engine.Apply(real, p)
 	if err != nil {
 		fmt.Fprintf(stderr, "apply: %v\n", err)

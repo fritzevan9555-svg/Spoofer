@@ -118,6 +118,75 @@ jobs:
         run: |
           go build -o out/drvtest.exe ./cmd/drvtest
           ./out/drvtest.exe -sys out/spoofdrv-test.sys
+
+      # ---- Production SMBIOS driver: the exact image the exe embeds ----
+      # Same zig pipeline as scripts/builddrv.sh (stub ntoskrnl.dll is already
+      # built above), so the production .sys gets the same real-loader proof
+      # the test driver got, plus an end-to-end run of the Go integration
+      # (install -> load -> READTABLE/APPLY -> verify read-back -> restore ->
+      # uninstall) through spoofer.exe itself.
+      - name: Build production driver (zig cc, no WDK)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          zig cc -target x86_64-windows-gnu -c driver/spoofdrv.c -o out/spoofdrv.obj -Wall -Wextra -O2
+          zig cc -target x86_64-windows-gnu -shared -nostdlib '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/ntoskrnl.dll -o out/SpooferSmbios.sys
+          go run ./cmd/fiximport -in out/SpooferSmbios.sys -rename ntoskrnl.dll=ntoskrnl.exe
+          python scripts/pecheck.py out/SpooferSmbios.sys
+          # The exe embeds internal/spoof/embed/SpooferSmbios.sys. Overwrite it
+          # with the image just built so the end-to-end run below exercises the
+          # same bytes the loader validated; a committed embed that drifted
+          # from driver/ shows up as a warning here.
+          $fresh = Get-FileHash out/SpooferSmbios.sys -Algorithm SHA256
+          $committed = "internal/spoof/embed/SpooferSmbios.sys"
+          if ((Get-FileHash $committed -Algorithm SHA256).Hash -ne $fresh.Hash) {
+            Write-Host "::warning::committed embed differs from the freshly built driver - rerun scripts/builddrv.sh and commit"
+          }
+          Copy-Item -Force out/SpooferSmbios.sys $committed
+      - name: End-to-end production driver (spoofer auto/verify/restore)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          go build -o out/spoofer.exe .
+          ./out/spoofer.exe auto --seed 424242
+          if ($LASTEXITCODE -ne 0) { throw "spoofer auto failed ($LASTEXITCODE)" }
+          # The SCM must hold a running boot-start service after apply.
+          $svc = Get-CimInstance Win32_Service -Filter "Name='SpooferSmbios'"
+          if (-not $svc) { throw "SpooferSmbios service missing after apply" }
+          if ($svc.State -ne "Running") { throw "SpooferSmbios state after apply: $($svc.State)" }
+          if ($svc.StartMode -ne "Boot") { throw "SpooferSmbios StartMode after apply: $($svc.StartMode)" }
+          # The exe's own verify pass reads the patched tables back through
+          # the driver (status + boot plan + field-level read-back).
+          ./out/spoofer.exe verify
+          if ($LASTEXITCODE -ne 0) { throw "spoofer verify failed ($LASTEXITCODE)" }
+          # Independent reader: WMI reads the same in-memory SMBIOS tables the
+          # driver patched, so a spoofed serial must show up here too (this is
+          # the anti-cheat / control-panel view). Recycle Winmgmt first so no
+          # provider host can answer from a pre-patch snapshot, then retry
+          # briefly while WMI settles.
+          Restart-Service -Name Winmgmt -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          $state = Get-Content "$env:USERPROFILE\.spoofer\state.json" -Raw | ConvertFrom-Json
+          $wantSerial = $state.report.bios.serial
+          $got = $null
+          for ($i = 0; $i -lt 10; $i++) {
+            $got = (Get-CimInstance Win32_BIOS).SerialNumber.Trim()
+            if ($got -eq $wantSerial) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          if ($got -ne $wantSerial) {
+            throw "WMI Win32_BIOS.SerialNumber mismatch: want '$wantSerial', got '$got'"
+          }
+          Write-Host "WMI sees the spoofed BIOS serial: $got"
+          # Restore must leave no driver artifact behind.
+          ./out/spoofer.exe restore
+          if ($LASTEXITCODE -ne 0) { throw "spoofer restore failed ($LASTEXITCODE)" }
+          $svc = Get-CimInstance Win32_Service -Filter "Name='SpooferSmbios'" -ErrorAction SilentlyContinue
+          if ($svc) { throw "SpooferSmbios service still present after restore (state $($svc.State))" }
+          if (Test-Path "$env:SystemRoot\System32\drivers\SpooferSmbios.sys") {
+            throw "driver file still present after restore"
+          }
+          Write-Host "production driver end-to-end: PASS"
       # Keep the exact binaries the loader saw: when a stage fails on the
       # runner, the artifact is the only way to disassemble what actually ran.
       - name: Upload driver artifacts
@@ -127,9 +196,12 @@ jobs:
           name: driver-artifacts
           path: |
             out/spoofdrv-test.sys
+            out/SpooferSmbios.sys
             out/spoofdrv_test.obj
+            out/spoofdrv.obj
             out/ntoskrnl.dll
             out/drvtest.exe
+            out/spoofer.exe
 
   build:
     needs: [test-ubuntu, test-windows, test-macos]

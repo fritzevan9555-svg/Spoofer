@@ -66,27 +66,27 @@ type infoBuf struct {
 // exactly (six ULONGs, then 8-byte-aligned pointers, then trailing ULONGs,
 // then more pointers, then the two 80-byte raw-ISL captures). Total 264 bytes.
 type dumpBuf struct {
-	Magic             uint32
-	ResolvedCode      uint32
-	InLen             uint32
-	OutLen            uint32
-	MajorFn           uint32
-	IrpType           uint32
-	IslPtr            uint64
-	MfDevCtrl         uint64
-	IrpBase           uint64
-	IrpSize           uint32
-	IrpStackCount     uint32
-	IrpCurrentLoc     uint32
-	IrpFlags          uint32
-	CslField          uint64
-	ExpectedIsl       uint64
-	IoStatus          uint32
-	_padStatus        uint32
-	IoInfo            uint64
-	SysBuf            uint64
-	RawIsl            [80]byte
-	RawExpected       [80]byte
+	Magic         uint32
+	ResolvedCode  uint32
+	InLen         uint32
+	OutLen        uint32
+	MajorFn       uint32
+	IrpType       uint32
+	IslPtr        uint64
+	MfDevCtrl     uint64
+	IrpBase       uint64
+	IrpSize       uint32
+	IrpStackCount uint32
+	IrpCurrentLoc uint32
+	IrpFlags      uint32
+	CslField      uint64
+	ExpectedIsl   uint64
+	IoStatus      uint32
+	_padStatus    uint32
+	IoInfo        uint64
+	SysBuf        uint64
+	RawIsl        [80]byte
+	RawExpected   [80]byte
 }
 
 func main() {

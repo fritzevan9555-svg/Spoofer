@@ -1,0 +1,981 @@
+//go:build windows
+
+package spoof
+
+import (
+	_ "embed"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows/registry"
+
+	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/spoofer/internal/smbios"
+)
+
+// smbiosDrvSys is the production SMBIOS kernel driver, built by
+// scripts/builddrv.sh (zig-cc pipeline + cmd/fiximport) and committed so a
+// plain `go build` always has it. It is installed to
+// %SystemRoot%\System32\drivers\SpooferSmbios.sys on demand by planSmbios.
+//
+//go:embed embed/SpooferSmbios.sys
+var smbiosDrvSys []byte
+
+const (
+	driverSvcName   = "SpooferSmbios"
+	driverLink      = `\\.\SpooferSmbios`
+	driverSvcKey    = `SYSTEM\CurrentControlSet\Services\SpooferSmbios`
+	driverPlanVal   = "PatchPlan"
+	driverSysRel    = `System32\drivers\SpooferSmbios.sys`
+	driverImagePath = `\SystemRoot\` + driverSysRel
+	// smbiosStatusMagic is 'SSTS' little-endian (driver/spoofdrv.c).
+	smbiosStatusMagic = 0x53545353
+	// smbiosDrvVersion must match SPOOF_SMBIOS_DRIVER_VERSION in the driver.
+	smbiosDrvVersion = 1
+)
+
+// IOCTL codes: CTL_CODE(FILE_DEVICE_UNKNOWN=0x22, func, METHOD_BUFFERED=0,
+// FILE_ANY_ACCESS=0) = (0x22<<16) | (func<<2). Mirrors driver/spoofdrv.c.
+const (
+	ioctlSmbiosStatus    = 0x00222000 // 0x800
+	ioctlSmbiosReadTable = 0x00222004 // 0x801
+	ioctlSmbiosApply     = 0x00222008 // 0x802
+	ioctlSmbiosRestore   = 0x0022200C // 0x803
+)
+
+// Service-control constants (winnt.h).
+const (
+	scManagerConnect       = 0x00000001
+	serviceQueryStatus     = 0x00000004
+	serviceStart           = 0x00000010
+	serviceStop            = 0x00000020
+	serviceControlStop     = 0x00000001
+	serviceStopped         = 0x00000001
+	serviceStartPending    = 0x00000002
+	serviceStopPending     = 0x00000003
+	serviceRunning         = 0x00000004
+	errServiceAlreadyRun   = 1056 // ERROR_SERVICE_ALREADY_RUNNING
+	errInsufficientBuffer  = 122  // ERROR_INSUFFICIENT_BUFFER
+	errSharingViolation    = 32   // ERROR_SHARING_VIOLATION
+	errAccessDenied        = 5    // ERROR_ACCESS_DENIED
+	smbiosTableMaxFallback = 1 << 20
+)
+
+var (
+	advapi32               = syscall.NewLazyDLL("advapi32.dll")
+	procOpenSCManagerW     = advapi32.NewProc("OpenSCManagerW")
+	procOpenServiceW       = advapi32.NewProc("OpenServiceW")
+	procStartService       = advapi32.NewProc("StartServiceW")
+	procControlService     = advapi32.NewProc("ControlService")
+	procQueryServiceStatus = advapi32.NewProc("QueryServiceStatusEx")
+	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
+	// kernel32 is the same lazy DLL backend_windows.go uses for CreateFileW.
+	procDeviceIoControl = kernel32.NewProc("DeviceIoControl")
+)
+
+// smbiosDrvStatus mirrors SPOOF_SMBIOS_STATUS from driver/spoofdrv.c (all
+// fields ULONG, little-endian).
+type smbiosDrvStatus struct {
+	Magic         uint32
+	Version       uint32
+	Patched       uint32
+	PatchCount    uint32
+	TableLength   uint32
+	EntryVersion  uint32
+	TablePhysLow  uint32
+	TablePhysHigh uint32
+	LastError     uint32
+	Reserved      uint32
+}
+
+func (s *smbiosDrvStatus) String() string {
+	return fmt.Sprintf("driver v%d: patched=%v patches=%d tableLen=%d entry=0x%04x lastError=0x%08X",
+		s.Version, s.Patched != 0, s.PatchCount, s.TableLength, s.EntryVersion, s.LastError)
+}
+
+// openSmbiosDriver opens the driver's device symlink. Returns an error when
+// the driver is not loaded (the symlink does not exist yet).
+func openSmbiosDriver() (*os.File, error) {
+	namePtr, err := syscall.UTF16PtrFromString(driverLink)
+	if err != nil {
+		return nil, err
+	}
+	h, _, errr := procCreateFile.Call(
+		uintptr(unsafe.Pointer(namePtr)),
+		genericRead|genericWrite,
+		fileShareRead|fileShareWrite,
+		0,
+		openExisting,
+		fileAttrNormal,
+		0,
+	)
+	if h == ^uintptr(0) || h == 0 {
+		return nil, fmt.Errorf("open %s: %w", driverLink, errr)
+	}
+	return os.NewFile(h, driverLink), nil
+}
+
+// smbiosIoctl runs one DeviceIoControl against the driver device. It is a raw
+// call rather than x/sys's wrapper so lpBytesReturned survives the
+// ERROR_INSUFFICIENT_BUFFER path (the READTABLE two-pass protocol needs it).
+func smbiosIoctl(f *os.File, code uint32, in, out []byte) (uint32, error) {
+	var inPtr, outPtr *byte
+	if len(in) > 0 {
+		inPtr = &in[0]
+	}
+	if len(out) > 0 {
+		outPtr = &out[0]
+	}
+	var returned uint32
+	r1, _, errr := procDeviceIoControl.Call(
+		uintptr(f.Fd()),
+		uintptr(code),
+		uintptr(unsafe.Pointer(inPtr)), uintptr(uint32(len(in))),
+		uintptr(unsafe.Pointer(outPtr)), uintptr(uint32(len(out))),
+		uintptr(unsafe.Pointer(&returned)),
+		0, // lpOverlapped: synchronous
+	)
+	if r1 == 0 {
+		return returned, errr
+	}
+	return returned, nil
+}
+
+// smbiosDriverStatus queries the driver state.
+func smbiosDriverStatus(f *os.File) (*smbiosDrvStatus, error) {
+	buf := make([]byte, 40) // 10 x ULONG
+	if _, err := smbiosIoctl(f, ioctlSmbiosStatus, nil, buf); err != nil {
+		return nil, err
+	}
+	u := func(i int) uint32 { return binary.LittleEndian.Uint32(buf[i*4:]) }
+	st := &smbiosDrvStatus{
+		Magic: u(0), Version: u(1), Patched: u(2), PatchCount: u(3),
+		TableLength: u(4), EntryVersion: u(5),
+		TablePhysLow: u(6), TablePhysHigh: u(7), LastError: u(8),
+	}
+	if st.Magic != smbiosStatusMagic {
+		return nil, fmt.Errorf("driver status magic = %08X, want %08X", st.Magic, smbiosStatusMagic)
+	}
+	if st.Version != smbiosDrvVersion {
+		return nil, fmt.Errorf("driver version %d, want %d (rebuild or reinstall the driver)", st.Version, smbiosDrvVersion)
+	}
+	return st, nil
+}
+
+// smbiosDriverReadTable returns the mapped SMBIOS table through the driver
+// (two-pass BUFFER_TOO_SMALL protocol). This is the authoritative table: the
+// same bytes the driver patches in place.
+func smbiosDriverReadTable(f *os.File) ([]byte, error) {
+	probe := make([]byte, 16)
+	returned, err := smbiosIoctl(f, ioctlSmbiosReadTable, nil, probe)
+	if err == nil {
+		return probe[:returned], nil
+	}
+	// The two-pass protocol: ERROR_INSUFFICIENT_BUFFER carries the needed size
+	// in lpBytesReturned (the driver sets Information = TableLength). Any
+	// other error is real.
+	var errno syscall.Errno
+	if !errors.As(err, &errno) || errno != errInsufficientBuffer {
+		return nil, err
+	}
+	size := int(returned)
+	if size <= 0 || size > 64<<20 {
+		size = smbiosTableMaxFallback
+	}
+	buf := make([]byte, size)
+	returned, err = smbiosIoctl(f, ioctlSmbiosReadTable, nil, buf)
+	if err != nil {
+		return nil, err
+	}
+	return buf[:returned], nil
+}
+
+// smbiosDriverApply sends a serialized plan to the driver.
+func smbiosDriverApply(f *os.File, plan []byte) error {
+	_, err := smbiosIoctl(f, ioctlSmbiosApply, plan, make([]byte, 16))
+	return err
+}
+
+// smbiosDriverRestore reverts the driver's in-memory table to its pre-patch
+// snapshot.
+func smbiosDriverRestore(f *os.File) error {
+	_, err := smbiosIoctl(f, ioctlSmbiosRestore, nil, nil)
+	return err
+}
+
+// smbiosFirmwareTable returns the raw SMBIOS table via the firmware-table API
+// (GetSystemFirmwareTable 'RSMB'), the driver-free path every Windows version
+// since 8 has. Used for dry-run planning (no install) and as a fallback when
+// the driver is not loaded.
+func smbiosFirmwareTable() ([]byte, error) {
+	const rsmb = 0x52534D42 // 'RSMB'
+	fn := syscall.NewLazyDLL("kernel32.dll").NewProc("GetSystemFirmwareTable")
+	// Pass 1: size.
+	r1, _, err1 := fn.Call(rsmb, 0, 0, 0)
+	if r1 == 0 {
+		return nil, fmt.Errorf("GetSystemFirmwareTable(size): %w", err1)
+	}
+	size := int(r1)
+	if size < 64 || size > 64<<20 {
+		return nil, fmt.Errorf("firmware table size %d implausible", size)
+	}
+	buf := make([]byte, size)
+	r2, _, err2 := fn.Call(rsmb, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(size))
+	if r2 == 0 {
+		return nil, fmt.Errorf("GetSystemFirmwareTable(data): %w", err2)
+	}
+	return buf[:r2], nil
+}
+
+// ensureSmbiosDriver makes the driver available: installed (file + service
+// key + signature) and loaded. Returns the open device or an error; callers
+// treat the error as advisory and fall back to registry-only spoofing.
+func ensureSmbiosDriver() (*os.File, error) {
+	if f, err := openSmbiosDriver(); err == nil {
+		return f, nil
+	}
+	if err := installSmbiosDriver(); err != nil {
+		return nil, err
+	}
+	return openSmbiosDriver()
+}
+
+// installSmbiosDriver writes the driver file, creates the service registry
+// key (boot-start, low tag so the SCM loads us before late-starting
+// anti-cheat drivers like vgk), signs the file, and starts the service.
+// Idempotent.
+func installSmbiosDriver() error {
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	sysPath := filepath.Join(sysRoot, driverSysRel)
+
+	// 1. Driver file. Writing over a LOADED driver image fails (the image
+	//    section holds the file); stop the service first in that case.
+	if existing, err := os.ReadFile(sysPath); err != nil || !equalBytes(existing, smbiosDrvSys) {
+		if err := writeDriverFile(sysPath); err != nil {
+			return err
+		}
+	}
+
+	// 2. Service key: boot-start (Start=0) + Tag=1 so the SCM loads us before
+	//    late-starting anti-cheat drivers (vgk defaults to a much higher tag).
+	if err := writeServiceKey(); err != nil {
+		return err
+	}
+
+	// 3. Signature. x64 kernel loaders reject unsigned drivers (DSE); a
+	//    self-signed cert trusted via the machine Root store loads without
+	//    test-signing. A signing failure is not fatal here: the file may
+	//    already be trusted from a previous run, and the caller turns a
+	//    subsequent load failure into a warning.
+	_ = signDriverFile(sysPath)
+
+	// 4. Start (or restart) the service.
+	return startDriverService()
+}
+
+func equalBytes(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// writeDriverFile writes the embedded driver image, working around the
+// loaded-image sharing violation by stopping the service first.
+func writeDriverFile(sysPath string) error {
+	if err := os.MkdirAll(filepath.Dir(sysPath), 0o755); err != nil {
+		return fmt.Errorf("create drivers dir: %w", err)
+	}
+	err := os.WriteFile(sysPath, smbiosDrvSys, 0o644)
+	if err == nil {
+		return nil
+	}
+	// A loaded driver image cannot be overwritten in place. Stop the service,
+	// write, and let the caller start it again.
+	var errno syscall.Errno
+	if errors.As(err, &errno) && (errno == errAccessDenied || errno == errSharingViolation) {
+		stopDriverService()
+		if err2 := os.WriteFile(sysPath, smbiosDrvSys, 0o644); err2 == nil {
+			return nil
+		} else {
+			err = err2
+		}
+	}
+	return fmt.Errorf("write %s: %w", sysPath, err)
+}
+
+// serviceValue is one value to write into the service registry key.
+type serviceValue struct {
+	name  string
+	kind  uint32
+	dword uint32
+	str   string
+}
+
+// writeServiceKey creates/refreshes the service registry key. Values that
+// already match are skipped: a loaded boot-start driver's key is read-only in
+// practice, and matching writes avoid the churn (and the change timestamps).
+func writeServiceKey() error {
+	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, driverSvcKey,
+		registry.SET_VALUE|registry.QUERY_VALUE)
+	if err != nil {
+		return fmt.Errorf("create service key: %w", err)
+	}
+	defer k.Close()
+	vals := []serviceValue{
+		{name: "Type", kind: registry.DWORD, dword: 1}, // SERVICE_KERNEL_DRIVER
+		{name: "ErrorControl", kind: registry.DWORD, dword: 1},
+		{name: "Start", kind: registry.DWORD, dword: 0}, // SERVICE_BOOT_START
+		{name: "Tag", kind: registry.DWORD, dword: 1},
+		{name: "DisplayName", kind: registry.SZ, str: "Spoofer SMBIOS Spoofing"},
+		{name: "Description", kind: registry.SZ, str: "Patches SMBIOS tables in memory so every read path (WMI, GetSystemFirmwareTable, anti-cheat) sees the spoofed firmware identity. Installed by the Spoofer tool."},
+		{name: "ImagePath", kind: registry.SZ, str: driverImagePath},
+	}
+	for _, v := range vals {
+		switch v.kind {
+		case registry.DWORD:
+			if cur, _, err := k.GetIntegerValue(v.name); err == nil && uint32(cur) == v.dword {
+				continue
+			}
+			if err := k.SetDWordValue(v.name, v.dword); err != nil {
+				return fmt.Errorf("set %s: %w", v.name, err)
+			}
+		case registry.SZ:
+			if cur, _, err := k.GetStringValue(v.name); err == nil && cur == v.str {
+				continue
+			}
+			if err := k.SetStringValue(v.name, v.str); err != nil {
+				return fmt.Errorf("set %s: %w", v.name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// setDriverPlanValue stores the serialized plan in the service key so the
+// driver re-applies it at every boot (DriverEntry reads PatchPlan during
+// kernel init — before vgk and other early drivers read firmware identity).
+func setDriverPlanValue(plan []byte) error {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, driverSvcKey, registry.SET_VALUE)
+	if err != nil {
+		return fmt.Errorf("open service key: %w", err)
+	}
+	defer k.Close()
+	if err := k.SetBinaryValue(driverPlanVal, plan); err != nil {
+		return fmt.Errorf("set %s: %w", driverPlanVal, err)
+	}
+	return nil
+}
+
+// deleteDriverPlanValue removes the boot-time plan (restore path).
+func deleteDriverPlanValue() {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, driverSvcKey, registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	_ = k.DeleteValue(driverPlanVal)
+}
+
+// openSCM opens the service control manager.
+func openSCM() (syscall.Handle, error) {
+	h, _, err := procOpenSCManagerW.Call(0, 0, scManagerConnect)
+	if h == 0 {
+		return 0, fmt.Errorf("OpenSCManager: %w", err)
+	}
+	return syscall.Handle(h), nil
+}
+
+// openService opens a service handle with the given access rights.
+func openService(scm syscall.Handle, access uint32) (syscall.Handle, error) {
+	namePtr, _ := syscall.UTF16PtrFromString(driverSvcName)
+	h, _, err := procOpenServiceW.Call(
+		uintptr(scm),
+		uintptr(unsafe.Pointer(namePtr)),
+		uintptr(access),
+	)
+	if h == 0 {
+		return 0, fmt.Errorf("OpenService(%s): %w", driverSvcName, err)
+	}
+	return syscall.Handle(h), nil
+}
+
+// startDriverService starts the SpooferSmbios service. Already-running is
+// success; the service was just created, so no arguments are passed.
+func startDriverService() error {
+	scm, err := openSCM()
+	if err != nil {
+		return err
+	}
+	defer procCloseServiceHandle.Call(uintptr(scm))
+	svc, err := openService(scm, serviceStart|serviceQueryStatus)
+	if err != nil {
+		return err
+	}
+	defer procCloseServiceHandle.Call(uintptr(svc))
+
+	r1, _, err1 := procStartService.Call(uintptr(svc), 0, 0)
+	if r1 == 0 {
+		var errno syscall.Errno
+		if errors.As(err1, &errno) && errno == errServiceAlreadyRun {
+			return nil
+		}
+		return fmt.Errorf("StartService(%s): %w", driverSvcName, err1)
+	}
+	return nil
+}
+
+// stopDriverService sends SERVICE_CONTROL_STOP and waits (bounded) for the
+// service to reach STOPPED. Returns an error only when the service could not
+// be stopped at all; "not running" and "not installed" are success.
+func stopDriverService() error {
+	scm, err := openSCM()
+	if err != nil {
+		return err
+	}
+	defer procCloseServiceHandle.Call(uintptr(scm))
+	svc, err := openService(scm, serviceStop|serviceQueryStatus)
+	if err != nil {
+		var errno syscall.Errno
+		if errors.As(err, &errno) && errno == 1060 { // ERROR_SERVICE_DOES_NOT_EXIST
+			return nil
+		}
+		return err
+	}
+	defer procCloseServiceHandle.Call(uintptr(svc))
+
+	status := make([]byte, 28) // SERVICE_STATUS; ControlService updates it
+	r1, _, err1 := procControlService.Call(uintptr(svc), serviceControlStop, uintptr(unsafe.Pointer(&status[0])))
+	if r1 == 0 {
+		var errno syscall.Errno
+		if errors.As(err1, &errno) && (errno == errServiceAlreadyRun || errno == 1062) {
+			// 1056 ERROR_SERVICE_ALREADY_RUNNING / 1062 ERROR_SERVICE_NOT_ACTIVE:
+			// nothing to stop.
+			return nil
+		}
+		return fmt.Errorf("ControlService(STOP, %s): %w", driverSvcName, err1)
+	}
+	// Wait for STOPPED. Boot-start drivers unload fast; 5s is generous.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		state, err := serviceState(svc)
+		if err != nil {
+			return nil // status query failed; the stop was accepted
+		}
+		if state == serviceStopped {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("service %s did not stop in time", driverSvcName)
+}
+
+// serviceState reads dwCurrentState via QueryServiceStatusEx.
+func serviceState(svc syscall.Handle) (uint32, error) {
+	// SC_STATUS_PROCESS_INFO: SERVICE_STATUS (7 DWORDs) + dwProcessId +
+	// dwServiceFlags. 36 bytes is plenty.
+	buf := make([]byte, 64)
+	r1, _, err1 := procQueryServiceStatus.Call(
+		uintptr(svc),
+		uintptr(2), // SC_STATUS_PROCESS_INFO
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)),
+		0,
+	)
+	if r1 == 0 {
+		return 0, fmt.Errorf("QueryServiceStatus: %w", err1)
+	}
+	return binary.LittleEndian.Uint32(buf[4:8]), nil // dwCurrentState
+}
+
+// uninstallDriverService stops the service, deletes the service registry key
+// (including the PatchPlan value), and removes the driver file. Used by the
+// restore path so a restored system carries no driver artifact at all.
+func uninstallDriverService() error {
+	// Stop first: a loaded driver's file cannot be deleted.
+	if err := stopDriverService(); err != nil {
+		return err
+	}
+	deleteDriverPlanValue()
+
+	// Delete the service key itself (registry.DeleteKey removes the named
+	// subkey under the receiver; the key has no subkeys of its own).
+	pk, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services`,
+		registry.QUERY_VALUE|registry.SET_VALUE)
+	if err == nil {
+		if err := registry.DeleteKey(pk, driverSvcName); err != nil && err != registry.ErrNotExist {
+			pk.Close()
+			return fmt.Errorf("delete service key: %w", err)
+		}
+		pk.Close()
+	}
+
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	sysPath := filepath.Join(sysRoot, driverSysRel)
+	if err := os.Remove(sysPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove %s: %w", sysPath, err)
+	}
+	return nil
+}
+
+// signDriverFile ensures the driver file carries a trusted Authenticode
+// signature. x64 kernel loaders apply DSE: an unsigned or untrusted driver is
+// rejected at load (unless test-signing is on). Strategy:
+//
+//   - If the file is already signed by our certificate, do nothing.
+//   - Otherwise ensure a self-signed "CN=Spoofer Driver Signing" certificate
+//     exists in the machine's personal store (created on first use) and is
+//     trusted via the Root and TrustedPublisher stores.
+//   - Sign with signtool when a Windows SDK is present (it also refreshes the
+//     PE checksum); fall back to PowerShell's Set-AuthenticodeSignature.
+//
+// Everything runs through one PowerShell invocation so the cost is one process
+// start and the logic stays auditable.
+func signDriverFile(sysPath string) error {
+	ps, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		return fmt.Errorf("powershell not found: %w", err)
+	}
+	// The script is passed as a single -Command string; keep it in one raw
+	// string so quoting stays simple.
+	script := `
+$ErrorActionPreference = 'Stop'
+$path = $env:SPOOFER_SIGN_PATH
+$subject = 'CN=Spoofer Driver Signing'
+
+# Already signed by our cert? Skip.
+$sig = Get-AuthenticodeSignature -FilePath $path
+if ($sig.SignerCertificate -and $sig.SignerCertificate.Subject -eq $subject -and $sig.Status -eq 'Valid') {
+    exit 0
+}
+
+# Find (or create) the signing certificate in the machine store. The code
+# signing EKU and CA=false constraint are what DSE looks for.
+$cert = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -eq $subject } | Select-Object -First 1
+if (-not $cert) {
+    $cert = New-SelfSignedCertificate -Subject $subject -CertStoreLocation 'Cert:\LocalMachine\My' -KeyAlgorithm RSA -KeyLength 2048 -KeyUsage DigitalSignature -FriendlyName 'Spoofer Driver Signing' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}false') -NotAfter (Get-Date).AddYears(10)
+}
+
+# Trust the public half machine-wide (admin context assumed).
+foreach ($storeName in @('Root', 'TrustedPublisher')) {
+    $store = New-Object Security.Cryptography.X509Certificates.X509Store $storeName, ([Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
+    $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+    if (-not ($store.Certificates | Where-Object { $_.Thumbprint -eq $cert.Thumbprint })) {
+        $store.Add($cert)
+    }
+    $store.Close()
+}
+
+# Prefer signtool (refreshes the PE checksum); fall back to the .NET signer.
+$signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter 'signtool.exe' -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+if ($signtool) {
+    & $signtool sign /sha1 $cert.Thumbprint /fd SHA256 $path
+    if ($LASTEXITCODE -eq 0) { exit 0 }
+}
+Set-AuthenticodeSignature -FilePath $path -Certificate $cert | Out-Null
+exit 0
+`
+	cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	cmd.Env = append(os.Environ(), "SPOOFER_SIGN_PATH="+sysPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("sign %s: %w: %s", filepath.Base(sysPath), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// planSmbios implements smbiosPlanner: it patches the in-memory SMBIOS tables
+// through the kernel driver so WMI, GetSystemFirmwareTable, Win32_BIOS and
+// kernel anti-cheat all report the spoofed firmware identity.
+//
+// With write=true the driver is installed and started on demand, the plan is
+// persisted as the service key's PatchPlan value (the driver re-applies it at
+// every boot, before early drivers read firmware), the APPLY IOCTL patches the
+// live tables, and st.SmbiosDriver records everything for verify/restore.
+// With write=false nothing is installed or written: the table is read through
+// the firmware-table API and the plan is reported read-only.
+func (b *windowsBackend) planSmbios(spoofed *model.Report, st *State, write bool) ([]Change, []string) {
+	values := smbiosValues(spoofed)
+	if values == (smbios.Values{}) {
+		return nil, nil // nothing firmware-related to spoof
+	}
+
+	// Read the table the patches will land in. With the driver loaded that is
+	// the driver's mapped copy (authoritative); without it (dry-run, or a
+	// host where install failed) fall back to the firmware-table API.
+	var (
+		table    []byte
+		warnings []string
+		f        *os.File
+	)
+	if write {
+		var err error
+		f, err = ensureSmbiosDriver()
+		if err != nil {
+			return nil, []string{fmt.Sprintf(
+				"smbios driver unavailable (%v); firmware tables stay unpatched — registry spoofing still applies", err)}
+		}
+		defer f.Close()
+		table, err = smbiosDriverReadTable(f)
+		if err != nil {
+			return nil, []string{fmt.Sprintf("smbios driver: read table: %v", err)}
+		}
+	} else {
+		var err error
+		table, err = smbiosFirmwareTable()
+		if err != nil {
+			return nil, []string{fmt.Sprintf("smbios: read firmware table: %v", err)}
+		}
+	}
+
+	// What the tables carry now, so changes report real old→new diffs.
+	current, err := smbios.CurrentValues(table)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("smbios: parse table: %v", err)}
+	}
+
+	plan, err := smbios.PlanPatches(table, values)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("smbios: plan: %v", err)}
+	}
+	for _, sk := range plan.Skipped {
+		warnings = append(warnings, fmt.Sprintf(
+			"smbios: %s not written (%s → %s: %s)", sk.Description, sk.OldValue, sk.NewValue, sk.Reason))
+	}
+
+	// Per-field changes for anything the plan actually touches.
+	var changes []Change
+	for _, desc := range firmwareFieldsWithDiff(current, values) {
+		changes = append(changes, Change{
+			Target: "driver",
+			Key:    desc.name,
+			Type:   "SMBIOS",
+			Old:    desc.old,
+			New:    desc.new,
+		})
+	}
+
+	if !write {
+		return changes, warnings
+	}
+
+	// Persist the boot plan, then patch the live tables. Order matters: the
+	// registry write first means an APPLY failure still leaves a boot plan the
+	// next boot can apply.
+	blob, err := smbios.SerializePlan(plan)
+	if err != nil {
+		warnings = append(warnings, fmt.Sprintf("smbios: serialize plan: %v", err))
+		return changes, warnings
+	}
+	planPersisted := true
+	if err := setDriverPlanValue(blob); err != nil {
+		planPersisted = false
+		warnings = append(warnings, fmt.Sprintf("smbios: persist boot plan: %v", err))
+	}
+	patched := true
+	if err := smbiosDriverApply(f, blob); err != nil {
+		patched = false
+		warnings = append(warnings, fmt.Sprintf("smbios: apply: %v", err))
+	}
+
+	// Record whatever happened: even a failed APPLY must be recorded so
+	// restore deletes a boot plan that made it into the registry (and verify
+	// can report the divergence instead of going silent).
+	if planPersisted || patched {
+		st.SmbiosDriver = &SmbiosDriverRecord{
+			Patched:    patched,
+			PatchCount: len(plan.Patches),
+			TableLen:   len(table),
+			Values:     values,
+			Skipped:    plan.Skipped,
+		}
+	}
+	if len(changes) == 0 {
+		// Values already matched the tables (re-apply): still report the
+		// driver activity so the change list is never silently empty.
+		changes = append(changes, Change{
+			Target: "driver",
+			Key:    driverSvcName,
+			Type:   "SMBIOS",
+			New:    fmt.Sprintf("%d patches (tables already current)", len(plan.Patches)),
+		})
+	}
+	return changes, warnings
+}
+
+// firmwareField describes one identity field that differs between the current
+// tables and the spoofed values.
+type firmwareField struct {
+	name string
+	old  string
+	new  string
+}
+
+// firmwareFieldsWithDiff lists the identity fields whose target value differs
+// from what the tables currently carry (empty target values are not changes).
+func firmwareFieldsWithDiff(current, target smbios.Values) []firmwareField {
+	type pair struct {
+		name     string
+		cur, tgt string
+	}
+	pairs := []pair{
+		{"Type1 Manufacturer", current.SystemManufacturer, target.SystemManufacturer},
+		{"Type1 Product", current.SystemProduct, target.SystemProduct},
+		{"Type1 Version", current.SystemVersion, target.SystemVersion},
+		{"Type1 Serial", current.SystemSerial, target.SystemSerial},
+		{"Type1 UUID", current.SystemUUID, target.SystemUUID},
+		{"Type1 SKU", current.SystemSKU, target.SystemSKU},
+		{"Type2 Manufacturer", current.BoardManufacturer, target.BoardManufacturer},
+		{"Type2 Product", current.BoardProduct, target.BoardProduct},
+		{"Type2 Version", current.BoardVersion, target.BoardVersion},
+		{"Type2 Serial", current.BoardSerial, target.BoardSerial},
+		{"Type2 AssetTag", current.BoardAssetTag, target.BoardAssetTag},
+		{"Type0 Vendor", current.BIOSVendor, target.BIOSVendor},
+		{"Type0 Version", current.BIOSVersion, target.BIOSVersion},
+	}
+	var out []firmwareField
+	for _, p := range pairs {
+		if p.tgt != "" && p.tgt != p.cur {
+			out = append(out, firmwareField{name: p.name, old: p.cur, new: p.tgt})
+		}
+	}
+	return out
+}
+
+// verifySmbiosDriver reads the live tables back through the driver and checks
+// every spoofed firmware field, plus the boot-plan persistence. Called from
+// windowsBackend.Verify when st.SmbiosDriver is set.
+func verifySmbiosDriver(st *State) ([]VerifyItem, []string) {
+	var items []VerifyItem
+	var warnings []string
+	rec := st.SmbiosDriver
+	if rec == nil {
+		return items, warnings
+	}
+	add := func(check, status, expected, actual, detail string) {
+		items = append(items, VerifyItem{Check: check, Status: status, Expected: expected, Actual: actual, Detail: detail})
+	}
+
+	// Boot-plan persistence is checked on every path: the driver re-applies
+	// PatchPlan at every boot, so a missing value means the next boot will
+	// come up unpatched no matter what the live tables say.
+	items = append(items, verifyDriverPlan(rec))
+
+	if !rec.Patched {
+		add("driver smbios", "skipped", "tables patched", "live apply failed",
+			"the driver installed but the APPLY IOCTL was rejected; re-apply to patch the live tables")
+		return items, warnings
+	}
+
+	f, err := openSmbiosDriver()
+	if err != nil {
+		add("driver smbios", "missing", "driver loaded and patched", "driver not loaded",
+			"the SpooferSmbios service is not running; re-apply or start it")
+		return items, warnings
+	}
+	defer f.Close()
+
+	status, err := smbiosDriverStatus(f)
+	if err != nil {
+		add("driver smbios", "missing", "driver status", "unavailable", err.Error())
+		return items, warnings
+	}
+	if status.Patched == 0 {
+		add("driver smbios", "mismatch", "patched", "unpatched",
+			fmt.Sprintf("driver reports no patches (%s); the boot plan may have been rejected", status))
+	} else {
+		add("driver smbios", "ok", "patched", status.String(), "")
+	}
+
+	// Field-level read-back: parse the live table and compare every spoofed
+	// value. This is the check that proves the tables — not just the registry —
+	// carry the spoof.
+	table, err := smbiosDriverReadTable(f)
+	if err != nil {
+		add("driver smbios table", "missing", fmt.Sprintf("%d bytes", rec.TableLen), "unavailable", err.Error())
+		return items, warnings
+	}
+	if rec.TableLen > 0 && len(table) != rec.TableLen {
+		warnings = append(warnings, fmt.Sprintf(
+			"smbios: table length changed since apply (%d → %d bytes); firmware may have been updated", rec.TableLen, len(table)))
+	}
+	current, err := smbios.CurrentValues(table)
+	if err != nil {
+		add("driver smbios table", "mismatch", "parseable table", err.Error(), "")
+		return items, warnings
+	}
+	for _, d := range smbiosFieldDiffs(rec.Values, current) {
+		add("smbios "+d.name, "mismatch", d.want, d.got, "")
+	}
+	// One aggregate ok item when fields matched, so the verify output shows
+	// the table surface was actually exercised.
+	nonEmpty := 0
+	for _, v := range [...]string{
+		rec.Values.SystemManufacturer, rec.Values.SystemProduct, rec.Values.SystemVersion,
+		rec.Values.SystemSerial, rec.Values.SystemUUID, rec.Values.SystemSKU,
+		rec.Values.BoardManufacturer, rec.Values.BoardProduct, rec.Values.BoardVersion,
+		rec.Values.BoardSerial, rec.Values.BoardAssetTag,
+		rec.Values.BIOSVendor, rec.Values.BIOSVersion,
+	} {
+		if v != "" {
+			nonEmpty++
+		}
+	}
+	if diffs := len(smbiosFieldDiffs(rec.Values, current)); nonEmpty-diffs > 0 {
+		add("smbios fields", "ok", fmt.Sprintf("%d fields", nonEmpty),
+			fmt.Sprintf("%d match, %d differ", nonEmpty-diffs, diffs), "")
+	}
+	return items, warnings
+}
+
+// verifyDriverPlan checks the persisted boot plan in the service key against
+// the recorded patch count. The plan is what makes the spoof survive reboots
+// (the driver re-applies it during kernel init), so it is verified on every
+// path, including records whose live APPLY failed.
+func verifyDriverPlan(rec *SmbiosDriverRecord) VerifyItem {
+	check := "registry " + driverSvcKey + "\\" + driverPlanVal
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, driverSvcKey, registry.QUERY_VALUE)
+	if err != nil {
+		return VerifyItem{
+			Check: "registry " + driverSvcKey, Status: "missing",
+			Expected: "service key present", Actual: "absent", Detail: err.Error(),
+		}
+	}
+	defer k.Close()
+	blob, _, err := k.GetBinaryValue(driverPlanVal)
+	if err != nil {
+		return VerifyItem{
+			Check: check, Status: "missing",
+			Expected: "boot plan present", Actual: "absent",
+			Detail: "the next boot will not re-apply the spoof",
+		}
+	}
+	p, perr := smbios.ParsePlan(blob)
+	if perr != nil {
+		return VerifyItem{Check: check, Status: "mismatch", Expected: "valid plan", Actual: perr.Error()}
+	}
+	if len(p.Patches) != rec.PatchCount {
+		return VerifyItem{
+			Check: check, Status: "mismatch",
+			Expected: fmt.Sprintf("%d patches", rec.PatchCount),
+			Actual:   fmt.Sprintf("%d patches", len(p.Patches)),
+		}
+	}
+	return VerifyItem{
+		Check: check, Status: "ok",
+		Expected: fmt.Sprintf("%d patches", rec.PatchCount),
+		Actual:   fmt.Sprintf("%d patches", len(p.Patches)),
+	}
+}
+
+// smbiosFieldDiff is one field where the spoofed value and the live table disagree.
+type smbiosFieldDiff struct {
+	name string
+	want string
+	got  string
+}
+
+// smbiosFieldDiffs compares a recorded spoofed-values set against the values
+// the live tables currently carry.
+func smbiosFieldDiffs(want, got smbios.Values) []smbiosFieldDiff {
+	type pair struct {
+		name      string
+		want, got string
+	}
+	pairs := []pair{
+		{"Type1 Manufacturer", want.SystemManufacturer, got.SystemManufacturer},
+		{"Type1 Product", want.SystemProduct, got.SystemProduct},
+		{"Type1 Version", want.SystemVersion, got.SystemVersion},
+		{"Type1 Serial", want.SystemSerial, got.SystemSerial},
+		{"Type1 UUID", want.SystemUUID, got.SystemUUID},
+		{"Type1 SKU", want.SystemSKU, got.SystemSKU},
+		{"Type2 Manufacturer", want.BoardManufacturer, got.BoardManufacturer},
+		{"Type2 Product", want.BoardProduct, got.BoardProduct},
+		{"Type2 Version", want.BoardVersion, got.BoardVersion},
+		{"Type2 Serial", want.BoardSerial, got.BoardSerial},
+		{"Type2 AssetTag", want.BoardAssetTag, got.BoardAssetTag},
+		{"Type0 Vendor", want.BIOSVendor, got.BIOSVendor},
+		{"Type0 Version", want.BIOSVersion, got.BIOSVersion},
+	}
+	var out []smbiosFieldDiff
+	for _, p := range pairs {
+		if p.want != "" && p.want != p.got {
+			out = append(out, smbiosFieldDiff{name: p.name, want: p.want, got: p.got})
+		}
+	}
+	return out
+}
+
+// restoreSmbiosDriver reverts the kernel-driver spoof: RESTORE the live tables,
+// delete the boot plan, and (when uninstall) remove the driver entirely so a
+// restored system carries no driver artifact. Called from windowsBackend.Restore
+// when st.SmbiosDriver is set.
+func restoreSmbiosDriver(st *State, uninstall bool) ([]Change, []string) {
+	var changes []Change
+	var warnings []string
+	rec := st.SmbiosDriver
+	if rec == nil {
+		return changes, warnings
+	}
+
+	// Revert the live tables only when the driver actually holds patches. A
+	// record with Patched=false means APPLY failed at apply time (the boot
+	// plan may still be persisted); the tables were never touched, so there
+	// is nothing to revert and no "driver not loaded" noise to emit.
+	if rec.Patched {
+		if f, err := openSmbiosDriver(); err == nil {
+			if err := smbiosDriverRestore(f); err != nil {
+				warnings = append(warnings, fmt.Sprintf("smbios: restore table: %v", err))
+			} else {
+				changes = append(changes, Change{
+					Target: "driver",
+					Key:    driverSvcName,
+					Type:   "SMBIOS",
+					New:    fmt.Sprintf("reverted %d patches", rec.PatchCount),
+				})
+			}
+			f.Close()
+		} else {
+			warnings = append(warnings, fmt.Sprintf("smbios: driver not loaded (%v); tables untouched", err))
+		}
+	}
+
+	// The boot plan is deleted regardless: it may have been persisted even
+	// when the live APPLY failed, and a stale plan would re-apply on the
+	// next boot of an uninstalled driver.
+	deleteDriverPlanValue()
+
+	if uninstall {
+		if err := uninstallDriverService(); err != nil {
+			warnings = append(warnings, fmt.Sprintf("smbios: uninstall driver: %v", err))
+		} else {
+			changes = append(changes, Change{
+				Target: "driver",
+				Key:    driverSvcName,
+				Type:   "service",
+				New:    "(uninstalled)",
+			})
+		}
+	}
+	return changes, warnings
+}

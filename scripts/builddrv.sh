@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Build the production SMBIOS kernel driver (SpooferSmbios.sys) with the
+# zig-cc-only toolchain proven against real Windows (CI) and ReactOS loader
+# semantics. Output goes to internal/spoof/embed/ (go:embed target for the
+# .exe) unless a directory is given as $1.
+#
+#   ZIG=/path/to/zig GO=/path/to/go scripts/builddrv.sh [outdir]
+#
+# Pipeline (each step verified):
+#   1. ntstub.dll  — link-time stubs for every WDK API the driver calls
+#                    (-fno-builtin is REQUIRED for the stub to link).
+#   2. spoofdrv.obj — driver compile, -Wall -Wextra -O2, zero warnings.
+#   3. shared link — entry = DriverEntry (what the kernel loader calls;
+#                    exports are only a manual-mapper hedge).
+#   4. fiximport   — rename the import descriptor ntoskrnl.dll -> ntoskrnl.exe
+#                    (ReactOS sysldr.c matches BaseDllName case-insensitively
+#                    INCLUDING the extension; zig links the stub as .dll).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+ZIG="${ZIG:-}"
+if [ -z "$ZIG" ]; then
+  if command -v zig >/dev/null 2>&1; then
+    ZIG=zig
+  else
+    for c in .swarm/zig-*/zig; do
+      if [ -x "$c" ]; then ZIG="$c"; break; fi
+    done
+  fi
+fi
+[ -n "$ZIG" ] || { echo "builddrv: zig not found; set ZIG=/path/to/zig" >&2; exit 1; }
+
+GO="${GO:-}"
+if [ -z "$GO" ]; then
+  if command -v go >/dev/null 2>&1; then
+    GO=go
+  elif [ -x "$HOME/tools/go/bin/go" ]; then
+    GO="$HOME/tools/go/bin/go"
+  else
+    echo "builddrv: go not found; set GO=/path/to/go" >&2; exit 1
+  fi
+fi
+
+OUT="${1:-internal/spoof/embed}"
+mkdir -p out "$OUT"
+
+"$ZIG" cc -target x86_64-windows-gnu -shared -nostdlib -fno-builtin \
+  '-Wl,--entry=DummyEntryPoint' driver/ntstub.c -o out/ntoskrnl.dll
+
+"$ZIG" cc -target x86_64-windows-gnu -c driver/spoofdrv.c -o out/spoofdrv.obj \
+  -Wall -Wextra -O2
+
+"$ZIG" cc -target x86_64-windows-gnu -shared -nostdlib \
+  '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/ntoskrnl.dll -o out/SpooferSmbios.sys
+
+"$GO" run ./cmd/fiximport -in out/SpooferSmbios.sys -rename ntoskrnl.dll=ntoskrnl.exe
+
+cp out/SpooferSmbios.sys "$OUT/SpooferSmbios.sys"
+echo "builddrv: built $OUT/SpooferSmbios.sys ($(wc -c < "$OUT/SpooferSmbios.sys") bytes)"
