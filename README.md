@@ -78,6 +78,7 @@ Running `spoofer.exe` with **no arguments** opens an interactive menu when a ter
 -style <name>      gaming | workstation | budget | server | laptop | home-lab
 -seed <n>          deterministic generation (0 = random)
 -name <name>       override profile name
+-no-smbios         skip the kernel-driver SMBIOS patches (registry-only mode)
 ```
 
 ## What gets spoofed
@@ -88,6 +89,7 @@ Running `spoofer.exe` with **no arguments** opens an interactive menu when a ter
 - **NPU** — presence, name, TOPS
 - **Storage** — drive model, serial, firmware, capacity, media type, SMART health, NTFS/FAT/exFAT **volume serials** (boot-sector patches, so `GetVolumeInformationW` reports the new value; exFAT boot-region checksums recomputed), the mount manager's **volume database** (`HKLM\SYSTEM\MountedDevices`: volume-GUID links renamed, MBR disk signatures and GPT partition GUIDs patched in the registry *and* on disk), and the on-disk **GPT tables** (disk GUID + every partition GUID, primary and backup copies, CRC32s recomputed)
 - **Motherboard / BIOS / TPM** — vendor, model, versions, serials, Secure Boot
+- **Firmware (SMBIOS)** — system UUID, system/board serials, SKU, manufacturer/product strings and BIOS vendor/version, patched into the live SMBIOS tables by the optional [kernel driver](#optional-smbios-kernel-driver) so WMI, `GetSystemFirmwareTable` and anti-cheat firmware reads all agree
 - **PCIe** — device list with vendor/class
 - **Power** — PSU wattage/efficiency, rails, fans, battery
 - **Network** — adapter names, MAC addresses, link status
@@ -99,7 +101,7 @@ Running `spoofer.exe` with **no arguments** opens an interactive menu when a ter
 
 ## How it works
 
-- **Windows:** values are written to the registry (e.g. `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorNameString`, `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`, device-class keys) and `WM_SETTINGCHANGE` is broadcast so apps pick up changes. Every original value is backed up to `~/.spoofer/state.json` before being touched.
+- **Windows:** values are written to the registry (e.g. `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorNameString`, `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`, device-class keys) and `WM_SETTINGCHANGE` is broadcast so apps pick up changes. Every original value is backed up to `~/.spoofer/state.json` before being touched. On top of the registry, an optional [kernel driver](#optional-smbios-kernel-driver) patches the SMBIOS firmware tables in memory so firmware readers see the spoof too.
 - **macOS / Linux:** spoofed values are exported as `SPOOF_*` environment variables via `~/.spoofer/env.sh` (source it in your shell, or use `spoofer env`).
 - **Restore** replays the backups recorded in the state file, including deletions.
 
@@ -128,16 +130,28 @@ Vanguard's kernel driver fingerprints the machine when it loads **at boot**, so 
 | Volume serials (boot sector) | `Win32_LogicalDisk.VolumeSerialNumber` fingerprint |
 | `HKLM\SYSTEM\MountedDevices` + on-disk MBR signatures | Volume-GUID symbolic links and per-volume unique ids (MBR disk signature + partition offset, or GPT partition GUID); a stable disk/volume fingerprint that boot-time anti-cheat and disk tools read. Volume-GUID links are renamed (survives reboot via blob matching) and MBR signatures are patched on disk too, or the next reboot reverts them |
 | On-disk GPT tables (partition + disk GUIDs) | Every GPT disk's partition-entry GUIDs and its disk GUID are rewritten on disk — primary *and* backup tables, both header copies, both CRC32s recomputed — and the `MountedDevices` 24-byte blobs are patched to the very same GUIDs in lockstep. partmgr rebuilds a GPT volume's unique id from the table at every boot and the mount manager matches by blob, so disk and registry must move together or the volume is treated as new |
+| SMBIOS tables in memory (optional kernel driver) | Type 1 system UUID/serial/SKU/manufacturer/product, Type 2 baseboard serial/mfr/product, Type 0 BIOS vendor/version — patched live and re-applied at boot from a plan stored in the service key, *before* anti-cheat drivers load, so `GetSystemFirmwareTable`, WMI and direct firmware readers all report the spoofed identity (see [below](#optional-smbios-kernel-driver)) |
 
 `HKLM\HARDWARE` is volatile (rebuilt at every boot); everything above lives under `SOFTWARE` / `CurrentControlSet`, so it persists — exactly when Vanguard reads it.
 
 **To use against Vanguard:**
 
 1. Apply from an **elevated** terminal: `spoofer.exe auto` (or `spoof --random --apply`)
-2. **Reboot** — the driver only re-reads these values when it loads.
+2. **Reboot** — anti-cheat drivers only read these values when they load. (The optional SMBIOS driver applies even earlier: from its own DriverEntry, at boot.)
 3. `spoofer.exe verify` after the reboot to confirm every value persisted; `spoofer.exe restore` + another reboot to put everything back.
 
-**Limits (be honest):** values read straight from firmware can't be changed from user mode — SMBIOS strings pulled directly from flash, CPUID microcode features, the TPM's NV storage, and hardware serials fetched via passthrough IOCTLs (e.g. NVMe Identify) still report the real thing. Anti-cheats that mix registry, WMI, and firmware reads will see consistent spoofed data everywhere except those raw-firmware paths.
+**Limits (be honest):** values read straight from firmware can't all be changed from user mode — with the optional [kernel driver](#optional-smbios-kernel-driver) enabled, SMBIOS *table* readers (WMI, `GetSystemFirmwareTable`, anti-cheat firmware scans) report the spoof; without it, or for paths that bypass the tables, CPUID microcode features, the TPM's NV storage, and hardware serials fetched via passthrough IOCTLs (e.g. NVMe Identify) still report the real thing. Anti-cheats that mix registry, WMI, and firmware reads will see consistent spoofed data everywhere except those raw-firmware paths.
+
+## Optional SMBIOS kernel driver
+
+Registry writes cover everything Windows *caches*, but the SMBIOS firmware tables themselves — what `GetSystemFirmwareTable('RSMB')`, WMI's `Win32_BIOS`/`Win32_BaseBoard`/`Win32_ComputerSystemProduct`, and most anti-cheat firmware scans read — live in physical memory below 4GB and were unspoofable from user mode. Spoofer now ships an optional kernel driver that closes that gap:
+
+- **What it does.** Patches the SMBIOS tables in memory: Type 1 (system UUID, serial, SKU, manufacturer, product), Type 2 (baseboard serial, manufacturer, product, version), Type 0 (BIOS vendor, version). Every string patch is length-checked against its slot; over-long replacements are skipped with a warning, never truncated mid-string.
+- **How it installs.** On apply, the exe writes `mssmbios.sys` to `%SystemRoot%\System32\drivers\`, creates the `mssmbios` service (boot-start, low tag — it loads before anti-cheat drivers), signs it with a self-signed code-signing certificate created on the fly, and starts it. The patch plan is stored as a `REG_BINARY` value in the service key so the driver **re-applies it at every boot from DriverEntry** — before Vanguard or anything else reads firmware identity.
+- **Why `mssmbios`.** Boot-time surfaces are what kernel anti-cheats enumerate, so nothing installed says "Spoofer": the service, driver file, device symlink and even the driver's debug strings use `mssmbios` — the name Windows itself uses internally for its System Management BIOS component (the `MSSmBios_*` GUIDs in the DDK), claimed by no stock service.
+- **Verify & restore.** `spoofer verify` reads every patched value back through the driver and checks the boot plan; `spoofer restore` reverts the live tables, deletes the boot plan, stops and removes the service and the driver file — a full clean, and re-apply reinstalls cheaply. Restore is never gated on driver state.
+- **Opt out.** `-no-smbios` on `auto`/`spoof` runs registry-only (the exe keeps working standalone; the driver is purely additive).
+- **Requires** an elevated terminal (driver install) — same as the rest of apply.
 
 ## Windows version compatibility
 
@@ -194,7 +208,8 @@ Spoofer changes everything a write can change — but some surfaces are regenera
 - **Physical WMI attributes.** `Win32_Processor`, `Win32_VideoController` etc. are computed live from hardware at query time, so they keep reporting real values unless the provider is patched. The *persisted* surfaces above (identifiers, device classes, DPID, fingerprints) are what kernel anti-cheat reads at boot.
 - **PnP Enum instance paths.** The volatile `HKLM\HARDWARE` device tree is rebuilt every boot from the persistent `Enum` tree, whose `FriendlyName` values Spoofer rewrites (USB by VID/PID, disks by verified model) so Device Manager and `Win32_PnPEntity` names match the spoofed report. The instance *paths* themselves — which embed the real serial / port identity — are not rewritten: that would mean moving `Enum` keys in lockstep with their `Control` subkeys, deliberately left out as risky.
 - **CPU identity reverts at reboot.** The kernel rebuilds `HKLM\HARDWARE\...\CentralProcessor` from CPUID every boot — it has no persistent counterpart (the BIOS subtree does, via `SystemInformation`). The spoofed CPU name lives there until the next reboot; `verify` detects a reboot and downgrades those checks to informational skips instead of false failures. Kernel anti-cheats read CPUID directly anyway, so nothing persistent is lost.
-- **Raw firmware paths.** SMBIOS strings pulled directly from flash, CPUID microcode features, TPM NV storage, and hardware serials fetched via passthrough IOCTLs (e.g. NVMe Identify) still report the real thing.
+- **Raw firmware paths.** The optional kernel driver covers SMBIOS *table* readers, but paths that bypass the tables still report the real thing: CPUID microcode features, TPM NV storage, and hardware serials fetched via passthrough IOCTLs (e.g. NVMe Identify). Without the driver (`-no-smbios`), SMBIOS table reads also stay real.
+- **The driver is discoverable.** `mssmbios` is named to pass a boot-time enumeration glance, but a deep auditor will find it: a boot-start service in `System32\drivers\` whose Authenticode signature traces to a locally-created "Spoofer Driver Signing" certificate, plus a `PatchPlan` value in its service key. That is the deliberate trade for firmware-table coverage — opt out with `-no-smbios` if you'd rather have zero installed artifacts.
 - **RegisterProducts.** The per-product install records under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\RegisterProducts` — an install-history fingerprint some setup APIs and anti-cheats read — are not yet spoofed. No authoritative, reachable spec for the blob layout could be pinned down (ReactOS ships no `spsvc`, ShowKeyPlus only publishes releases, and code search tokenizes the camelCase term poorly), so rather than guess the format it is documented as a remaining surface.
 - **Volume serials reach API readers after a reboot.** The boot sector is patched immediately (and `spoofer verify` reads it back directly), but mounted-volume APIs like `GetVolumeInformationW` and `Win32_LogicalDisk` keep reporting the serial cached at mount time until the volume is remounted or the machine restarts.
 
