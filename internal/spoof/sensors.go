@@ -3,6 +3,7 @@ package spoof
 import (
 	"math"
 	mrand "math/rand/v2"
+	"sync"
 	"time"
 
 	"github.com/fritzevan9555-svg/spoofer/internal/model"
@@ -12,6 +13,7 @@ import (
 // the baseline values from the active (or generated) profile.
 type SensorSimulator struct {
 	base  *model.Sensors
+	mu    sync.Mutex
 	rng   *mrand.Rand
 	start time.Time
 }
@@ -26,10 +28,14 @@ func NewSensorSimulator(base *model.Sensors) *SensorSimulator {
 }
 
 // Live returns the sensor set with jitter applied, simulating real polling.
+// Safe for concurrent use: HTTP handlers may call it simultaneously, and
+// mrand.Rand is not safe for concurrent use, so the RNG is mutex-guarded.
 func (s *SensorSimulator) Live() *model.Sensors {
 	if s == nil || s.base == nil {
 		return &model.Sensors{}
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	jitter := func(base, amp float64) float64 {
 		if base == 0 {
 			return 0

@@ -22,7 +22,21 @@ import (
 // drained reader so the pause returns immediately.
 func runOneShot(in io.Reader, stdout, stderr io.Writer) int {
 	currentArgs = []string{"spoofer"} // bare runs carry no extra arguments
+	code := runOneShotApply(stdout, stderr)
+	// Pause on every non-delegated outcome — success, a declined UAC prompt
+	// (exit 3), or an engine/detect/apply error (exit 1) — so the
+	// double-clicked user always gets to read the result before the window
+	// closes. When the work was handed to an elevated child, that child owns
+	// its own window and pause, so the parent stays quiet.
+	if !delegated {
+		pauseForEnter(in, stdout)
+	}
+	return code
+}
 
+// runOneShotApply does the actual one-shot work: report an existing spoof, or
+// apply a fresh one via cmdAuto.
+func runOneShotApply(stdout, stderr io.Writer) int {
 	engine, err := spoof.NewEngine()
 	if err != nil {
 		fmt.Fprintf(stderr, "engine: %v\n", err)
@@ -35,18 +49,11 @@ func runOneShot(in io.Reader, stdout, stderr io.Writer) int {
 	}
 	if st != nil {
 		printAlreadySpoofed(stdout, st)
-		if !delegated {
-			pauseForEnter(in, stdout)
-		}
 		return 0
 	}
 	fs := flag.NewFlagSet("auto", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	code := cmdAuto(fs, stdout, stderr)
-	if code == 0 && !delegated {
-		pauseForEnter(in, stdout)
-	}
-	return code
+	return cmdAuto(fs, stdout, stderr)
 }
 
 // printAlreadySpoofed reports the applied profile and why nothing more is
@@ -71,7 +78,10 @@ func printAlreadySpoofed(w io.Writer, st *spoof.State) {
 func pauseForEnter(in io.Reader, w io.Writer) {
 	fmt.Fprint(w, "\nPress Enter to close...")
 	line, err := bufio.NewReader(in).ReadString('\n')
-	if err != nil && strings.TrimSpace(line) == "" {
-		fmt.Fprintln(w) // no input available: exit quietly
+	// ReadString only returns without its delimiter on error, so any error
+	// means no full line was consumed: close the prompt line off whether the
+	// reader hit EOF empty or delivered a partial line first.
+	if err != nil && !strings.HasSuffix(line, "\n") {
+		fmt.Fprintln(w)
 	}
 }

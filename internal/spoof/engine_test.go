@@ -1,6 +1,7 @@
 package spoof
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/fritzevan9555-svg/spoofer/internal/model"
@@ -137,6 +138,34 @@ func TestSensorSimulatorJitter(t *testing.T) {
 	// Base must not be mutated.
 	if base.Temperatures[0].Value != 50 {
 		t.Errorf("simulator mutated base reading: %v", base.Temperatures[0].Value)
+	}
+}
+
+// TestSensorSimulatorConcurrentLive pins that Live is safe under concurrent
+// HTTP handlers: run with -race to catch the shared-mrand source racing.
+func TestSensorSimulatorConcurrentLive(t *testing.T) {
+	base := &model.Sensors{
+		Temperatures: []model.Reading{{Name: "CPU", Value: 50, Unit: "°C"}},
+		Voltages:     []model.Reading{{Name: "VCore", Value: 1.2, Unit: "V"}},
+	}
+	sim := NewSensorSimulator(base)
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				got := sim.Live()
+				if len(got.Temperatures) != 1 || len(got.Voltages) != 1 {
+					t.Error("concurrent Live returned wrong reading count")
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if base.Temperatures[0].Value != 50 || base.Voltages[0].Value != 1.2 {
+		t.Errorf("concurrent Live mutated base: %+v", base)
 	}
 }
 

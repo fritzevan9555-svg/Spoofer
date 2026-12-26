@@ -66,6 +66,11 @@ func relaunchElevated(args []string, stdout io.Writer) bool {
 		}
 	}
 
+	// Set BEFORE the call, not after: ShellExecuteW hands the child the
+	// caller's current environment block, so the guard has to already be in
+	// it when the child starts. Setting it after success would leave the
+	// child unguarded (loop risk) and setting it on failure is harmless —
+	// the parent falls through to guidance and exits without retrying.
 	os.Setenv(envElevatedTried, "1")
 	r, _, _ := procShellExecute.Call(
 		0,
@@ -84,13 +89,4 @@ func relaunchElevated(args []string, stdout io.Writer) bool {
 	fmt.Fprintln(stdout, "Administrator access needed — a UAC prompt will appear.")
 	fmt.Fprintln(stdout, "The spoof continues in the new window that opens.")
 	return true
-}
-
-// quoteArg quotes an argument for a ShellExecuteW command line when it
-// contains spaces, matching the minimal quoting cmd.exe-style parsers accept.
-func quoteArg(a string) string {
-	if !strings.ContainsAny(a, " \t") {
-		return a
-	}
-	return "\"" + strings.ReplaceAll(a, "\"", "\\\"") + "\""
 }

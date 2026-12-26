@@ -317,3 +317,25 @@ func TestOneShotPauseEOF(t *testing.T) {
 		t.Error("pause prompt should render before EOF")
 	}
 }
+
+// TestOneShotPausesOnFailure pins that a one-shot which fails (here: a corrupt
+// state file) still renders the pause prompt, so a double-clicked window never
+// closes before the user can read the error.
+func TestOneShotPausesOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SPOOFER_STATE_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errBuf bytes.Buffer
+	code := runOneShot(strings.NewReader(""), &out, &errBuf)
+	if code != 1 {
+		t.Errorf("corrupt state should exit 1, got %d", code)
+	}
+	if !strings.Contains(errBuf.String(), "load state") {
+		t.Errorf("expected a load-state error, got %q", errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Press Enter to close") {
+		t.Error("a failed one-shot must still pause so the error is readable")
+	}
+}

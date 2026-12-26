@@ -115,7 +115,8 @@ func deterministicGUID(seed string) string {
 }
 
 // isValidGUID reports whether s is a GUID in {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}
-// form (braces optional, any hex case).
+// form (braces optional, any hex case). Dashes are required at the canonical
+// positions: a 36-char run of bare hex digits is NOT a GUID.
 func isValidGUID(s string) bool {
 	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") && len(s) >= 2 {
 		s = s[1 : len(s)-1]
@@ -125,12 +126,14 @@ func isValidGUID(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		switch {
-		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
-		case c == '-':
-			if i != 8 && i != 13 && i != 18 && i != 23 {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
 				return false
 			}
+			continue
+		}
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
 		default:
 			return false
 		}

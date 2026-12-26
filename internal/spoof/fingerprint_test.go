@@ -72,6 +72,7 @@ func TestIsValidGUID(t *testing.T) {
 		"{2EBE1DDE-5555-4ABE-9E4A-9C5DB36541ZZ}", // non-hex
 		"2EBE1DDE-5555-4ABE-9E4A-9C5DB36541AB}",  // trailing } without leading {
 		"zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz",   // 36 chars, no hex digits
+		"2ebe1dde55554abe9e4a9c5db36541ababcd",   // 36 hex chars, no dashes at all
 		"{}",                                     // empty inside braces
 	}
 	for _, s := range invalid {
