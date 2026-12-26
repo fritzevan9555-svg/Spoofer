@@ -65,25 +65,34 @@ typedef struct _SPOOF_TEST_DUMP {
     ULONG OutLen;            /* 0x0C: OutputBufferLength */
     ULONG MajorFn;           /* 0x10: ISL MajorFunction byte (+ Minor<<8) */
     ULONG IrpType;           /* 0x14: IRP.Type (IO_TYPE_IRP = 6) */
-    ULONG_PTR IslPtr;        /* 0x18: pointer the ISL was read from */
+    ULONG_PTR IslPtr;        /* 0x18: CurrentStackLocation pointer the driver read */
     ULONG_PTR MfDevCtrl;     /* 0x20: DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] */
     ULONG_PTR IrpBase;       /* 0x28: the IRP pointer itself */
     ULONG IrpSize;           /* 0x30: IRP.Size */
     ULONG IrpStackCount;     /* 0x34: IRP.StackCount */
     ULONG IrpCurrentLocation;/* 0x38: IRP.CurrentLocation */
     ULONG IrpFlags;          /* 0x3C: IRP.Flags */
-    CHAR RawIsl[80];         /* 0x40: first 0x50 bytes of the ISL */
+    ULONG_PTR CslField;      /* 0x40: raw pointer stored at IrpBase+0xC0 (CurrentStackLocation field) */
+    ULONG_PTR ExpectedIsl;   /* 0x48: IrpBase + sizeof(IRP_X64) — where OUR layout says the slot lives */
+    ULONG IoStatus;          /* 0x50: IRP.IoStatus.Status (low 32) */
+    ULONG _padStatus;        /* 0x54 */
+    ULONG_PTR IoInfo;        /* 0x58: IRP.IoStatus.Information */
+    ULONG_PTR SysBuf;        /* 0x60: IRP.AssociatedIrp.SystemBuffer */
+    CHAR RawIsl[80];         /* 0x68: first 0x50 bytes at IslPtr (what the driver actually dereferenced) */
+    CHAR RawExpected[80];    /* 0xB8: first 0x50 bytes at ExpectedIsl (the in-IRP slot per our layout) */
 } SPOOF_TEST_DUMP, *PSPOOF_TEST_DUMP;
 
 /* Pin the DUMP layout: the Go harness (cmd/drvtest dumpBuf) must mirror these
  * offsets exactly or the diagnostic reads garbage. */
-typedef char ntddk_test_assert_dump_size[(sizeof(SPOOF_TEST_DUMP) == 144) ? 1 : -1];
+typedef char ntddk_test_assert_dump_size[(sizeof(SPOOF_TEST_DUMP) == 264) ? 1 : -1];
 typedef char ntddk_test_assert_dump_islptr[
     (__builtin_offsetof(SPOOF_TEST_DUMP, IslPtr) == 0x18) ? 1 : -1];
 typedef char ntddk_test_assert_dump_irpbase[
     (__builtin_offsetof(SPOOF_TEST_DUMP, IrpBase) == 0x28) ? 1 : -1];
 typedef char ntddk_test_assert_dump_rawisl[
-    (__builtin_offsetof(SPOOF_TEST_DUMP, RawIsl) == 0x40) ? 1 : -1];
+    (__builtin_offsetof(SPOOF_TEST_DUMP, RawIsl) == 0x68) ? 1 : -1];
+typedef char ntddk_test_assert_dump_rawexp[
+    (__builtin_offsetof(SPOOF_TEST_DUMP, RawExpected) == 0xB8) ? 1 : -1];
 
 typedef struct _SPOOF_TEST_EXTENSION {
     ULONG Counter;
@@ -138,6 +147,13 @@ static NTSTATUS TestCleanup(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
 static VOID FillDump(PSPOOF_TEST_DUMP D, PIRP_X64 Irp, PIO_STACK_LOCATION_X64 Sl,
     ULONG Code, ULONG InLen, ULONG OutLen, ULONG Magic) {
     ULONG n;
+    /* The in-IRP slot per OUR layout: IRP base + sizeof(IRP_X64). For a
+     * StackSize=1 device the single ISL lives exactly here, so a correct
+     * dispatch has IslPtr == ExpectedIsl and RawIsl == RawExpected. Any other
+     * relationship localizes the fault: IslPtr!=IrpBase means
+     * CurrentStackLocation was set elsewhere; RawIsl!=RawExpected with equal
+     * pointers means we are reading a stale/recycled slot. */
+    const CHAR *Expected = (const CHAR *)((const CHAR *)Irp + sizeof(IRP_X64));
     D->Magic = Magic;
     D->ResolvedCode = Code;
     D->InLen = InLen;
@@ -153,8 +169,14 @@ static VOID FillDump(PSPOOF_TEST_DUMP D, PIRP_X64 Irp, PIO_STACK_LOCATION_X64 Sl
     D->IrpStackCount = (ULONG)(CHAR)Irp->StackCount;
     D->IrpCurrentLocation = (ULONG)(CHAR)Irp->CurrentLocation;
     D->IrpFlags = Irp->Flags;
+    D->CslField = (ULONG_PTR)Irp->Tail.Overlay.u2.CurrentStackLocation;
+    D->ExpectedIsl = (ULONG_PTR)Expected;
+    D->IoStatus = (ULONG)Irp->IoStatus.Status;
+    D->IoInfo = (ULONG_PTR)Irp->IoStatus.Information;
+    D->SysBuf = (ULONG_PTR)Irp->AssociatedIrp.SystemBuffer;
     for (n = 0; n < sizeof(D->RawIsl); n++) {
         D->RawIsl[n] = ((const CHAR *)Sl)[n];
+        D->RawExpected[n] = Expected[n];
     }
 }
 

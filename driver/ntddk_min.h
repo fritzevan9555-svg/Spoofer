@@ -40,7 +40,14 @@ typedef double DOUBLE;
 typedef unsigned short WCHAR; /* 16-bit on Windows; L"" literals are UTF-16 */
 typedef WCHAR *PWCHAR, *PWSTR;
 typedef const WCHAR *LPCWSTR, *PCWSTR;
-typedef int KIRQL;
+/* KIRQL is a UCHAR in the real WDK (wdm.h: `typedef UCHAR KIRQL`), NOT an int.
+ * Declaring it as `int` inserted 3 bytes of alignment padding after IRP.Cancel,
+ * shifting UserIosb/UserEvent/Overlay/CancelRoutine/UserBuffer/Tail — and
+ * CurrentStackLocation with them — out of place, and inflating sizeof(IRP) from
+ * the real 0xD0 to 0xD8. That mismatch is what corrupted every ISL read: the
+ * driver dereferenced CurrentStackLocation at IRP+0xC0 while the kernel had it
+ * at IRP+0xB8, and sized the IRP allocation with the wrong IoSizeOfIrp. */
+typedef UCHAR KIRQL;
 typedef UCHAR KPROCESSOR_MODE;
 
 #define IN
@@ -318,25 +325,27 @@ typedef struct _IRP_X64 {
     CHAR StackCount;               /* 0x42 */
     CHAR CurrentLocation;          /* 0x43 */
     BOOLEAN Cancel;                /* 0x44 */
-    CHAR _pad4[3];                 /* 0x45 */
-    KIRQL CancelIrql;              /* 0x48 */
-    CCHAR ApcEnvironment;          /* 0x4C */
-    UCHAR AllocationFlags;         /* 0x4D */
-    USHORT _pad5;                  /* 0x4E */
-    PIO_STATUS_BLOCK UserIosb;     /* 0x50 */
-    VOID *UserEvent;               /* 0x58 */
-    union {                        /* 0x60 */
+    /* Real WDK packs Cancel(0x44)/CancelIrql(0x45)/ApcEnvironment(0x46)/
+     * AllocationFlags(0x47) with NO inter-field padding (KIRQL is a UCHAR),
+     * then UserIosb realigns to 0x48. No manual pad bytes may be inserted here
+     * or every following field shifts. */
+    KIRQL CancelIrql;              /* 0x45 */
+    CCHAR ApcEnvironment;          /* 0x46 */
+    UCHAR AllocationFlags;         /* 0x47 */
+    PIO_STATUS_BLOCK UserIosb;     /* 0x48 */
+    VOID *UserEvent;               /* 0x50 */
+    union {                        /* 0x58 */
         struct {
             PVOID UserApcRoutine;
             PVOID UserApcContext;
         } AsynchronousParameters;
         LONGLONG AllocationSize;
     } Overlay;
-    VOID (*CancelRoutine)(struct _IRP_X64 *); /* 0x70 */
-    PVOID UserBuffer;               /* 0x78 */
-    union {                        /* 0x80 = Tail */
+    VOID (*CancelRoutine)(struct _IRP_X64 *); /* 0x68 */
+    PVOID UserBuffer;               /* 0x70 */
+    union {                        /* 0x78 = Tail */
         struct {
-            union {                /* 0x80: KDEVICE_QUEUE_ENTRY(24) vs DriverContext[4](32) */
+            union {                /* 0x78: KDEVICE_QUEUE_ENTRY(24) vs DriverContext[4](32) */
                 struct {           /* KDEVICE_QUEUE_ENTRY */
                     LIST_ENTRY DeviceListEntry;
                     ULONG SortKey;
@@ -344,37 +353,36 @@ typedef struct _IRP_X64 {
                     CHAR _pad6[3];
                 } QueueEntry;
                 PVOID DriverContext[4];
-            } u1;                  /* 0x80..0x9F */
-            VOID *Thread;          /* 0xA0 */
-            PCHAR AuxiliaryBuffer; /* 0xA8 */
-            struct {               /* 0xB0 */
+            } u1;                  /* 0x78..0x97 */
+            VOID *Thread;          /* 0x98 */
+            PCHAR AuxiliaryBuffer; /* 0xA0 */
+            struct {               /* 0xA8 */
                 LIST_ENTRY ListEntry;
-                struct _IO_STACK_LOCATION_X64 *CurrentStackLocation; /* 0xC0 */
+                struct _IO_STACK_LOCATION_X64 *CurrentStackLocation; /* 0xB8 */
             } u2;
-            VOID *OriginalFileObject; /* 0xC8 */
+            VOID *OriginalFileObject; /* 0xC0 */
         } Overlay;
         /* Fallback sized to cover KAPC (88 bytes on x64) so a self-allocated
-         * IRP_X64 is never undersized relative to the kernel's IRP. */
+         * IRP_X64 is never undersized relative to the kernel's IRP. The real
+         * Tail is max(Overlay=80, KAPC=88) = 88, giving sizeof(IRP)=0xD0. */
         CHAR _tail[88];
     } Tail;
 } IRP_X64, *PIRP_X64;
 
 /* ---- IO_STACK_LOCATION (x64 layout) ----
- * Transcribed from the real Windows SDK km/wdm.h (10.0.16299) and cross-checked
- * against ReactOS xdk/iotypes.h. MajorFunction @0, MinorFunction @1, Flags @2,
- * Control @3, then the parameters union @8 (8-byte aligned; the DeviceIoControl
- * members carry POINTER_ALIGNMENT = DECLSPEC_ALIGN(8) on x64):
+ * Verified against the real Windows WDK (zig's any-windows-any/ddk/wdm.h) with
+ * _Static_assert probes: sizeof(IO_STACK_LOCATION) = 0x48. MajorFunction @0,
+ * MinorFunction @1, Flags @2, Control @3, then the parameters union @8 (the
+ * DeviceIoControl members carry POINTER_ALIGNMENT = DECLSPEC_ALIGN(8) on x64):
  *   OutputBufferLength @ +0x08, InputBufferLength @ +0x10,
  *   IoControlCode @ +0x18, Type3InputBuffer @ +0x20.
  *
- * The tail matches the real SDK exactly: DeviceObject @0x30, FileObject @0x38,
- * CompletionRoutine @0x40, Context @0x48 — sizeof 0x50. There is NO
- * NextStackLocation field: "the next stack location down" is reached by pointer
- * arithmetic (CurrentStackLocation - 1), per both ReactOS iofuncs.h and SDK
- * wdm.h IoGetNextIrpStackLocation. An earlier revision of this header carried
- * phantom StartIoKey/StartIoFlags/NextStackLocation fields (sizeof 0x58); they
- * never affect dispatch field reads but break pointer arithmetic, so they are
- * gone. Static asserts below pin every offset.
+ * The tail: DeviceObject @0x28, FileObject @0x30, CompletionRoutine @0x38,
+ * Context @0x40 — sizeof 0x48. The parameters union is 0x20 bytes (its largest
+ * member fits in 32 bytes). There is NO NextStackLocation field: "the next stack
+ * location down" is reached by pointer arithmetic (CurrentStackLocation - 1),
+ * per both ReactOS iofuncs.h and SDK wdm.h IoGetNextIrpStackLocation. Static
+ * asserts below pin every offset.
  */
 typedef struct _IO_STACK_LOCATION_X64 {
     UCHAR MajorFunction; /* 0x00 */
@@ -398,13 +406,13 @@ typedef struct _IO_STACK_LOCATION_X64 {
             ULONG IoControlCode;      /* 0x18 */
             PVOID Type3InputBuffer;   /* 0x20 */
         } DeviceIoControl;
-        CHAR _params[40];
+        CHAR _params[32];
     } Parameters;
-    struct _DEVICE_OBJECT_X64 *DeviceObject; /* 0x30 */
-    struct _FILE_OBJECT_X64 *FileObject;     /* 0x38 */
+    struct _DEVICE_OBJECT_X64 *DeviceObject; /* 0x28 */
+    struct _FILE_OBJECT_X64 *FileObject;     /* 0x30 */
     VOID (*CompletionRoutine)(struct _DEVICE_OBJECT_X64 *, struct _IRP_X64 *,
-        struct _IO_STACK_LOCATION_X64 *); /* 0x40 */
-    PVOID Context; /* 0x48 */
+        struct _IO_STACK_LOCATION_X64 *); /* 0x38 */
+    PVOID Context; /* 0x40 */
 } IO_STACK_LOCATION_X64, *PIO_STACK_LOCATION_X64;
 
 /* ---- FILE_OBJECT (x64, only fields we might touch) ---- */
@@ -503,27 +511,40 @@ extern PVOID MmMapIoSpace(PHYSICAL_ADDRESS PhysicalAddress,
     ULONG_PTR NumberOfBytes, int CacheType);
 extern VOID MmUnmapIoSpace(PVOID BaseAddress, ULONG_PTR NumberOfBytes);
 
-/* ---- static asserts: pin the x64 layouts we depend on ---- */
-typedef char ntddk_min_assert_irp_systembuffer[
+/* ---- static asserts: pin the x64 layouts we depend on ----
+ * All values verified against the real Windows WDK (zig's bundled
+ * any-windows-any/ddk/wdm.h) with _Static_assert probes: sizeof(IRP)=0xD0,
+ * sizeof(IO_STACK_LOCATION)=0x48, CurrentStackLocation @0xB8, ISL DeviceObject
+ * @0x28. An earlier revision used KIRQL=int (real: UCHAR) and a 0x28-byte ISL
+ * parameters union (real: 0x20), which shifted CurrentStackLocation to 0xC0 and
+ * inflated sizeof(IRP) to 0xD8 — corrupting every ISL read at runtime. */
+typedef char ntddk_min_assert_irp_size[(sizeof(IRP_X64) == 0xD0) ? 1 : -1];
+typedef char ntddk_min_assert_irp_sysbuf[
     (__builtin_offsetof(IRP_X64, AssociatedIrp.SystemBuffer) == 0x18) ? 1 : -1];
+typedef char ntddk_min_assert_irp_userbuf[
+    (__builtin_offsetof(IRP_X64, UserBuffer) == 0x70) ? 1 : -1];
+typedef char ntddk_min_assert_irp_tail[
+    (__builtin_offsetof(IRP_X64, Tail) == 0x78) ? 1 : -1];
 typedef char ntddk_min_assert_irp_csl[
-    (__builtin_offsetof(IRP_X64, Tail.Overlay.u2.CurrentStackLocation) == 0xC0) ? 1 : -1];
+    (__builtin_offsetof(IRP_X64, Tail.Overlay.u2.CurrentStackLocation) == 0xB8) ? 1 : -1];
 typedef char ntddk_min_assert_isl_iocode[
     (__builtin_offsetof(IO_STACK_LOCATION_X64, Parameters.DeviceIoControl.IoControlCode) == 0x18) ? 1 : -1];
 typedef char ntddk_min_assert_isl_inlen[
     (__builtin_offsetof(IO_STACK_LOCATION_X64, Parameters.DeviceIoControl.InputBufferLength) == 0x10) ? 1 : -1];
 typedef char ntddk_min_assert_isl_outlen[
     (__builtin_offsetof(IO_STACK_LOCATION_X64, Parameters.DeviceIoControl.OutputBufferLength) == 0x08) ? 1 : -1];
+typedef char ntddk_min_assert_isl_type3[
+    (__builtin_offsetof(IO_STACK_LOCATION_X64, Parameters.DeviceIoControl.Type3InputBuffer) == 0x20) ? 1 : -1];
 typedef char ntddk_min_assert_isl_size[
-    (sizeof(IO_STACK_LOCATION_X64) == 0x50) ? 1 : -1];
+    (sizeof(IO_STACK_LOCATION_X64) == 0x48) ? 1 : -1];
 typedef char ntddk_min_assert_isl_devobj[
-    (__builtin_offsetof(IO_STACK_LOCATION_X64, DeviceObject) == 0x30) ? 1 : -1];
+    (__builtin_offsetof(IO_STACK_LOCATION_X64, DeviceObject) == 0x28) ? 1 : -1];
 typedef char ntddk_min_assert_isl_fileobj[
-    (__builtin_offsetof(IO_STACK_LOCATION_X64, FileObject) == 0x38) ? 1 : -1];
+    (__builtin_offsetof(IO_STACK_LOCATION_X64, FileObject) == 0x30) ? 1 : -1];
 typedef char ntddk_min_assert_isl_completion[
-    (__builtin_offsetof(IO_STACK_LOCATION_X64, CompletionRoutine) == 0x40) ? 1 : -1];
+    (__builtin_offsetof(IO_STACK_LOCATION_X64, CompletionRoutine) == 0x38) ? 1 : -1];
 typedef char ntddk_min_assert_isl_context[
-    (__builtin_offsetof(IO_STACK_LOCATION_X64, Context) == 0x48) ? 1 : -1];
+    (__builtin_offsetof(IO_STACK_LOCATION_X64, Context) == 0x40) ? 1 : -1];
 typedef char ntddk_min_assert_do_mf[
     (__builtin_offsetof(DRIVER_OBJECT_X64, MajorFunction[0]) == 0x70) ? 1 : -1];
 typedef char ntddk_min_assert_do_unload[

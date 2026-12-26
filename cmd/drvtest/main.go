@@ -63,7 +63,8 @@ type infoBuf struct {
 }
 
 // dumpBuf mirrors SPOOF_TEST_DUMP. Field offsets must match the C struct
-// exactly (six ULONGs then 8-byte-aligned pointers, then trailing ULONGs).
+// exactly (six ULONGs, then 8-byte-aligned pointers, then trailing ULONGs,
+// then more pointers, then the two 80-byte raw-ISL captures). Total 264 bytes.
 type dumpBuf struct {
 	Magic             uint32
 	ResolvedCode      uint32
@@ -78,7 +79,14 @@ type dumpBuf struct {
 	IrpStackCount     uint32
 	IrpCurrentLoc     uint32
 	IrpFlags          uint32
+	CslField          uint64
+	ExpectedIsl       uint64
+	IoStatus          uint32
+	_padStatus        uint32
+	IoInfo            uint64
+	SysBuf            uint64
 	RawIsl            [80]byte
+	RawExpected       [80]byte
 }
 
 func main() {
@@ -115,8 +123,8 @@ func checkLayout() error {
 	if sz := unsafe.Sizeof(infoBuf{}); sz != 28 {
 		return fmt.Errorf("infoBuf size = %d, want 28", sz)
 	}
-	if sz := unsafe.Sizeof(dumpBuf{}); sz != 144 {
-		return fmt.Errorf("dumpBuf size = %d, want 144", sz)
+	if sz := unsafe.Sizeof(dumpBuf{}); sz != 264 {
+		return fmt.Errorf("dumpBuf size = %d, want 264", sz)
 	}
 	return nil
 }
@@ -205,7 +213,7 @@ func run(sysAbs, service string) error {
 	fmt.Println("stage 4: device \\\\.\\SpooferTest opened")
 
 	// Stage 4b: DUMP — runtime ground truth for the IRP/ISL layout. The request
-	// carries a 120-byte output buffer; the driver's default case answers
+	// carries a 264-byte output buffer; the driver's default case answers
 	// SUCCESS (not an error) when it falls through, because the I/O manager only
 	// copies the system buffer back to user mode on a non-error status. Three
 	// outcomes, each pointing at a different fault:
@@ -214,6 +222,11 @@ func run(sysAbs, service string) error {
 	//     the driver read (ResolvedCode/RawIsl below) differs from what we sent.
 	//   - error:        dispatch never reached (wrong MajorFunction slot, or
 	//     IopInvalidDeviceRequest answered the IRP before our driver).
+	//
+	// The decisive check after the KIRQL/ISL-union layout fix: IslPtr must equal
+	// ExpectedIsl (IrpBase + 0xD0), delta must be 0xD0, and RawIsl must equal
+	// RawExpected. If IslPtr==ExpectedIsl but RawIsl!=RawExpected, the slot was
+	// never filled; if IslPtr!=ExpectedIsl, CurrentStackLocation points elsewhere.
 	{
 		var db dumpBuf
 		var dret uint32
@@ -225,10 +238,12 @@ func run(sysAbs, service string) error {
 			delta := int64(db.IslPtr) - int64(db.IrpBase)
 			fmt.Printf("stage 4b: magic=0x%08X resolvedCode=0x%08X (want 0x%08X) inLen=%d outLen=%d majorFn=0x%04X irpType=%d\n",
 				db.Magic, db.ResolvedCode, ioctlDump, db.InLen, db.OutLen, db.MajorFn, db.IrpType)
-			fmt.Printf("stage 4b:   islPtr=0x%016X irpBase=0x%016X delta=%d (want 216=0xD8) mfDevCtrl=0x%016X\n",
+			fmt.Printf("stage 4b:   islPtr=0x%016X irpBase=0x%016X delta=%d (want 208=0xD0) mfDevCtrl=0x%016X\n",
 				db.IslPtr, db.IrpBase, delta, db.MfDevCtrl)
-			fmt.Printf("stage 4b:   irpSize=0x%X stackCount=%d currentLocation=%d irpFlags=0x%X bytesReturned=%d\n",
+			fmt.Printf("stage 4b:   irpSize=0x%X (want 0x118) stackCount=%d currentLocation=%d irpFlags=0x%X bytesReturned=%d\n",
 				db.IrpSize, db.IrpStackCount, db.IrpCurrentLoc, db.IrpFlags, dret)
+			fmt.Printf("stage 4b:   cslField=0x%016X expectedIsl=0x%016X islPtr==expectedIsl:%v sysBuf=0x%016X ioStatus=0x%08X ioInfo=%d\n",
+				db.CslField, db.ExpectedIsl, db.IslPtr == db.ExpectedIsl, db.SysBuf, db.IoStatus, db.IoInfo)
 			switch db.Magic {
 			case dumpMagic:
 				if db.ResolvedCode != ioctlDump {
@@ -241,8 +256,10 @@ func run(sysAbs, service string) error {
 					db.Magic, dumpMagic, dfltMagic)
 			}
 		}
-		fmt.Printf("stage 4b:   rawIsl[0x00..0x2F]=%x\n", db.RawIsl[0:0x30])
-		fmt.Printf("stage 4b:   rawIsl[0x30..0x4F]=%x\n", db.RawIsl[0x30:0x50])
+		fmt.Printf("stage 4b:   rawIsl    [0x00..0x2F]=%x\n", db.RawIsl[0:0x30])
+		fmt.Printf("stage 4b:   rawIsl    [0x30..0x47]=%x\n", db.RawIsl[0x30:0x48])
+		fmt.Printf("stage 4b:   rawExpect [0x00..0x2F]=%x\n", db.RawExpected[0:0x30])
+		fmt.Printf("stage 4b:   rawExpect [0x30..0x47]=%x\n", db.RawExpected[0x30:0x48])
 	}
 
 	// Stage 5: PING — magic round-trip + monotonic counter, twice.
