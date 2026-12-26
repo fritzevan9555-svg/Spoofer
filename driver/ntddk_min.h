@@ -65,6 +65,9 @@ typedef UCHAR KPROCESSOR_MODE;
 #define STATUS_NOT_IMPLEMENTED      ((NTSTATUS)0xC0000002L)
 #define STATUS_DEVICE_DOES_NOT_EXIST ((NTSTATUS)0xC0000061L)
 #define STATUS_UNSUCCESSFUL         ((NTSTATUS)0xC0000001L)
+#define STATUS_OBJECT_NAME_NOT_FOUND ((NTSTATUS)0xC0000034L)
+#define STATUS_OBJECT_NAME_COLLISION ((NTSTATUS)0xC0000035L)
+#define STATUS_BUFFER_OVERFLOW      ((NTSTATUS)0x80000005L)
 
 /* ---- IRP major function codes ---- */
 #ifndef FALSE
@@ -220,6 +223,45 @@ typedef struct _LIST_ENTRY {
     struct _LIST_ENTRY *Flink;
     struct _LIST_ENTRY *Blink;
 } LIST_ENTRY, *PLIST_ENTRY;
+
+/* ---- 64-bit integer / physical address (x64: 8-byte union, passed by
+ * value to MmMapIoSpace per the real SDK wdm.h) ---- */
+typedef union _LARGE_INTEGER_X64 {
+    struct {
+        ULONG LowPart;
+        LONG HighPart;
+    } DUMMYSTRUCTNAME;
+    struct {
+        ULONG LowPart;
+        LONG HighPart;
+    } DUMMYUNIONNAME;
+    LONGLONG QuadPart;
+} LARGE_INTEGER_X64, *PLARGE_INTEGER_X64;
+typedef LARGE_INTEGER_X64 PHYSICAL_ADDRESS, *PPHYSICAL_ADDRESS;
+
+/* ---- memory caching types (values from the real SDK wdm.h enum) ---- */
+#define MmNonCached 0
+#define MmCached    1
+#define MmWriteCombined 2
+
+/* ---- object attributes (x64 layout, sizeof 0x30; used by the Zw*Key
+ * family which takes POBJECT_ATTRIBUTES) ---- */
+typedef struct _OBJECT_ATTRIBUTES_X64 {
+    ULONG Length;                   /* 0x00: sizeof(this struct) */
+    VOID *RootDirectory;            /* 0x08: HANDLE */
+    PUNICODE_STRING ObjectName;     /* 0x10 */
+    ULONG Attributes;               /* 0x18 */
+    VOID *SecurityDescriptor;       /* 0x20 */
+    VOID *SecurityQualityOfService; /* 0x28 */
+} OBJECT_ATTRIBUTES_X64, *POBJECT_ATTRIBUTES_X64;
+
+/* ---- registry value information (KeyValuePartialInformation) ---- */
+typedef struct _KEY_VALUE_PARTIAL_INFORMATION_X64 {
+    ULONG TitleIndex;   /* 0x00 */
+    ULONG Type;         /* 0x04: REG_SZ etc. */
+    ULONG DataLength;   /* 0x08 */
+    UCHAR Data[1];      /* 0x0C: variable */
+} KEY_VALUE_PARTIAL_INFORMATION_X64, *PKEY_VALUE_PARTIAL_INFORMATION_X64;
 
 /* ---- device object (x64 layout, transcribed from ReactOS iotypes.h) ----
  *   Type(2) Size(2) ReferenceCount(4) DriverObject(8) NextDevice(8)
@@ -442,6 +484,7 @@ extern NTSTATUS ZwSetValueKey(PVOID KeyHandle, PUNICODE_STRING ValueName,
 extern NTSTATUS ZwQueryValueKey(PVOID KeyHandle, PUNICODE_STRING ValueName,
     int KeyValueInformationClass, PVOID KeyValueInformation,
     ULONG Length, PULONG ResultLength);
+extern NTSTATUS ZwDeleteValueKey(PVOID KeyHandle, PUNICODE_STRING ValueName);
 extern VOID ZwClose(PVOID KeyHandle);
 extern NTSTATUS ZwQueryInformationFile(PVOID FileHandle,
     PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation,
@@ -454,6 +497,11 @@ extern NTSTATUS IoBuildDeviceIoControlRequest(ULONG IoControlCode,
 extern LONG IoCallDriver(struct _DEVICE_OBJECT_X64 *DeviceObject,
     struct _IRP_X64 *Irp);
 extern VOID KeStallExecutionProcessor(ULONG Microseconds);
+/* MmMapIoSpace takes PHYSICAL_ADDRESS BY VALUE (8-byte union on x64),
+ * per the real SDK wdm.h. IRQL <= DISPATCH_LEVEL required. */
+extern PVOID MmMapIoSpace(PHYSICAL_ADDRESS PhysicalAddress,
+    ULONG_PTR NumberOfBytes, int CacheType);
+extern VOID MmUnmapIoSpace(PVOID BaseAddress, ULONG_PTR NumberOfBytes);
 
 /* ---- static asserts: pin the x64 layouts we depend on ---- */
 typedef char ntddk_min_assert_irp_systembuffer[
@@ -490,5 +538,13 @@ typedef char ntddk_min_assert_do_chars[
     (__builtin_offsetof(DEVICE_OBJECT_X64, Characteristics) == 0x34) ? 1 : -1];
 typedef char ntddk_min_assert_do_ext[
     (__builtin_offsetof(DEVICE_OBJECT_X64, DeviceExtension) == 0x40) ? 1 : -1];
+typedef char ntddk_min_assert_objattr_size[
+    (sizeof(OBJECT_ATTRIBUTES_X64) == 0x30) ? 1 : -1];
+typedef char ntddk_min_assert_objattr_name[
+    (__builtin_offsetof(OBJECT_ATTRIBUTES_X64, ObjectName) == 0x10) ? 1 : -1];
+typedef char ntddk_min_assert_kvpi_data[
+    (__builtin_offsetof(KEY_VALUE_PARTIAL_INFORMATION_X64, Data) == 0x0C) ? 1 : -1];
+typedef char ntddk_min_assert_physaddr_size[
+    (sizeof(PHYSICAL_ADDRESS) == 8) ? 1 : -1];
 
 #endif /* NTDDK_MIN_H */

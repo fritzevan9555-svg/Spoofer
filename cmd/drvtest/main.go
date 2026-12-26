@@ -63,17 +63,22 @@ type infoBuf struct {
 }
 
 // dumpBuf mirrors SPOOF_TEST_DUMP. Field offsets must match the C struct
-// exactly (all 8-byte aligned after the first four ULONGs).
+// exactly (six ULONGs then 8-byte-aligned pointers, then trailing ULONGs).
 type dumpBuf struct {
-	Magic        uint32
-	ResolvedCode uint32
-	InLen        uint32
-	OutLen       uint32
-	MajorFn      uint32
-	_pad         uint32
-	IslPtr       uint64
-	MfDevCtrl    uint64
-	RawIsl       [80]byte
+	Magic             uint32
+	ResolvedCode      uint32
+	InLen             uint32
+	OutLen            uint32
+	MajorFn           uint32
+	IrpType           uint32
+	IslPtr            uint64
+	MfDevCtrl         uint64
+	IrpBase           uint64
+	IrpSize           uint32
+	IrpStackCount     uint32
+	IrpCurrentLoc     uint32
+	IrpFlags          uint32
+	RawIsl            [80]byte
 }
 
 func main() {
@@ -110,8 +115,8 @@ func checkLayout() error {
 	if sz := unsafe.Sizeof(infoBuf{}); sz != 28 {
 		return fmt.Errorf("infoBuf size = %d, want 28", sz)
 	}
-	if sz := unsafe.Sizeof(dumpBuf{}); sz != 120 {
-		return fmt.Errorf("dumpBuf size = %d, want 120", sz)
+	if sz := unsafe.Sizeof(dumpBuf{}); sz != 144 {
+		return fmt.Errorf("dumpBuf size = %d, want 144", sz)
 	}
 	return nil
 }
@@ -212,20 +217,28 @@ func run(sysAbs, service string) error {
 	{
 		var db dumpBuf
 		var dret uint32
-		if err := ioctl(h, ioctlDump, 0, nil, unsafe.Sizeof(db), unsafe.Pointer(&db), &dret); err != nil {
+		err := ioctl(h, ioctlDump, 0, nil, unsafe.Sizeof(db), unsafe.Pointer(&db), &dret)
+		if err != nil {
 			fmt.Printf("stage 4b: DUMP failed: %v\n", err)
 			fmt.Println("stage 4b:   => dispatch NEVER reached (MajorFunction slot or I/O-manager path)")
-		} else if db.Magic == dfltMagic {
-			fmt.Printf("stage 4b: DUMP fell through (magic=0x%08X): driver read code=0x%08X, want 0x%08X\n",
-				db.Magic, db.ResolvedCode, ioctlDump)
-			fmt.Println("stage 4b:   => dispatch reached; IoControlCode arrived corrupted (ISL offset mismatch)")
 		} else {
-			fmt.Printf("stage 4b: DUMP magic=0x%08X resolvedCode=0x%08X (want 0x%08X) inLen=%d outLen=%d majorFn=0x%04X\n",
-				db.Magic, db.ResolvedCode, ioctlDump, db.InLen, db.OutLen, db.MajorFn)
-			fmt.Printf("stage 4b:   islPtr=0x%016X mfDevCtrl=0x%016X bytesReturned=%d\n",
-				db.IslPtr, db.MfDevCtrl, dret)
-			if db.Magic != dumpMagic {
-				fmt.Printf("stage 4b:   WARNING unexpected magic (want 0x%08X)\n", dumpMagic)
+			delta := int64(db.IslPtr) - int64(db.IrpBase)
+			fmt.Printf("stage 4b: magic=0x%08X resolvedCode=0x%08X (want 0x%08X) inLen=%d outLen=%d majorFn=0x%04X irpType=%d\n",
+				db.Magic, db.ResolvedCode, ioctlDump, db.InLen, db.OutLen, db.MajorFn, db.IrpType)
+			fmt.Printf("stage 4b:   islPtr=0x%016X irpBase=0x%016X delta=%d (want 216=0xD8) mfDevCtrl=0x%016X\n",
+				db.IslPtr, db.IrpBase, delta, db.MfDevCtrl)
+			fmt.Printf("stage 4b:   irpSize=0x%X stackCount=%d currentLocation=%d irpFlags=0x%X bytesReturned=%d\n",
+				db.IrpSize, db.IrpStackCount, db.IrpCurrentLoc, db.IrpFlags, dret)
+			switch db.Magic {
+			case dumpMagic:
+				if db.ResolvedCode != ioctlDump {
+					fmt.Printf("stage 4b:   WARNING matched DUMP but resolvedCode=0x%08X\n", db.ResolvedCode)
+				}
+			case dfltMagic:
+				fmt.Println("stage 4b:   => dispatch reached; IoControlCode arrived corrupted (ISL not filled as expected)")
+			default:
+				fmt.Printf("stage 4b:   WARNING unexpected magic 0x%08X (want DUMP=0x%08X or DFLT=0x%08X)\n",
+					db.Magic, dumpMagic, dfltMagic)
 			}
 		}
 		fmt.Printf("stage 4b:   rawIsl[0x00..0x2F]=%x\n", db.RawIsl[0:0x30])

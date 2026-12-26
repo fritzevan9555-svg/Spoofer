@@ -64,11 +64,26 @@ typedef struct _SPOOF_TEST_DUMP {
     ULONG InLen;             /* 0x08: InputBufferLength */
     ULONG OutLen;            /* 0x0C: OutputBufferLength */
     ULONG MajorFn;           /* 0x10: ISL MajorFunction byte (+ Minor<<8) */
-    ULONG _pad;              /* 0x14 */
+    ULONG IrpType;           /* 0x14: IRP.Type (IO_TYPE_IRP = 6) */
     ULONG_PTR IslPtr;        /* 0x18: pointer the ISL was read from */
     ULONG_PTR MfDevCtrl;     /* 0x20: DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] */
-    CHAR RawIsl[80];         /* 0x28: first 0x50 bytes of the ISL */
+    ULONG_PTR IrpBase;       /* 0x28: the IRP pointer itself */
+    ULONG IrpSize;           /* 0x30: IRP.Size */
+    ULONG IrpStackCount;     /* 0x34: IRP.StackCount */
+    ULONG IrpCurrentLocation;/* 0x38: IRP.CurrentLocation */
+    ULONG IrpFlags;          /* 0x3C: IRP.Flags */
+    CHAR RawIsl[80];         /* 0x40: first 0x50 bytes of the ISL */
 } SPOOF_TEST_DUMP, *PSPOOF_TEST_DUMP;
+
+/* Pin the DUMP layout: the Go harness (cmd/drvtest dumpBuf) must mirror these
+ * offsets exactly or the diagnostic reads garbage. */
+typedef char ntddk_test_assert_dump_size[(sizeof(SPOOF_TEST_DUMP) == 144) ? 1 : -1];
+typedef char ntddk_test_assert_dump_islptr[
+    (__builtin_offsetof(SPOOF_TEST_DUMP, IslPtr) == 0x18) ? 1 : -1];
+typedef char ntddk_test_assert_dump_irpbase[
+    (__builtin_offsetof(SPOOF_TEST_DUMP, IrpBase) == 0x28) ? 1 : -1];
+typedef char ntddk_test_assert_dump_rawisl[
+    (__builtin_offsetof(SPOOF_TEST_DUMP, RawIsl) == 0x40) ? 1 : -1];
 
 typedef struct _SPOOF_TEST_EXTENSION {
     ULONG Counter;
@@ -110,6 +125,37 @@ static NTSTATUS TestCleanup(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
     return STATUS_SUCCESS;
+}
+
+/*
+ * FillDump snapshots everything the harness needs to tell the three DUMP faults
+ * apart: the resolved IOCTL fields, the ISL pointer, the IRP pointer, and the
+ * IRP-level state (Type/Size/StackCount/CurrentLocation/Flags). The decisive
+ * check is IslPtr - IrpBase: for a StackSize=1 device the single ISL slot lives
+ * at IRP+0xD8, so a correct dispatch reads IslPtr - IrpBase == 0xD8. Anything
+ * else means the CurrentStackLocation pointer does not point where we think.
+ */
+static VOID FillDump(PSPOOF_TEST_DUMP D, PIRP_X64 Irp, PIO_STACK_LOCATION_X64 Sl,
+    ULONG Code, ULONG InLen, ULONG OutLen, ULONG Magic) {
+    ULONG n;
+    D->Magic = Magic;
+    D->ResolvedCode = Code;
+    D->InLen = InLen;
+    D->OutLen = OutLen;
+    D->MajorFn = (ULONG)Sl->MajorFunction | ((ULONG)Sl->MinorFunction << 8);
+    D->IrpType = (ULONG)Irp->Type;
+    D->IslPtr = (ULONG_PTR)Sl;
+    D->MfDevCtrl = g_DriverObject
+        ? (ULONG_PTR)g_DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL]
+        : 0;
+    D->IrpBase = (ULONG_PTR)Irp;
+    D->IrpSize = (ULONG)Irp->Size;
+    D->IrpStackCount = (ULONG)(CHAR)Irp->StackCount;
+    D->IrpCurrentLocation = (ULONG)(CHAR)Irp->CurrentLocation;
+    D->IrpFlags = Irp->Flags;
+    for (n = 0; n < sizeof(D->RawIsl); n++) {
+        D->RawIsl[n] = ((const CHAR *)Sl)[n];
+    }
 }
 
 static NTSTATUS TestDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
@@ -182,27 +228,12 @@ static NTSTATUS TestDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp)
     }
     case IOCTL_SPOOF_TEST_DUMP: {
         PSPOOF_TEST_DUMP Dump;
-        ULONG n;
         if (OutLen < sizeof(SPOOF_TEST_DUMP)) {
             Status = STATUS_BUFFER_TOO_SMALL;
             break;
         }
         Dump = (PSPOOF_TEST_DUMP)Irp->AssociatedIrp.SystemBuffer;
-        Dump->Magic = 0x504d5544u; /* "DUM" + 'P'-ish marker */
-        Dump->ResolvedCode = IoControlCode;
-        Dump->InLen = InLen;
-        Dump->OutLen = OutLen;
-        Dump->MajorFn = (ULONG)Sl->MajorFunction | ((ULONG)Sl->MinorFunction << 8);
-        Dump->_pad = 0;
-        Dump->IslPtr = (ULONG_PTR)Sl;
-        Dump->MfDevCtrl = g_DriverObject
-            ? (ULONG_PTR)g_DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL]
-            : 0;
-        /* Copy the first 0x50 ISL bytes verbatim. The buffer is 80 bytes, so
-         * bound the copy by both to stay safe against a short OutLen. */
-        for (n = 0; n < sizeof(Dump->RawIsl); n++) {
-            Dump->RawIsl[n] = ((const CHAR *)Sl)[n];
-        }
+        FillDump(Dump, Irp, Sl, IoControlCode, InLen, OutLen, 0x504d5544u);
         Info = sizeof(SPOOF_TEST_DUMP);
         break;
     }
@@ -238,20 +269,7 @@ static NTSTATUS TestDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp)
          */
         if (OutLen >= sizeof(SPOOF_TEST_DUMP)) {
             PSPOOF_TEST_DUMP Dump = (PSPOOF_TEST_DUMP)Irp->AssociatedIrp.SystemBuffer;
-            ULONG n;
-            Dump->Magic = 0x4445464cu; /* "DFLT" — fell through to default */
-            Dump->ResolvedCode = IoControlCode;
-            Dump->InLen = InLen;
-            Dump->OutLen = OutLen;
-            Dump->MajorFn = (ULONG)Sl->MajorFunction | ((ULONG)Sl->MinorFunction << 8);
-            Dump->_pad = 0;
-            Dump->IslPtr = (ULONG_PTR)Sl;
-            Dump->MfDevCtrl = g_DriverObject
-                ? (ULONG_PTR)g_DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL]
-                : 0;
-            for (n = 0; n < sizeof(Dump->RawIsl); n++) {
-                Dump->RawIsl[n] = ((const CHAR *)Sl)[n];
-            }
+            FillDump(Dump, Irp, Sl, IoControlCode, InLen, OutLen, 0x4445464cu);
             Info = sizeof(SPOOF_TEST_DUMP);
             /* Status stays STATUS_SUCCESS on purpose — see comment above. */
         } else {
