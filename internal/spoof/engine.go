@@ -84,6 +84,23 @@ type State struct {
 	// before TPM NV spoofing existed, on machines without a TPM 2.0, and when
 	// no NV index passed the spoofability filters.
 	TPMNVSpoofed []TPMNVRewriteRecord `json:"tpmNVSpoofed,omitempty"`
+	// CpuIdSpoofed records the CPUID leaf override plan applied through the
+	// hypervisor shim (msfirmware.sys), so verify can read the patched leaves
+	// back and restore can remove the plan. Nil when CPUID spoofing was not
+	// part of the profile or the shim could not be installed.
+	CpuIdSpoofed *CpuIdSpoofRecord `json:"cpuIdSpoofed,omitempty"`
+	// PciConfigSpoofed records the raw PCI config-space override plan applied
+	// on top of the hypervisor shim's config access path. Nil when no PCI
+	// device had a spoofable override or the shim is unavailable.
+	PciConfigSpoofed *PciConfigSpoofRecord `json:"pciConfigSpoofed,omitempty"`
+	// UsbSerialSpoofed records the USB serial-descriptor plan applied by the
+	// USB filter driver. Nil when no device exposed a serial string or the
+	// filter could not be installed.
+	UsbSerialSpoofed *UsbSerialSpoofRecord `json:"usbSerialSpoofed,omitempty"`
+	// GpuIdentitySpoofed records the GPU UUID/LUID + EDID-over-cable plan
+	// applied by the display miniport filter. Nil when no GPU needed an
+	// identity patch or the filter could not be installed.
+	GpuIdentitySpoofed *GpuIdentitySpoofRecord `json:"gpuIdentitySpoofed,omitempty"`
 }
 
 // Engine applies and restores spoof profiles.

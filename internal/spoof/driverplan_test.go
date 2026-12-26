@@ -11,7 +11,11 @@ func TestDriverDataEnvelopeRoundTrip(t *testing.T) {
 	smbiosPlan := []byte("SPPT-fake-plan")
 	storagePlan := []byte("SPST-fake-storage")
 	cpuPlan := []byte("SCPU-fake-cpu")
-	blob := BuildDriverData(smbiosPlan, storagePlan, cpuPlan)
+	cpuIDPlan := []byte("SCPD-fake-cpuid")
+	pciPlan := []byte("SCFG-fake-pci")
+	usbPlan := []byte("SUSB-fake-usb")
+	gpuPlan := []byte("SGPU-fake-gpu")
+	blob := BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan)
 	if len(blob) < driverDataHeaderSize {
 		t.Fatalf("blob too short: %d", len(blob))
 	}
@@ -22,12 +26,13 @@ func TestDriverDataEnvelopeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseDriverData: %v", err)
 	}
-	if string(secs.Smbios) != string(smbiosPlan) || string(secs.Storage) != string(storagePlan) || string(secs.CPU) != string(cpuPlan) {
+	if string(secs.Smbios) != string(smbiosPlan) || string(secs.Storage) != string(storagePlan) || string(secs.CPU) != string(cpuPlan) ||
+		string(secs.CPUID) != string(cpuIDPlan) || string(secs.PCI) != string(pciPlan) || string(secs.USB) != string(usbPlan) || string(secs.GPU) != string(gpuPlan) {
 		t.Errorf("sections = %+v", secs)
 	}
 
 	// Empty sections are skipped (count matches the non-empty ones).
-	blob = BuildDriverData(nil, storagePlan, nil)
+	blob = BuildDriverData(nil, storagePlan, nil, nil, nil, nil, nil)
 	if c := binary.LittleEndian.Uint32(blob[8:12]); c != 1 {
 		t.Errorf("section count = %d, want 1", c)
 	}
@@ -35,7 +40,7 @@ func TestDriverDataEnvelopeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse sparse: %v", err)
 	}
-	if len(secs.Smbios) != 0 || len(secs.CPU) != 0 || string(secs.Storage) != string(storagePlan) {
+	if len(secs.Smbios) != 0 || len(secs.CPU) != 0 || len(secs.CPUID) != 0 || len(secs.PCI) != 0 || len(secs.USB) != 0 || len(secs.GPU) != 0 || string(secs.Storage) != string(storagePlan) {
 		t.Errorf("sparse sections = %+v", secs)
 	}
 

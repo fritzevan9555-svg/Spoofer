@@ -51,9 +51,11 @@ mkdir -p out "$OUT"
   -Wall -Wextra -O2
 "$ZIG" cc -target x86_64-windows-gnu -c driver/storageflt.c -o out/storageflt.obj \
   -Wall -Wextra -O2
+"$ZIG" cc -target x86_64-windows-gnu -c driver/hypervisor.c -o out/hypervisor.obj \
+  -Wall -Wextra -O2
 
 "$ZIG" cc -target x86_64-windows-gnu -shared -nostdlib \
-  '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/storageflt.obj out/ntoskrnl.dll -o out/msfirmware.sys
+  '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/storageflt.obj out/hypervisor.obj out/ntoskrnl.dll -o out/msfirmware.sys
 
 "$GO" run ./cmd/fiximport -in out/msfirmware.sys -rename ntoskrnl.dll=ntoskrnl.exe -zerobuildtime
 

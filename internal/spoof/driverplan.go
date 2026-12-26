@@ -13,7 +13,7 @@ import (
 // one obfuscated REG_BINARY value ("DriverData") from its service key at
 // DriverEntry and re-applies everything before any anti-cheat driver loads:
 //
-//	header:  "SPD2" | u32 version (2) | u32 sectionCount
+//	header:  "SPD2" | u32 version (3) | u32 sectionCount
 //	section: u32 type | u32 length | bytes[length]
 //
 // Section types:
@@ -21,18 +21,26 @@ import (
 //	1 = SMBIOS byte-patch plan (SPPT, internal/smbios/ser.go)
 //	2 = storage rewrite table   (SPST, storage.go)
 //	3 = CPU registry values     (SCPU, below)
+//	4 = CPUID leaf overrides    (SCPD, cpuid.go)
+//	5 = PCI config overrides    (SCFG, pciconfig.go)
+//	6 = USB serial descriptors  (SUSB, usbserial.go)
+//	7 = GPU identity + EDID     (SGPU, gpuident.go)
 //
 // The stored value is XOR-obfuscated so the registry does not literally spell
 // out a patch plan; the driver decodes it with the same fixed byte mask.
 const (
 	driverDataMagic      = "SPD2"
-	driverDataVersion    = 2
+	driverDataVersion    = 3
 	driverDataHeaderSize = 12
 	driverSectionHeader  = 8
 
 	sectionSmbios  = 1
 	sectionStorage = 2
 	sectionCPU     = 3
+	sectionCPUID   = 4
+	sectionPCI     = 5
+	sectionUSB     = 6
+	sectionGPU     = 7
 
 	cpuPlanMagic   = "SCPU"
 	cpuPlanVersion = 1
@@ -42,7 +50,7 @@ const (
 
 // BuildDriverData assembles the SPD2 envelope from the section payloads.
 // Empty sections are skipped so a registry-only/SMBIOS-only plan stays small.
-func BuildDriverData(smbiosPlan, storagePlan, cpuPlan []byte) []byte {
+func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan []byte) []byte {
 	sections := []struct {
 		typ  uint32
 		data []byte
@@ -50,6 +58,10 @@ func BuildDriverData(smbiosPlan, storagePlan, cpuPlan []byte) []byte {
 		{sectionSmbios, smbiosPlan},
 		{sectionStorage, storagePlan},
 		{sectionCPU, cpuPlan},
+		{sectionCPUID, cpuIDPlan},
+		{sectionPCI, pciPlan},
+		{sectionUSB, usbPlan},
+		{sectionGPU, gpuPlan},
 	}
 	count := 0
 	for _, s := range sections {
@@ -57,7 +69,8 @@ func BuildDriverData(smbiosPlan, storagePlan, cpuPlan []byte) []byte {
 			count++
 		}
 	}
-	out := make([]byte, 0, driverDataHeaderSize+count*driverSectionHeader+len(smbiosPlan)+len(storagePlan)+len(cpuPlan))
+	total := len(smbiosPlan) + len(storagePlan) + len(cpuPlan) + len(cpuIDPlan) + len(pciPlan) + len(usbPlan) + len(gpuPlan)
+	out := make([]byte, 0, driverDataHeaderSize+count*driverSectionHeader+total)
 	hdr := make([]byte, driverDataHeaderSize)
 	copy(hdr[0:4], driverDataMagic)
 	binary.LittleEndian.PutUint32(hdr[4:8], driverDataVersion)
@@ -81,6 +94,10 @@ type DriverDataSections struct {
 	Smbios  []byte
 	Storage []byte
 	CPU     []byte
+	CPUID   []byte
+	PCI     []byte
+	USB     []byte
+	GPU     []byte
 }
 
 // ParseDriverData decodes an SPD2 envelope.
@@ -116,6 +133,14 @@ func ParseDriverData(data []byte) (DriverDataSections, error) {
 			out.Storage = payload
 		case sectionCPU:
 			out.CPU = payload
+		case sectionCPUID:
+			out.CPUID = payload
+		case sectionPCI:
+			out.PCI = payload
+		case sectionUSB:
+			out.USB = payload
+		case sectionGPU:
+			out.GPU = payload
 		}
 	}
 	return out, nil

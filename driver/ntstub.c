@@ -164,4 +164,19 @@ long __cdecl IoCallDriver(void *DeviceObject, void *Irp) { return 0; }
 extern void *PsLoadedModuleList;
 extern void *MmSystemRangeStart;
 
+/* --- hypervisor shim (driver v3) --- */
+extern unsigned long __cdecl KeQueryActiveProcessorCountEx(unsigned short NumberGroup);
+unsigned long __cdecl KeQueryActiveProcessorCountEx(unsigned short NumberGroup) { return 0; }
+
+extern void __cdecl KeSetSystemAffinityThreadEx(unsigned long long AffinityMask);
+void __cdecl KeSetSystemAffinityThreadEx(unsigned long long AffinityMask) {}
+
+extern void __cdecl KeRevertToUserAffinityThreadEx(void);
+void __cdecl KeRevertToUserAffinityThreadEx(void) {}
+
+extern unsigned long long __cdecl MmGetPhysicalAddress(void *BaseAddress);
+unsigned long long __cdecl MmGetPhysicalAddress(void *BaseAddress) { return 0; }
+
+void __cdecl ___chkstk_ms(long Size) { (void)Size; }
+
 void DummyEntryPoint(void) {}

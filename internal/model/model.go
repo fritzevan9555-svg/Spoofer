@@ -77,6 +77,8 @@ type GPU struct {
 	VendorID          string  `json:"vendorId"`
 	DeviceID          string  `json:"deviceId"`
 	Revision          string  `json:"revision"`
+	SubSysVendorID    string  `json:"subSysVendorId,omitempty"` // PCI config 0x2C, e.g. "1462"
+	SubSysDeviceID    string  `json:"subSysDeviceId,omitempty"` // PCI config 0x2E, e.g. "878C"
 	MemoryMB          int     `json:"memoryMB"`
 	MemoryType        string  `json:"memoryType"` // GDDR6, GDDR6X, HBM2e...
 	DriverVersion     string  `json:"driverVersion"`

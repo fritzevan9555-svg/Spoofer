@@ -72,6 +72,8 @@ typedef UCHAR KPROCESSOR_MODE;
 #define STATUS_NOT_IMPLEMENTED      ((NTSTATUS)0xC0000002L)
 #define STATUS_DEVICE_DOES_NOT_EXIST ((NTSTATUS)0xC0000061L)
 #define STATUS_UNSUCCESSFUL         ((NTSTATUS)0xC0000001L)
+#define STATUS_NOT_SUPPORTED        ((NTSTATUS)0xC00000BBL)
+#define STATUS_INSUFFICIENT_RESOURCES ((NTSTATUS)0xC000009AL)
 #define STATUS_OBJECT_NAME_NOT_FOUND ((NTSTATUS)0xC0000034L)
 #define STATUS_OBJECT_NAME_COLLISION ((NTSTATUS)0xC0000035L)
 #define STATUS_BUFFER_OVERFLOW      ((NTSTATUS)0x80000005L)
@@ -719,5 +721,19 @@ extern VOID IoDetachDevice(PDEVICE_OBJECT_X64 TargetDevice);
 extern VOID ExFreePool(PVOID P);
 extern NTSTATUS PoCallDriver(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp);
 extern VOID PoStartNextPowerIrp(PIRP_X64 Irp);
+
+/* ---- extra kernel imports used by the hypervisor shim (driver v3) ----
+ * On x64 (Windows 8+) KAFFINITY is a single group-0 mask, one bit per logical
+ * processor. KeSetSystemAffinityThreadEx pins the current thread to exactly the
+ * CPUs in the mask until KeRevertToUserAffinityThreadEx runs — the standard
+ * trick for per-CPU VMX setup from a driver's DriverEntry thread. */
+typedef unsigned long long KAFFINITY;
+extern ULONG KeQueryActiveProcessorCountEx(USHORT NumberGroup);
+extern VOID KeSetSystemAffinityThreadEx(KAFFINITY AffinityMask);
+extern VOID KeRevertToUserAffinityThreadEx(VOID);
+/* Physical address of any system virtual address, returned BY VALUE (8-byte
+ * LARGE_INTEGER on x64). Used to turn the 4KB-aligned pool pages that hold the
+ * VMXON region and per-CPU VMCS into the physical addresses VMX requires. */
+extern PHYSICAL_ADDRESS MmGetPhysicalAddress(PVOID BaseAddress);
 
 #endif /* NTDDK_MIN_H */

@@ -162,19 +162,43 @@ func detectGPU(r *model.Report) {
 		memMB = estimateVRAM(g.Name)
 	}
 	name := clean(g.Name)
+	vid, did := parseVEN_DID(g.PNPDeviceID)
+	subVid, subDid := parseSubSys(g.PNPDeviceID)
 	r.GPU = model.GPU{
-		Name:          name,
-		Vendor:        gpuVendor(name),
-		DeviceID:      pnpDeviceID(g.PNPDeviceID),
-		DriverVersion: clean(g.DriverVersion),
-		DriverDate:    clean(g.DriverDate),
-		MemoryMB:      int(memMB),
-		MemoryType:    videoMemoryTypes[g.VideoMemoryType],
-		Resolution:    formatRes(g.CurrentHorizontalResolution, g.CurrentVerticalResolution),
-		Serial:        pnpDeviceID(g.PNPDeviceID),
-		Architecture:  gpuArch(name),
-		BIOSVersion:   detectVideoBIOS(name),
+		Name:           name,
+		Vendor:         gpuVendor(name),
+		VendorID:       vid,
+		DeviceID:       did,
+		Revision:       pnpRevision(g.PNPDeviceID),
+		SubSysVendorID: subVid,
+		SubSysDeviceID: subDid,
+		DriverVersion:  clean(g.DriverVersion),
+		DriverDate:     clean(g.DriverDate),
+		MemoryMB:       int(memMB),
+		MemoryType:     videoMemoryTypes[g.VideoMemoryType],
+		Resolution:     formatRes(g.CurrentHorizontalResolution, g.CurrentVerticalResolution),
+		Serial:         pnpDeviceID(g.PNPDeviceID),
+		Architecture:   gpuArch(name),
+		BIOSVersion:    detectVideoBIOS(name),
 	}
+}
+
+// parseSubSys extracts the subsystem vendor/device IDs from a PCI PnP device
+// ID ("PCI\VEN_10DE&DEV_2204&SUBSYS_878C1462&REV_A1\..."). The SUBSYS field
+// packs the device ID in the high half and the vendor ID in the low half.
+func parseSubSys(s string) (vid, did string) {
+	idx := strings.Index(s, "SUBSYS_")
+	if idx < 0 {
+		return "", ""
+	}
+	field := s[idx+7:]
+	if amp := strings.Index(field, "&"); amp >= 0 {
+		field = field[:amp]
+	}
+	if len(field) < 8 {
+		return "", ""
+	}
+	return "0x" + field[4:], "0x" + field[:4]
 }
 
 // detectVideoBIOS reads the video-BIOS version from the persistent

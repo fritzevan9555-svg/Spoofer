@@ -1,0 +1,211 @@
+package spoof
+
+import (
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/fritzevan9555-svg/spoofer/internal/model"
+)
+
+// GPU identity spoofing below the registry surface. Three identifiers survive
+// every registry rewrite and are read straight off the hardware path:
+//
+//   - the GPU's PCI subsystem vendor/device IDs (config 0x2C/0x2E), which
+//     DXGI's DXGI_ADAPTER_DESC reports as SubSysId and which OEM cards bake
+//     into the board's VBIOS;
+//   - the monitor EDID the miniport reads over the DDC cable at boot, which
+//     carries the manufacturer code, product code, and serial that
+//     WmiMonitorID / Enum\DISPLAY derive their identity from. The userland
+//     EDID rewrite covers the registry copy; this section covers the cable;
+//   - the adapter LUID, which dxgkrnl assigns per boot from the (already
+//     spoofed) device instance path — no separate patch needed, but it is
+//     recorded here so verify can confirm the assignment stayed stable.
+//
+// The display filter intercepts the miniport's EDID reads and EDID-over-cable
+// queries and substitutes the planned blocks (content-matched, like every
+// other filter here); the PCI subsystem patch rides the config-space service
+// alongside the GPU's vendor/device header.
+const (
+	gpuPlanMagic   = "SGPU"
+	gpuPlanVersion = 1
+
+	// gpuEdidMaxBlocks bounds the EDID section (one per monitor).
+	gpuEdidMaxBlocks = 4
+	// gpuEdidBlockLen is the base EDID block length (128 bytes).
+	gpuEdidBlockLen = 128
+	// gpuTailSize: SubSysVid(2) + SubSysDid(2) + reserved(4) + LuidLow(4) + LuidHigh(4).
+	gpuTailSize = 16
+)
+
+// GpuEdidBlock is one monitor EDID base block the display filter should
+// substitute for a cable read. Old/New are full 128-byte blocks; both carry
+// valid EDID checksums.
+type GpuEdidBlock struct {
+	AdapterIndex uint32 `json:"adapterIndex"`
+	OldHex       string `json:"oldHex"`
+	NewHex       string `json:"newHex"`
+}
+
+// GpuIdentitySpoofRecord is the persisted GPU identity plan. Verify re-reads
+// the config-space subsystem IDs and the EDID blocks through the driver;
+// restore clears the driver-side plan.
+type GpuIdentitySpoofRecord struct {
+	// SubSysVid/SubSysDid patch PCI config 0x2C/0x2E when the profile changes
+	// them; zero means "leave the real subsystem IDs alone".
+	SubSysVid uint16 `json:"subSysVid,omitempty"`
+	SubSysDid uint16 `json:"subSysDid,omitempty"`
+	// AdapterLuid is the dxgkrnl-assigned LUID (low/high u32) observed at
+	// apply time. It is informational: dxgkrnl derives it from the device
+	// instance path, which the enum rename already spoofs, so the LUID
+	// follows the identity rather than being patched directly.
+	AdapterLuidLow  uint32 `json:"adapterLuidLow,omitempty"`
+	AdapterLuidHigh uint32 `json:"adapterLuidHigh,omitempty"`
+	// EdidBlocks are the cable-side EDID substitutions.
+	EdidBlocks []GpuEdidBlock `json:"edidBlocks,omitempty"`
+}
+
+// GPUIdentitySpoofFor builds the SGPU section payload. Returns nil for an
+// empty plan so the section is skipped in the envelope.
+func GPUIdentitySpoofFor(rec *GpuIdentitySpoofRecord) []byte {
+	if rec == nil {
+		return nil
+	}
+	blocks := rec.EdidBlocks
+	if len(blocks) == 0 && rec.SubSysVid == 0 && rec.SubSysDid == 0 {
+		return nil
+	}
+	if len(blocks) > gpuEdidMaxBlocks {
+		blocks = blocks[:gpuEdidMaxBlocks]
+	}
+	out := make([]byte, 0, 12+gpuTailSize+len(blocks)*(4+2*gpuEdidBlockLen))
+	hdr := make([]byte, 12)
+	copy(hdr[0:4], gpuPlanMagic)
+	binary.LittleEndian.PutUint32(hdr[4:8], gpuPlanVersion)
+	binary.LittleEndian.PutUint32(hdr[8:12], uint32(len(blocks)))
+	out = append(out, hdr...)
+	tail := make([]byte, gpuTailSize)
+	binary.LittleEndian.PutUint16(tail[0:2], rec.SubSysVid)
+	binary.LittleEndian.PutUint16(tail[2:4], rec.SubSysDid)
+	binary.LittleEndian.PutUint32(tail[8:12], rec.AdapterLuidLow)
+	binary.LittleEndian.PutUint32(tail[12:16], rec.AdapterLuidHigh)
+	out = append(out, tail...)
+	for _, b := range blocks {
+		e := make([]byte, 4+2*gpuEdidBlockLen)
+		binary.LittleEndian.PutUint32(e[0:4], b.AdapterIndex)
+		copy(e[4:4+gpuEdidBlockLen], mustHexBytes(b.OldHex))
+		copy(e[4+gpuEdidBlockLen:], mustHexBytes(b.NewHex))
+		out = append(out, e...)
+	}
+	return out
+}
+
+// ParseGPUSpoof decodes an SGPU section (used by tests and verify).
+func ParseGPUSpoof(data []byte) (*GpuIdentitySpoofRecord, error) {
+	if len(data) < 12 {
+		return nil, fmt.Errorf("gpu plan: truncated header (%d bytes)", len(data))
+	}
+	if string(data[0:4]) != gpuPlanMagic {
+		return nil, fmt.Errorf("gpu plan: bad magic %q", string(data[0:4]))
+	}
+	if v := binary.LittleEndian.Uint32(data[4:8]); v != gpuPlanVersion {
+		return nil, fmt.Errorf("gpu plan: unsupported version %d", v)
+	}
+	count := int(binary.LittleEndian.Uint32(data[8:12]))
+	var out GpuIdentitySpoofRecord
+	off := 12
+	if off+gpuTailSize > len(data) {
+		return nil, fmt.Errorf("gpu plan: tail truncated")
+	}
+	out.SubSysVid = binary.LittleEndian.Uint16(data[off : off+2])
+	out.SubSysDid = binary.LittleEndian.Uint16(data[off+2 : off+4])
+	out.AdapterLuidLow = binary.LittleEndian.Uint32(data[off+8 : off+12])
+	out.AdapterLuidHigh = binary.LittleEndian.Uint32(data[off+12 : off+16])
+	off += gpuTailSize
+	for i := 0; i < count; i++ {
+		if off+4+2*gpuEdidBlockLen > len(data) {
+			return nil, fmt.Errorf("gpu plan: block %d truncated", i)
+		}
+		out.EdidBlocks = append(out.EdidBlocks, GpuEdidBlock{
+			AdapterIndex: binary.LittleEndian.Uint32(data[off : off+4]),
+			OldHex:       hex.EncodeToString(data[off+4 : off+4+gpuEdidBlockLen]),
+			NewHex:       hex.EncodeToString(data[off+4+gpuEdidBlockLen : off+4+2*gpuEdidBlockLen]),
+		})
+		off += 4 + 2*gpuEdidBlockLen
+	}
+	return &out, nil
+}
+
+// planGPUIdentitySpoof derives the GPU identity plan from a real/spoofed
+// report pair plus the enumerated monitor EDID registry values. Pure: the
+// subsystem IDs are patched when the profile changes them (the driver
+// resolves the GPU's config address the same way as the vendor/device
+// header), and each monitor's EDID base block is substituted with the same
+// position-matched patching the registry-side EDID rewrite uses. edidInputs
+// may be nil (no EDID spoofing possible). Returns nil when nothing is
+// spoofable.
+func planGPUIdentitySpoof(real, spoofed *model.Report, edidInputs []EDIDInput) *GpuIdentitySpoofRecord {
+	if real == nil || spoofed == nil {
+		return nil
+	}
+	rec := &GpuIdentitySpoofRecord{}
+
+	// Subsystem IDs: patch only when both sides carry parseable IDs and the
+	// profile changed them.
+	rg, sg := &real.GPU, &spoofed.GPU
+	rSubVid, rSubDid, rOK := parseSubSys(rg.SubSysVendorID, rg.SubSysDeviceID)
+	sSubVid, sSubDid, sOK := parseSubSys(sg.SubSysVendorID, sg.SubSysDeviceID)
+	if rOK && sOK && (rSubVid != sSubVid || rSubDid != sSubDid) {
+		rec.SubSysVid = sSubVid
+		rec.SubSysDid = sSubDid
+	}
+
+	// EDID blocks: same sort-by-path/position mapping as planEDIDSpoof, so
+	// the cable substitution and the registry rewrite always agree.
+	if len(edidInputs) > 0 {
+		sorted := append([]EDIDInput(nil), edidInputs...)
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i].KeyPath < sorted[j].KeyPath })
+		for i, in := range sorted {
+			if i >= len(spoofed.Displays) || i >= gpuEdidMaxBlocks || len(in.EDID) < edidBaseLen {
+				continue
+			}
+			patched, changed := patchEDID(in.EDID, spoofed.Displays[i])
+			if !changed {
+				continue
+			}
+			rec.EdidBlocks = append(rec.EdidBlocks, GpuEdidBlock{
+				AdapterIndex: uint32(i),
+				OldHex:       hex.EncodeToString(in.EDID[:edidBaseLen]),
+				NewHex:       hex.EncodeToString(patched),
+			})
+		}
+	}
+
+	if rec.SubSysVid == 0 && rec.SubSysDid == 0 && len(rec.EdidBlocks) == 0 {
+		return nil
+	}
+	return rec
+}
+
+// parseSubSys parses subsystem vendor/device hex IDs ("1462"/"878C") into
+// u16 values. ok=false when either side is missing or unparseable.
+func parseSubSys(subVid, subDid string) (vid, did uint16, ok bool) {
+	v, ok1 := parseHexU16(subVid)
+	d, ok2 := parseHexU16(subDid)
+	if !ok1 || !ok2 {
+		return 0, 0, false
+	}
+	return v, d, true
+}
+
+// mustHexBytes decodes a hex string, returning an empty slice on error (the
+// planners only ever feed well-formed hex; this keeps the wire builders total).
+func mustHexBytes(s string) []byte {
+	b, err := hex.DecodeString(strings.TrimSpace(s))
+	if err != nil {
+		return []byte{}
+	}
+	return b
+}

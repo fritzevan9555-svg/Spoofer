@@ -6,9 +6,13 @@
 #define SPOOFDRV_H
 
 #include "ntddk_min.h"
+#include "hypervisor.h"
 
 #define SPOOF_EXT_MAGIC_CONTROL 0x4354524Cu /* 'CTRL' */
 #define SPOOF_EXT_MAGIC_FILTER  0x46494C54u /* 'FILT' */
+#define SPOOF_USB_MAX_ENTRIES   16
+#define SPOOF_USB_DESC_MAX      252  /* max string-descriptor payload bytes */
+#define SPOOF_GPU_MAX_BLOCKS    4
 
 /* Storage identity table. Layout must match internal/spoof/storage.go
  * (STSP/SPST wire format: fixed-size NUL-padded ASCII fields). */
@@ -51,8 +55,28 @@ NTSTATUS SpoofStoragePassThrough(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp);
 NTSTATUS SpoofStoragePower(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp);
 VOID SpoofLoadStoragePlan(const UCHAR *Data, ULONG Length);
 VOID SpoofClearStoragePlan(VOID);
+VOID SpoofLoadUsbPlan(const UCHAR *Data, ULONG Length);
+VOID SpoofClearUsbPlan(VOID);
+ULONG SpoofUsbPlanCount(VOID);
+VOID SpoofLoadGpuPlan(const UCHAR *Data, ULONG Length);
+VOID SpoofClearGpuPlan(VOID);
+ULONG SpoofGpuPlanCount(VOID);
 
 /* spoofdrv.c exports */
 VOID SpoofTryApplyDeferredCpu(VOID);
+
+/* PCI config access IOCTL (0x804) request/response, 16 bytes, METHOD_BUFFERED.
+ * Addr = (bus<<16)|(dev<<11)|(fn<<8)|reg; wildcard bus/dev/fn 0xFFFF/0x1F/0x07
+ * addresses the resolved GPU. Write=0 reads Value; Write=1 writes Value. */
+typedef struct _SPOOF_PCI_CONFIG_REQ {
+    ULONG Addr;
+    ULONG Value;
+    ULONG Write;
+    ULONG Mask;
+} SPOOF_PCI_CONFIG_REQ, *PSPOOF_PCI_CONFIG_REQ;
+
+/* hypervisor.c extra entry points used by spoofdrv.c */
+NTSTATUS SpoofHvLoadGpuPlan(const UCHAR *Data, ULONG Length);
+NTSTATUS SpoofHvWriteConfigAddr(ULONG Addr, ULONG Value);
 
 #endif /* SPOOFDRV_H */

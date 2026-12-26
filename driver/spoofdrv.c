@@ -15,17 +15,22 @@
  *      value.
  *
  * Unified boot plan ("DriverData", REG_BINARY, XOR-obfuscated on disk):
- *   "SPD2" | u32 version (2) | u32 sectionCount
+ *   "SPD2" | u32 version (3) | u32 sectionCount
  *   per section: u32 type | u32 length | bytes[length]
  *     type 1: SMBIOS byte-patch plan (SPPT, internal/smbios/ser.go)
  *     type 2: storage rewrite table   (SPST, internal/spoof/storage.go)
  *     type 3: CPU registry values     (SCPU, internal/spoof/driverplan.go)
+ *     type 4: CPUID leaf overrides    (SCPD, internal/spoof/cpuid.go)
+ *     type 5: PCI config overrides    (SCFG, internal/spoof/pciconfig.go)
+ *     type 6: USB serial descriptors  (SUSB, internal/spoof/usbserial.go)
+ *     type 7: GPU identity + EDID     (SGPU, internal/spoof/gpuident.go)
  *
  * IOCTLs (FILE_DEVICE_UNKNOWN = 0x22, METHOD_BUFFERED, FILE_ANY_ACCESS):
- *   STATUS    (0x800): driver + SMBIOS table state.
+ *   STATUS    (0x800): driver + SMBIOS + hypervisor state.
  *   READTABLE (0x801): raw SMBIOS table bytes (two-pass BUFFER_TOO_SMALL).
  *   APPLY     (0x802): input = plain SPD2 envelope; applies all sections live.
- *   RESTORE   (0x803): reverts the SMBIOS table, clears storage/CPU plans.
+ *   RESTORE   (0x803): reverts the SMBIOS table, clears all plans.
+ *   PCICONFIG (0x804): read/write one PCI config DWORD (SPOOF_PCI_CONFIG_REQ).
  */
 #include "spoofdrv.h"
 
@@ -37,8 +42,10 @@
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_SPOOF_SMBIOS_RESTORE \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_SPOOF_PCI_CONFIG \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x804, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
-#define SPOOF_DRIVER_VERSION 2u
+#define SPOOF_DRIVER_VERSION 3u
 #define SPOOF_DRIVER_NAME        L"msfirmware"
 #define SPOOF_DRIVER_DEVICE_NAME L"\\Device\\msfirmware"
 #define SPOOF_DRIVER_LINK_NAME   L"\\DosDevices\\msfirmware"
@@ -50,10 +57,14 @@
 #define SPOOF_DATA_MAGIC1 'P'
 #define SPOOF_DATA_MAGIC2 'D'
 #define SPOOF_DATA_MAGIC3 '2'
-#define SPOOF_DATA_VERSION 2u
+#define SPOOF_DATA_VERSION 3u
 #define SPOOF_SECTION_SMBIOS  1u
 #define SPOOF_SECTION_STORAGE 2u
 #define SPOOF_SECTION_CPU     3u
+#define SPOOF_SECTION_CPUID   4u
+#define SPOOF_SECTION_PCI     5u
+#define SPOOF_SECTION_USB     6u
+#define SPOOF_SECTION_GPU     7u
 
 #define SPOOF_CPU_PLAN_MAGIC0 'S'
 #define SPOOF_CPU_PLAN_MAGIC1 'C'
@@ -84,14 +95,25 @@ typedef struct _SPOOF_PLAN_HEADER {
 typedef struct _SPOOF_SMBIOS_STATUS {
     ULONG Magic;        /* SPOOF_STATUS_MAGIC */
     ULONG Version;      /* driver version */
-    ULONG Patched;      /* 1 = patches currently applied */
-    ULONG PatchCount;   /* entries in the applied plan */
+    ULONG Patched;      /* 1 = SMBIOS patches currently applied */
+    ULONG PatchCount;   /* entries in the applied SMBIOS plan */
     ULONG TableLength;  /* mapped table size */
     ULONG EntryVersion; /* major<<16 | minor<<8 | docbf (from the EP) */
     ULONG TablePhysLow; /* physical address of the table, low dword */
     ULONG TablePhysHigh;
     ULONG LastError;    /* NTSTATUS of the last failed operation, 0 = none */
     ULONG Reserved;
+    /* v3 additions (append-only so existing prefix stays stable) */
+    ULONG HvSupported;
+    ULONG HvVmlaunched;
+    ULONG HvCpuIdCount;
+    ULONG HvPciCount;
+    ULONG HvReason;
+    ULONG HvReserved;
+    ULONG UsbCount;
+    ULONG GpuCount;
+    ULONG Reserved2;
+    ULONG Reserved3;
 } SPOOF_SMBIOS_STATUS, *PSPOOF_SMBIOS_STATUS;
 
 typedef struct _SPOOF_SMBIOS_EXTENSION {
@@ -500,8 +522,11 @@ static NTSTATUS ApplyUnifiedPlan(PSPOOF_SMBIOS_EXTENSION Ext, UCHAR *Data, ULONG
     if (ReadU32LE(Data + 4) != SPOOF_DATA_VERSION) return STATUS_INVALID_PARAMETER;
     count = ReadU32LE(Data + 8);
 
-    /* A fresh apply replaces every section; clear stale storage/CPU state. */
+    /* A fresh apply replaces every section; clear stale state. */
     SpoofClearStoragePlan();
+    SpoofHvClearPlans();
+    SpoofClearUsbPlan();
+    SpoofClearGpuPlan();
     g_CpuPlan = 0;
     g_CpuPlanLen = 0;
     g_CpuApplied = FALSE;
@@ -530,10 +555,28 @@ static NTSTATUS ApplyUnifiedPlan(PSPOOF_SMBIOS_EXTENSION Ext, UCHAR *Data, ULONG
         case SPOOF_SECTION_CPU:
             SetCpuPlan(sec, slen);
             break;
+        case SPOOF_SECTION_CPUID:
+            if (slen > 0) SpoofHvLoadCpuidPlan(sec, slen);
+            break;
+        case SPOOF_SECTION_PCI:
+            if (slen > 0) SpoofHvLoadPciPlan(sec, slen);
+            break;
+        case SPOOF_SECTION_USB:
+            if (slen > 0) SpoofLoadUsbPlan(sec, slen);
+            break;
+        case SPOOF_SECTION_GPU:
+            if (slen > 0) {
+                SpoofLoadGpuPlan(sec, slen);
+                SpoofHvLoadGpuPlan(sec, slen);
+            }
+            break;
         default:
             break;
         }
     }
+    /* Apply the resolved config-space patches to live config headers (the VMX
+     * I/O shim keeps the planned view on reads even for read-only fields). */
+    SpoofHvApplyPciPlan();
     return Result;
 }
 
@@ -598,6 +641,7 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Ir
         PSPOOF_SMBIOS_STATUS St;
         if (OutLen < sizeof(SPOOF_SMBIOS_STATUS)) {
             Status = STATUS_BUFFER_TOO_SMALL;
+            Info = sizeof(SPOOF_SMBIOS_STATUS);
             break;
         }
         St = (PSPOOF_SMBIOS_STATUS)SysBuf;
@@ -611,6 +655,16 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Ir
         St->TablePhysHigh = (ULONG)(Ext->TablePhys >> 32);
         St->LastError = Ext->LastError;
         St->Reserved = 0;
+        St->HvSupported = g_SpoofHvState.Supported;
+        St->HvVmlaunched = g_SpoofHvState.Vmlaunched;
+        St->HvCpuIdCount = g_SpoofHvState.CpuIdCount;
+        St->HvPciCount = g_SpoofHvState.PciCount;
+        St->HvReason = g_SpoofHvState.Reason;
+        St->HvReserved = g_SpoofHvState.Reserved;
+        St->UsbCount = SpoofUsbPlanCount();
+        St->GpuCount = SpoofGpuPlanCount();
+        St->Reserved2 = 0;
+        St->Reserved3 = 0;
         Info = sizeof(SPOOF_SMBIOS_STATUS);
         break;
     }
@@ -645,6 +699,9 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Ir
     case IOCTL_SPOOF_SMBIOS_RESTORE: {
         NTSTATUS S = RestorePlan(Ext);
         SpoofClearStoragePlan();
+        SpoofHvClearPlans();
+        SpoofClearUsbPlan();
+        SpoofClearGpuPlan();
         g_CpuPlan = 0;
         g_CpuPlanLen = 0;
         g_CpuApplied = TRUE; /* nothing more to defer */
@@ -653,6 +710,26 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Ir
             break;
         }
         Info = 0;
+        break;
+    }
+    case IOCTL_SPOOF_PCI_CONFIG: {
+        PSPOOF_PCI_CONFIG_REQ Req;
+        if (InLen < sizeof(SPOOF_PCI_CONFIG_REQ) || OutLen < sizeof(SPOOF_PCI_CONFIG_REQ)) {
+            Status = STATUS_BUFFER_TOO_SMALL;
+            Info = sizeof(SPOOF_PCI_CONFIG_REQ);
+            break;
+        }
+        Req = (PSPOOF_PCI_CONFIG_REQ)SysBuf;
+        if (Req->Write) {
+            NTSTATUS S = SpoofHvWriteConfigAddr(Req->Addr, Req->Value);
+            if (S != STATUS_SUCCESS) { Status = S; break; }
+        } else {
+            ULONG val = 0;
+            NTSTATUS S = SpoofHvReadConfigAddr(Req->Addr, &val);
+            if (S != STATUS_SUCCESS) { Status = S; break; }
+            Req->Value = val;
+        }
+        Info = sizeof(SPOOF_PCI_CONFIG_REQ);
         break;
     }
     default:
@@ -669,6 +746,7 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Ir
 static VOID SmbiosUnload(PDRIVER_OBJECT_X64 DriverObject) {
     PSPOOF_SMBIOS_EXTENSION Ext;
     DbgPrintEx(78, 0, "msfirmware: unload\n");
+    SpoofHvUninit();
     if (g_DeviceObject) {
         Ext = (PSPOOF_SMBIOS_EXTENSION)g_DeviceObject->DeviceExtension;
         if (Ext) {
@@ -759,8 +837,14 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
         }
     }
 
-    DbgPrintEx(78, 0, "msfirmware: loaded v%u (table=%p len=%u patched=%u)\n",
+    /* Start the resident VMX CPUID/PCI-config shim after the boot plan is in
+     * place so every subsequent CPUID execution on every CPU sees the plan. */
+    SpoofHvInit();
+
+    DbgPrintEx(78, 0, "msfirmware: loaded v%u (table=%p len=%u patched=%u hv=%u/%u cpuid=%u pci=%u)\n",
         (unsigned int)SPOOF_DRIVER_VERSION, (void *)Ext->TableBase,
-        (unsigned int)Ext->TableLength, (unsigned int)Ext->Patched);
+        (unsigned int)Ext->TableLength, (unsigned int)Ext->Patched,
+        (unsigned int)g_SpoofHvState.Supported, (unsigned int)g_SpoofHvState.Vmlaunched,
+        (unsigned int)g_SpoofHvState.CpuIdCount, (unsigned int)g_SpoofHvState.PciCount);
     return STATUS_SUCCESS;
 }

@@ -51,7 +51,7 @@ const (
 	// smbiosStatusMagic is 'SSTS' little-endian (driver/spoofdrv.c).
 	smbiosStatusMagic = 0x53545353
 	// smbiosDrvVersion must match SPOOF_DRIVER_VERSION in the driver.
-	smbiosDrvVersion = 2
+	smbiosDrvVersion = 3
 	// DiskDrive class GUID: the storage filter is registered as an upper
 	// filter of this class (HKLM\...\Control\Class\<guid>\UpperFilters).
 	diskClassGUID = `{4d36e967-e325-11ce-bfc1-08002be10318}`
@@ -71,6 +71,7 @@ const (
 	ioctlSmbiosReadTable = 0x00222004 // 0x801
 	ioctlSmbiosApply     = 0x00222008 // 0x802
 	ioctlSmbiosRestore   = 0x0022200C // 0x803
+	ioctlSmbiosPciConfig = 0x00222010 // 0x804
 )
 
 // Service-control constants (winnt.h).
@@ -850,7 +851,35 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	if spoofed != nil {
 		cpuPlan = CPUPlanFor(spoofed.CPU)
 	}
-	if values.IsZero() && len(storageEntries) == 0 && len(cpuPlan) <= 12 {
+	// Tier 2 sections: CPUID leaves, PCI config overrides, USB serials, and
+	// GPU identity (subsystem IDs + cable EDID). All pure planners; the GPU
+	// section also needs the enumerated EDID registry values, which is why
+	// this lives in the Windows file.
+	var cpuIDPlan, pciPlan, usbPlan, gpuPlan []byte
+	var cpuIDRec *CpuIdSpoofRecord
+	var pciRec *PciConfigSpoofRecord
+	var usbRec *UsbSerialSpoofRecord
+	var gpuRec *GpuIdentitySpoofRecord
+	if real != nil && spoofed != nil {
+		if leaves := planCPUIDSpoof(real, spoofed); len(leaves) > 0 {
+			cpuIDPlan = CPUIDSpoofFor(leaves)
+			cpuIDRec = &CpuIdSpoofRecord{Leaves: leaves}
+		}
+		if cfgs := planPCIConfigSpoof(real, spoofed); len(cfgs) > 0 {
+			pciPlan = PCIConfigSpoofFor(cfgs)
+			pciRec = &PciConfigSpoofRecord{Overrides: cfgs}
+		}
+		if usbs := planUSBSerialSpoof(real, spoofed); len(usbs) > 0 {
+			usbPlan = USBSerialSpoofFor(usbs)
+			usbRec = &UsbSerialSpoofRecord{Overrides: usbs}
+		}
+		if g := planGPUIdentitySpoof(real, spoofed, enumerateEDIDValues()); g != nil {
+			gpuPlan = GPUIdentitySpoofFor(g)
+			gpuRec = g
+		}
+	}
+	if values.IsZero() && len(storageEntries) == 0 && len(cpuPlan) <= 12 &&
+		cpuIDPlan == nil && pciPlan == nil && usbPlan == nil && gpuPlan == nil {
 		return nil, nil // nothing driver-related to spoof
 	}
 
@@ -952,6 +981,42 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 			New:    strings.TrimSpace(spoofed.CPU.Model + " " + spoofed.CPU.Vendor),
 		})
 	}
+	if cpuIDRec != nil {
+		changes = append(changes, Change{
+			Target: "driver",
+			Key:    "cpuid",
+			Type:   "hypervisor",
+			Old:    "(real CPUID)",
+			New:    fmt.Sprintf("%d leaf override(s)", len(cpuIDRec.Leaves)),
+		})
+	}
+	if pciRec != nil {
+		changes = append(changes, Change{
+			Target: "driver",
+			Key:    "pci-config",
+			Type:   "hypervisor",
+			Old:    "(real config space)",
+			New:    fmt.Sprintf("%d register override(s)", len(pciRec.Overrides)),
+		})
+	}
+	if usbRec != nil {
+		changes = append(changes, Change{
+			Target: "driver",
+			Key:    "usb-serial",
+			Type:   "filter",
+			Old:    "(real string descriptors)",
+			New:    fmt.Sprintf("%d serial substitution(s)", len(usbRec.Overrides)),
+		})
+	}
+	if gpuRec != nil {
+		changes = append(changes, Change{
+			Target: "driver",
+			Key:    "gpu-identity",
+			Type:   "filter",
+			Old:    "(real subsystem IDs / cable EDID)",
+			New:    fmt.Sprintf("subsys %04X:%04X, %d EDID block(s)", gpuRec.SubSysVid, gpuRec.SubSysDid, len(gpuRec.EdidBlocks)),
+		})
+	}
 
 	if !write {
 		return changes, warnings
@@ -969,7 +1034,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	if len(storageEntries) > 0 {
 		storageBlob = EncodeStoragePlan(storageEntries)
 	}
-	plain := BuildDriverData(smbiosBlob, storageBlob, cpuPlan)
+	plain := BuildDriverData(smbiosBlob, storageBlob, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan)
 	stored := ObfuscateDriverData(plain)
 
 	// Persist the boot plan first: an APPLY failure still leaves a plan the
@@ -1024,6 +1089,12 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 			FilterBackup:    filterBackup,
 		}
 	}
+	// Tier 2 records ride the same envelope; record them independently of the
+	// SMBIOS record so verify can report each surface's state.
+	st.CpuIdSpoofed = cpuIDRec
+	st.PciConfigSpoofed = pciRec
+	st.UsbSerialSpoofed = usbRec
+	st.GpuIdentitySpoofed = gpuRec
 	if len(changes) == 0 {
 		// Values already matched (re-apply): still report the driver activity
 		// so the change list is never silently empty.
@@ -1282,11 +1353,110 @@ func verifyDriverPlan(st *State) VerifyItem {
 			Actual:   fmt.Sprintf("cpu section bytes=%d", len(secs.CPU)),
 		}
 	}
+	// Tier 2 sections: every recorded plan must be present in the persisted
+	// envelope with the same entry count (the driver re-applies all of them at
+	// boot, so a missing section means that surface reverts on reboot).
+	tier2 := []struct {
+		name     string
+		section  []byte
+		recorded bool
+		want     int
+		zero     string
+	}{
+		{"cpuid", secs.CPUID, st.CpuIdSpoofed != nil, len(secLeaves(st.CpuIdSpoofed)), "leaves"},
+		{"pci-config", secs.PCI, st.PciConfigSpoofed != nil, len(secOverrides(st.PciConfigSpoofed)), "overrides"},
+		{"usb-serial", secs.USB, st.UsbSerialSpoofed != nil, len(secUsb(st.UsbSerialSpoofed)), "substitutions"},
+		{"gpu-identity", secs.GPU, st.GpuIdentitySpoofed != nil, secGpuBlocks(st.GpuIdentitySpoofed), "gpu entries"},
+	}
+	for _, t := range tier2 {
+		if !t.recorded {
+			continue // nothing recorded: the section is expected to be absent
+		}
+		got := -1
+		if len(t.section) > 0 {
+			switch t.name {
+			case "cpuid":
+				if leaves, err := ParseCPUIDSpoof(t.section); err == nil {
+					got = len(leaves)
+				}
+			case "pci-config":
+				if ov, err := ParsePCIConfigSpoof(t.section); err == nil {
+					got = len(ov)
+				}
+			case "usb-serial":
+				if ov, err := ParseUSBSpoof(t.section); err == nil {
+					got = len(ov)
+				}
+			case "gpu-identity":
+				if g, err := ParseGPUSpoof(t.section); err == nil {
+					got = secGpuCount(g)
+				}
+			}
+		}
+		if got != t.want {
+			return VerifyItem{
+				Check: check, Status: "mismatch",
+				Expected: fmt.Sprintf("%d %s", t.want, t.zero),
+				Actual:   fmt.Sprintf("%s section: %s", t.name, secCountText(got)),
+			}
+		}
+	}
 	return VerifyItem{
 		Check: check, Status: "ok",
 		Expected: fmt.Sprintf("%d SMBIOS patches", rec.PatchCount),
-		Actual:   fmt.Sprintf("%d SMBIOS patches, %d storage entries, cpu=%v", patchCount, diskCount, len(secs.CPU) > 0),
+		Actual: fmt.Sprintf("%d SMBIOS patches, %d storage entries, cpu=%v, cpuid=%d, pci=%d, usb=%d, gpu=%d",
+			patchCount, diskCount, len(secs.CPU) > 0,
+			len(secLeaves(st.CpuIdSpoofed)), len(secOverrides(st.PciConfigSpoofed)),
+			len(secUsb(st.UsbSerialSpoofed)), secGpuBlocks(st.GpuIdentitySpoofed)),
 	}
+}
+
+// secLeaves/secOverrides/secUsb count the entries of each Tier 2 state record
+// (nil records count as zero).
+func secLeaves(r *CpuIdSpoofRecord) []CpuIdLeafOverride {
+	if r == nil {
+		return nil
+	}
+	return r.Leaves
+}
+
+func secOverrides(r *PciConfigSpoofRecord) []PciCfgOverride {
+	if r == nil {
+		return nil
+	}
+	return r.Overrides
+}
+
+func secUsb(r *UsbSerialSpoofRecord) []UsbSerialOverride {
+	if r == nil {
+		return nil
+	}
+	return r.Overrides
+}
+
+// secGpuBlocks counts the entries a GPU record contributes to the boot plan:
+// one per EDID block, plus one when the subsystem IDs are patched.
+func secGpuBlocks(r *GpuIdentitySpoofRecord) int {
+	if r == nil {
+		return 0
+	}
+	n := len(r.EdidBlocks)
+	if r.SubSysVid != 0 || r.SubSysDid != 0 {
+		n++
+	}
+	return n
+}
+
+// secGpuCount mirrors secGpuBlocks for a parsed SGPU section.
+func secGpuCount(g *GpuIdentitySpoofRecord) int {
+	return secGpuBlocks(g)
+}
+
+func secCountText(got int) string {
+	if got < 0 {
+		return "absent"
+	}
+	return fmt.Sprintf("%d entries", got)
 }
 
 // smbiosFieldDiff is one field where the spoofed value and the live table disagree.

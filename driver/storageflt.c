@@ -136,7 +136,122 @@ static const SPOOF_STORAGE_ENTRY *PlanEntry(ULONG slot) {
     return &Plan->Entries[slot - 1];
 }
 
-/* Match a real drive identity against the plan. Serial matches (exact, then
+/* ---- USB serial plan, GPU/EDID plan (sections 6 and 7) ---- */
+
+typedef struct _SPOOF_USB_ENTRY {
+    USHORT Vid;
+    USHORT Pid;
+    USHORT OrigLen; /* UTF-16LE bytes */
+    USHORT NewLen;
+    UCHAR Orig[SPOOF_USB_DESC_MAX];
+    UCHAR New[SPOOF_USB_DESC_MAX];
+} SPOOF_USB_ENTRY;
+
+typedef struct _SPOOF_USB_PLAN {
+    ULONG Count;
+    SPOOF_USB_ENTRY Entries[SPOOF_USB_MAX_ENTRIES];
+} SPOOF_USB_PLAN;
+
+typedef struct _SPOOF_GPU_EDID_BLOCK {
+    ULONG AdapterIndex;
+    UCHAR Old[128];
+    UCHAR New[128];
+} SPOOF_GPU_EDID_BLOCK;
+
+typedef struct _SPOOF_GPU_PLAN {
+    ULONG Count;
+    USHORT SubSysVid;
+    USHORT SubSysDid;
+    SPOOF_GPU_EDID_BLOCK Blocks[SPOOF_GPU_MAX_BLOCKS];
+} SPOOF_GPU_PLAN;
+
+static SPOOF_USB_PLAN * volatile g_UsbPlan = 0;
+static SPOOF_GPU_PLAN * volatile g_GpuPlan = 0;
+
+ULONG SpoofUsbPlanCount(VOID) {
+    SPOOF_USB_PLAN *P = g_UsbPlan;
+    return P ? P->Count : 0;
+}
+ULONG SpoofGpuPlanCount(VOID) {
+    SPOOF_GPU_PLAN *P = g_GpuPlan;
+    return P ? P->Count : 0;
+}
+VOID SpoofClearUsbPlan(VOID) { g_UsbPlan = 0; }
+VOID SpoofClearGpuPlan(VOID) { g_GpuPlan = 0; }
+
+VOID SpoofLoadUsbPlan(const UCHAR *Data, ULONG Length) {
+    ULONG count, i, off;
+    if (!Data || Length < 12) return;
+    if (Data[0] != 'S' || Data[1] != 'U' || Data[2] != 'S' || Data[3] != 'B') return;
+    if (FltU32(Data + 4) != 1) return;
+    count = FltU32(Data + 8);
+    if (count > SPOOF_USB_MAX_ENTRIES) count = SPOOF_USB_MAX_ENTRIES;
+    {
+        SPOOF_USB_PLAN *Plan = (SPOOF_USB_PLAN *)ExAllocatePoolWithTag(NonPagedPool,
+            sizeof(SPOOF_USB_PLAN), SPOOF_PLAN_TAG);
+        if (!Plan) return;
+        FltZero(Plan, sizeof(SPOOF_USB_PLAN));
+        off = 12;
+        for (i = 0; i < count; i++) {
+            USHORT olen, nlen;
+            if (off + 8 > Length) break;
+            olen = FltU16(Data + off + 4);
+            nlen = FltU16(Data + off + 6);
+            off += 8;
+            if (off + olen + nlen > Length) break;
+            if (olen > SPOOF_USB_DESC_MAX || nlen > SPOOF_USB_DESC_MAX) {
+                off += olen + nlen;
+                continue;
+            }
+            Plan->Entries[Plan->Count].Vid = FltU16(Data + off - 8);
+            Plan->Entries[Plan->Count].Pid = FltU16(Data + off - 6);
+            Plan->Entries[Plan->Count].OrigLen = olen;
+            Plan->Entries[Plan->Count].NewLen = nlen;
+            {
+                PUCHAR E = Plan->Entries[Plan->Count].Orig;
+                PUCHAR N = Plan->Entries[Plan->Count].New;
+                ULONG j;
+                for (j = 0; j < olen; j++) E[j] = Data[off + j];
+                for (j = 0; j < nlen; j++) N[j] = Data[off + olen + j];
+            }
+            Plan->Count++;
+            off += olen + nlen;
+        }
+        g_UsbPlan = Plan;
+    }
+}
+
+VOID SpoofLoadGpuPlan(const UCHAR *Data, ULONG Length) {
+    ULONG count, i, off;
+    if (!Data || Length < 28) return;
+    if (Data[0] != 'S' || Data[1] != 'G' || Data[2] != 'P' || Data[3] != 'U') return;
+    if (FltU32(Data + 4) != 1) return;
+    count = FltU32(Data + 8);
+    if (count > SPOOF_GPU_MAX_BLOCKS) count = SPOOF_GPU_MAX_BLOCKS;
+    {
+        SPOOF_GPU_PLAN *Plan = (SPOOF_GPU_PLAN *)ExAllocatePoolWithTag(NonPagedPool,
+            sizeof(SPOOF_GPU_PLAN), SPOOF_PLAN_TAG);
+        if (!Plan) return;
+        FltZero(Plan, sizeof(SPOOF_GPU_PLAN));
+        Plan->SubSysVid = FltU16(Data + 12);
+        Plan->SubSysDid = FltU16(Data + 14);
+        off = 12 + 16;
+        for (i = 0; i < count; i++) {
+            ULONG j;
+            if (off + 4 + 256 > Length) break;
+            Plan->Blocks[i].AdapterIndex = FltU32(Data + off);
+            for (j = 0; j < 128; j++) {
+                Plan->Blocks[i].Old[j] = Data[off + 4 + j];
+                Plan->Blocks[i].New[j] = Data[off + 4 + 128 + j];
+            }
+            Plan->Count++;
+            off += 4 + 256;
+        }
+        g_GpuPlan = Plan;
+    }
+}
+
+/* Match a storage entry against the real drive identity. Serial matches (exact, then
  * prefix for space/truncation differences) win over model matches. Returns
  * the 1-based slot, or 0. */
 static ULONG MatchIdentity(const char *serial, const char *model) {
@@ -488,8 +603,8 @@ static void RewriteAtaIdentify(PDEVICE_OBJECT_X64 Fdo, UCHAR *Data, ULONG Len) {
 /* ---- PnP query-id wide-string rewriting ---- */
 
 typedef struct _SPOOF_TOKENPAIR {
-    WCHAR OldTok[96];
-    WCHAR NewTok[96];
+    WCHAR OldTok[160];
+    WCHAR NewTok[160];
     ULONG OldLen;
     ULONG NewLen;
 } SPOOF_TOKENPAIR;
@@ -531,13 +646,38 @@ static void MakeSerialToken(WCHAR *Dst, ULONG DstCap, const char *Src) {
 static int BuildTokenPairs(const SPOOF_STORAGE_ENTRY *E, SPOOF_TOKENPAIR *Pairs, ULONG MaxPairs) {
     ULONG n = 0;
     if (E->OldSerial[0] && E->NewSerial[0] && n < MaxPairs) {
-        MakeSerialToken(Pairs[n].OldTok, 96, E->OldSerial);
-        MakeSerialToken(Pairs[n].NewTok, 96, E->NewSerial);
-        Pairs[n].OldLen = WideLen(Pairs[n].OldTok, 96);
-        Pairs[n].NewLen = WideLen(Pairs[n].NewTok, 96);
+        MakeSerialToken(Pairs[n].OldTok, 160, E->OldSerial);
+        MakeSerialToken(Pairs[n].NewTok, 160, E->NewSerial);
+        Pairs[n].OldLen = WideLen(Pairs[n].OldTok, 160);
+        Pairs[n].NewLen = WideLen(Pairs[n].NewTok, 160);
         if (Pairs[n].OldLen > 0 && Pairs[n].NewLen > 0) n++;
     }
     return (int)n;
+}
+
+/* Build a replacement pair from one SUSB entry's UTF-16LE wire bytes. Only
+ * printable ASCII serials can appear verbatim in a PnP instance ID; anything
+ * else is left for the descriptor filter. */
+static int BuildUsbTokenPairs(const SPOOF_USB_ENTRY *E, SPOOF_TOKENPAIR *Out) {
+    ULONG i, n = 0, m = 0;
+    if (!E || E->OrigLen == 0 || E->NewLen == 0) return 0;
+    if ((E->OrigLen & 1u) || (E->NewLen & 1u)) return 0;
+    for (i = 0; i + 1 < E->OrigLen; i += 2) {
+        USHORT c = (USHORT)(E->Orig[i] | ((USHORT)E->Orig[i + 1] << 8));
+        if (c < 0x21 || c > 0x7E || n + 1 >= 160) return 0;
+        Out->OldTok[n++] = (WCHAR)FltUpper((char)c);
+    }
+    for (i = 0; i + 1 < E->NewLen; i += 2) {
+        USHORT c = (USHORT)(E->New[i] | ((USHORT)E->New[i + 1] << 8));
+        if (c < 0x21 || c > 0x7E || m + 1 >= 160) return 0;
+        Out->NewTok[m++] = (WCHAR)FltUpper((char)c);
+    }
+    Out->OldTok[n] = 0;
+    Out->NewTok[m] = 0;
+    Out->OldLen = n;
+    Out->NewLen = m;
+    /* Only serial-shaped tokens (>= 4 chars) are safe to rewrite in a PnP ID. */
+    return (n >= 4 && m > 0) ? 1 : 0;
 }
 
 /* Scan/replace every token occurrence in Src. When Dst is NULL, only the
@@ -574,42 +714,34 @@ static ULONG WideScanReplace(const WCHAR *Src, ULONG SrcLen, const SPOOF_TOKENPA
  * string, or multi-sz list). Returns a newly allocated buffer, or 0 when no
  * entry matched. The old buffer is intentionally not freed (the PnP manager
  * owns buffers it is given; leaking one tiny block per boot is harmless). */
+#define SPOOF_MAX_TOKEN_PAIRS 32
+
 static WCHAR *RewriteQueryIdBuffer(PDEVICE_OBJECT_X64 Fdo, const WCHAR *Src, ULONG TotalChars) {
-    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
     SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
-    const SPOOF_STORAGE_ENTRY *E = 0;
-    SPOOF_TOKENPAIR Pairs[1];
+    SPOOF_USB_PLAN *UsbPlan = g_UsbPlan;
+    SPOOF_TOKENPAIR Pairs[SPOOF_MAX_TOKEN_PAIRS];
     ULONG npairs = 0, i, outLen;
     WCHAR *Dst;
+    int changed = 0;
+    (void)Fdo;
 
-    if (!Plan || Plan->Count == 0 || !Src || TotalChars == 0) return 0;
+    if ((!Plan || Plan->Count == 0) && (!UsbPlan || UsbPlan->Count == 0)) return 0;
+    if (!Src || TotalChars == 0) return 0;
 
-    /* Prefer the slot learned from a serial-bearing storage request; otherwise
-     * find the entry whose old serial appears in this instance id. */
-    if (Ext && Ext->StorageSlot) {
-        E = PlanEntry(Ext->StorageSlot);
-        if (E) {
-            npairs = (ULONG)BuildTokenPairs(E, Pairs, 1);
-            if (npairs > 0) {
-                int changed = 0;
-                WideScanReplace(Src, TotalChars, Pairs, npairs, 0, 0, &changed);
-                if (!changed) E = 0;
-            } else E = 0;
+    if (Plan) {
+        for (i = 0; i < Plan->Count && npairs < SPOOF_MAX_TOKEN_PAIRS; i++) {
+            if (BuildTokenPairs(&Plan->Entries[i], &Pairs[npairs], 1) > 0) npairs++;
         }
     }
-    if (!E) {
-        for (i = 0; i < Plan->Count; i++) {
-            npairs = (ULONG)BuildTokenPairs(&Plan->Entries[i], Pairs, 1);
-            if (npairs == 0) continue;
-            {
-                int changed = 0;
-                WideScanReplace(Src, TotalChars, Pairs, npairs, 0, 0, &changed);
-                if (changed) { E = &Plan->Entries[i]; break; }
-            }
+    if (UsbPlan) {
+        for (i = 0; i < UsbPlan->Count && npairs < SPOOF_MAX_TOKEN_PAIRS; i++) {
+            if (BuildUsbTokenPairs(&UsbPlan->Entries[i], &Pairs[npairs]) > 0) npairs++;
         }
     }
-    if (!E || npairs == 0) return 0;
+    if (npairs == 0) return 0;
 
+    WideScanReplace(Src, TotalChars, Pairs, npairs, 0, 0, &changed);
+    if (!changed) return 0;
     outLen = WideScanReplace(Src, TotalChars, Pairs, npairs, 0, 0, 0);
     Dst = (WCHAR *)ExAllocatePoolWithTag(NonPagedPool, (outLen + 2) * (ULONG)sizeof(WCHAR), SPOOF_IO_TAG);
     if (!Dst) return 0;
@@ -666,6 +798,45 @@ static NTSTATUS FilterRemoveComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 I
     return STATUS_SUCCESS;
 }
 
+#define SPOOF_IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION 0x00220410u
+
+/* Rewrite a USB string-descriptor response carried in USB_DESCRIPTOR_REQUEST:
+ * ConnectionIndex(4) + SetupPacket(8) + Data. The descriptor starts at offset
+ * 12: bLength, bDescriptorType(3=string), then UTF-16LE payload. Match by
+ * original payload content (the hub request itself carries no VID/PID) and
+ * substitute the planned serial. */
+static void RewriteUsbStringDescriptor(UCHAR *Sys, ULONG OutLen) {
+    SPOOF_USB_PLAN *Plan = g_UsbPlan;
+    ULONG i, limit, oldLen, payloadLen;
+    if (!Plan || !Sys || OutLen < 14) return;
+    if (Sys[4] != 0x80 || Sys[5] != 6) return;          /* GET_DESCRIPTOR */
+    if (((USHORT)Sys[6] | ((USHORT)Sys[7] << 8)) >> 8 != 3) return; /* string */
+    limit = OutLen;
+    if (limit > 12 + 2 + SPOOF_USB_DESC_MAX) limit = 12 + 2 + SPOOF_USB_DESC_MAX;
+    oldLen = Sys[12];
+    if (oldLen < 2 || 12 + oldLen > OutLen) return;
+    if (Sys[13] != 3) return;
+    payloadLen = oldLen - 2;
+    if (payloadLen > SPOOF_USB_DESC_MAX) return;
+    for (i = 0; i < Plan->Count; i++) {
+        SPOOF_USB_ENTRY *E = &Plan->Entries[i];
+        ULONG j;
+        if (E->OrigLen != payloadLen) continue;
+        for (j = 0; j < payloadLen; j++) {
+            UCHAR a = Sys[14 + j], b = E->Orig[j];
+            if (a >= 'a' && a <= 'z') a = (UCHAR)(a - 32);
+            if (b >= 'a' && b <= 'z') b = (UCHAR)(b - 32);
+            if (a != b) break;
+        }
+        if (j != payloadLen) continue;
+        if (E->NewLen > limit - 14) return;
+        for (j = 0; j < E->NewLen; j++) Sys[14 + j] = E->New[j];
+        for (; j < payloadLen; j++) Sys[14 + j] = 0;
+        Sys[12] = (UCHAR)(E->NewLen + 2);
+        return;
+    }
+}
+
 static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
     PIO_STACK_LOCATION_X64 Sl = SpoofCurSL(Irp);
     ULONG code = Sl->Parameters.DeviceIoControl.IoControlCode;
@@ -676,6 +847,11 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
     PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
 
     if (!Sys || outLen == 0) return;
+
+    if (code == SPOOF_IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION) {
+        RewriteUsbStringDescriptor(Sys, outLen);
+        return;
+    }
 
     if (code == SPOOF_IOCTL_STORAGE_QUERY_PROPERTY) {
         if (C->PropertyId == SPOOF_STORAGE_DEVICE_PROPERTY) {

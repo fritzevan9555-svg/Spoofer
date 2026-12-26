@@ -206,6 +206,8 @@ func mergeGPU(o, p model.GPU) model.GPU {
 	o.Vendor = strOr(o.Vendor, p.Vendor)
 	o.DeviceID = strOr(o.DeviceID, p.DeviceID)
 	o.Revision = strOr(o.Revision, p.Revision)
+	o.SubSysVendorID = strOr(o.SubSysVendorID, p.SubSysVendorID)
+	o.SubSysDeviceID = strOr(o.SubSysDeviceID, p.SubSysDeviceID)
 	o.MemoryMB = intOr(o.MemoryMB, p.MemoryMB)
 	o.MemoryType = strOr(o.MemoryType, p.MemoryType)
 	o.DriverVersion = strOr(o.DriverVersion, p.DriverVersion)
