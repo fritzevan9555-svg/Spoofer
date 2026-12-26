@@ -380,7 +380,17 @@ func randomPeripherals(rng *mrand.Rand, style string) *model.Peripherals {
 	return per
 }
 
-func randomIdentifiers(rng *mrand.Rand, hostname, biosDate string, adapters []model.Adapter) *model.Identifiers {
+// randomIdentifiers builds the machine-identity block of a random profile.
+//
+// Field policy (the "no drift" rule): a field is populated only when apply
+// writes it to the system, or when it is a derivation detect performs the same
+// way on read-back. A fabricated value for anything else is a trace — a fresh
+// post-reboot scan cannot reproduce it, so the saved report and the rescanned
+// report disagree and the diff proves tampering. Fields detect never populates
+// (BootFrom, PrimaryDNS, WindowsProductID2) and fields the kernel or the live
+// system owns (OSBuild, Workgroup, Domain) stay empty so mergeIdentifiers
+// carries the real values through.
+func randomIdentifiers(rng *mrand.Rand, hostname string, bios *model.BIOS, adapters []model.Adapter) *model.Identifiers {
 	name := hostname
 	if name == "" {
 		prefixes := []string{"DESKTOP", "LAPTOP", "WORKSTATION", "SERVER", "PC"}
@@ -394,20 +404,32 @@ func randomIdentifiers(rng *mrand.Rand, hostname, biosDate string, adapters []mo
 	return &model.Identifiers{
 		// Firmware-shaped v1 UUID: timestamp anchored to the BIOS date, node
 		// copied from the primary adapter's burned-in MAC (see random_uuid.go).
-		ComputerSystemUUID: randSystemUUID(rng, biosDate, primaryNodeMAC(adapters)),
+		ComputerSystemUUID: randSystemUUID(rng, bios.Date, primaryNodeMAC(adapters)),
 		ComputerSystemSKU:  sku,
-		BIOSLicense:        randHex(rng, 16),
-		MachineGUID:        randMachineGUID(rng),
-		ProductID:          sku,
-		OSBuild:            fmt.Sprintf("26100.%d", 1+rng.IntN(4000)),
-		InstallationDate:   fmt.Sprintf("20%02d-%02d-%02d", 21+rng.IntN(5), 1+rng.IntN(12), 1+rng.IntN(28)),
-		BootFrom:           pick(rng, []string{"NVMe", "SATA", "USB"}),
-		WindowsProductID:   randWindowsProductID(rng),
-		WindowsProductID2:  randHex(rng, 32),
-		Domain:             "",
-		Workgroup:          "WORKGROUP",
-		ComputerName:       name,
-		PrimaryDNS:         fmt.Sprintf("192.168.%d.%d", rng.IntN(255), 1+rng.IntN(254)),
+		// detect derives BIOSLicense from Win32_BIOS.SerialNumber — the Type 1
+		// serial the driver patches — so mirror that derivation exactly.
+		BIOSLicense: bios.Serial,
+		MachineGUID: randMachineGUID(rng),
+		ProductID:   sku,
+		// OSBuild: the kernel build (RtlGetVersion) cannot be spoofed, so a
+		// fabricated CurrentBuild would contradict it; empty keeps the real
+		// build, which is also the bare WMI BuildNumber detect reports.
+		OSBuild: "",
+		// InstallationDate is written to CurrentVersion\InstallDate and read
+		// back through Win32_OperatingSystem.InstallDate as YYYY-MM-DD.
+		InstallationDate: fmt.Sprintf("20%02d-%02d-%02d", 21+rng.IntN(5), 1+rng.IntN(12), 1+rng.IntN(28)),
+		BootFrom:         "",
+		WindowsProductID: randWindowsProductID(rng),
+		// WindowsProductID2, BootFrom, PrimaryDNS: detect never populates
+		// these on any machine; a random value here is the one thing a fresh
+		// scan could never reproduce.
+		WindowsProductID2: "",
+		Domain:            "",
+		// Workgroup comes from the live join information, which apply does not
+		// rewrite; claiming "WORKGROUP" would drift on custom-workgroup hosts.
+		Workgroup:    "",
+		ComputerName: name,
+		PrimaryDNS:   "",
 	}
 }
 

@@ -73,7 +73,10 @@ func RandomProfile(opts RandomOptions) (*Profile, error) {
 	p.Webcams = randomWebcams(rng)
 	p.USB = randomUSB(rng)
 	p.Peripherals = randomPeripherals(rng, opts.Style)
-	p.Identifiers = randomIdentifiers(rng, opts.Hostname, p.BIOS.Date, p.Network.Adapters)
+	// Machine identity is derived from the generated firmware (BIOS date and
+	// serial) and network (MAC node) so every read path agrees — see
+	// random_uuid.go and randomIdentifiers' field policy.
+	p.Identifiers = randomIdentifiers(rng, opts.Hostname, p.BIOS, p.Network.Adapters)
 	p.Sensors = randomSensors(rng, p.CPU, p.GPU)
 	p.Health = randomHealth(rng)
 	return p, nil

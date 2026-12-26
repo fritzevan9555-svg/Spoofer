@@ -240,6 +240,38 @@ func TestRandomProfileBoardUUIDIsV1DCE(t *testing.T) {
 	}
 }
 
+func TestRandomIdentifiersNoDriftFieldPolicy(t *testing.T) {
+	// A field is populated only when apply writes it somewhere a rescan reads
+	// back, or when detect derives it the same way. Fabricated values for
+	// anything else make the saved report and a post-reboot rescan disagree —
+	// the diff itself is the tampering proof.
+	bios := &model.BIOS{Serial: "SP-FAKE-0001", Date: "06/30/2025"}
+	ids := randomIdentifiers(newRNG(4242), "TEST-PC", bios, nil)
+	if ids.BIOSLicense != bios.Serial {
+		t.Fatalf("BIOSLicense %q != BIOS serial %q: detect derives it from Win32_BIOS.SerialNumber", ids.BIOSLicense, bios.Serial)
+	}
+	if ids.ProductID != ids.ComputerSystemSKU {
+		t.Fatalf("ProductID %q != SKU %q", ids.ProductID, ids.ComputerSystemSKU)
+	}
+	for _, f := range []struct {
+		name, val string
+	}{
+		{"OSBuild", ids.OSBuild},
+		{"BootFrom", ids.BootFrom},
+		{"WindowsProductID2", ids.WindowsProductID2},
+		{"Domain", ids.Domain},
+		{"Workgroup", ids.Workgroup},
+		{"PrimaryDNS", ids.PrimaryDNS},
+	} {
+		if f.val != "" {
+			t.Errorf("%s = %q, want empty: a fresh rescan cannot reproduce it", f.name, f.val)
+		}
+	}
+	if ids.MachineGUID == "" || ids.ComputerSystemUUID == "" || ids.WindowsProductID == "" {
+		t.Error("identity fields the profile owns must stay populated")
+	}
+}
+
 // uuidTicks decodes the 60-bit timestamp out of a canonical v1 uuid string.
 func uuidTicks(t *testing.T, u string) int64 {
 	t.Helper()
