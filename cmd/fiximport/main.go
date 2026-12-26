@@ -167,7 +167,7 @@ func main() {
 		// records, TimeDateStamp at +4.
 		if dbgRVA, dbgSize := pe.dataDir(6); dbgRVA != 0 && dbgSize >= 28 {
 			if dbgOff, err := pe.rvaToOff(dbgRVA); err == nil {
-				end := dbgOff + (uint32(dbgSize) & ^uint32(27)) // whole 28-byte records
+				end := dbgOff + (uint32(dbgSize)/28)*28 // whole 28-byte records
 				for off := dbgOff; off+28 <= end && off+28 <= uint32(len(pe.data)); off += 28 {
 					binary.LittleEndian.PutUint32(pe.data[off+4:], 0)
 					zeroed++
