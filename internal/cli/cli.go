@@ -2,14 +2,12 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -36,31 +34,34 @@ func restArgs() []string {
 const usageText = `Spoofer — universal hardware spoofer
 
 Usage:
-  spoofer <command> [flags]
+  spoofer            Spoof this machine once, permanently (no arguments)
+  spoofer <command>  Run a specific command
 
 Commands:
-  auto       One-shot: scan, generate a random identity, apply it (easiest)
+  auto       One-shot: scan, generate a random identity, apply it
   scan       Inventory the real hardware of this machine
   spoof      Generate or load a profile and apply it to the system
-  restore    Revert all spoofing and restore original values
   status     Show the currently applied spoof profile
   verify     Read spoofed values back and confirm they match the profile
   info       Show the active hardware report (real or spoofed)
   sensors    Show sensor readings (with jitter when spoofed)
   serve      Run the local HTTP API + dashboard
   env        Print environment exports for the applied spoof (non-Windows)
+  restore    Revert all spoofing (only needed to change identity later)
   version    Print version information
 
-Running spoofer with no arguments opens an interactive menu when a terminal
-is attached. Run "spoofer <command> -h" for command-specific flags.
+Running spoofer with no arguments (or double-clicking it) spoofs the machine
+once and is permanent: re-running just reports the applied profile. Run
+"spoofer <command> -h" for command-specific flags.
 `
 
 // Run executes the CLI and returns a process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
 	currentArgs = args
+	delegated = false // this invocation has not handed off to an elevated child
 	if len(args) < 2 {
 		if isInteractive() {
-			return runInteractive(os.Stdin, stdout, stderr)
+			return runOneShot(os.Stdin, stdout, stderr)
 		}
 		fmt.Fprint(stdout, usageText)
 		return 0
@@ -69,7 +70,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 }
 
 // runCommand dispatches one command. cmd is the subcommand name; extra
-// arguments come from the global currentArgs (nil for menu-driven runs).
+// arguments come from the global currentArgs.
 func runCommand(cmd string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -108,52 +109,27 @@ func runCommand(cmd string, stdout, stderr io.Writer) int {
 	}
 }
 
-const menuText = `
-  Spoofer %s — universal hardware spoofer
+// delegated records that this invocation handed the real work to an elevated
+// child process (see ensureAdminOrElevate). Callers use it to skip
+// double-reporting: the child prints the outcome in its own window.
+var delegated bool
 
-    1) Scan hardware inventory
-    2) Spoof + apply a random identity   (recommended)
-    3) Verify the applied spoof
-    4) Show applied status
-    5) Restore original hardware
-    6) Quit
-
-`
-
-// runInteractive shows the no-argument menu loop. It is only entered when a
-// terminal is attached (see isInteractive), so pipes and scripts still get the
-// plain usage text.
-func runInteractive(in io.Reader, stdout, stderr io.Writer) int {
-	currentArgs = []string{"spoofer"} // menu runs carry no extra arguments
-	reader := bufio.NewReader(in)
-	for {
-		fmt.Fprintf(stdout, menuText, Version)
-		fmt.Fprint(stdout, "  Choose [1-6]: ")
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			fmt.Fprintln(stdout)
-			return 0 // EOF (Ctrl-D / redirected stdin): exit quietly
-		}
-		switch choice := strings.TrimSpace(line); choice {
-		case "1":
-			runCommand("scan", stdout, stderr)
-		case "2":
-			runCommand("auto", stdout, stderr)
-		case "3":
-			runCommand("verify", stdout, stderr)
-		case "4":
-			runCommand("status", stdout, stderr)
-		case "5":
-			runCommand("restore", stdout, stderr)
-		case "6", "q", "quit", "exit", "0":
-			return 0
-		default:
-			if choice == "" {
-				continue // bare Enter: redraw the menu
-			}
-			fmt.Fprintf(stdout, "\n  Unknown choice %q — enter 1-6.\n\n", choice)
-		}
+// ensureAdminOrElevate makes the process privileged, one click at a time.
+// On Windows a non-elevated invocation relaunches itself through the UAC
+// prompt and returns false — the elevated child redoes the same command and
+// prints everything, so the caller must stop quietly (exit 0) instead of
+// falling through to the unprivileged path. On non-Windows platforms (and
+// once already elevated) it returns true and the caller proceeds.
+func ensureAdminOrElevate(stdout, stderr io.Writer) bool {
+	if isAdmin() {
+		return true
 	}
+	if relaunchElevated(currentArgs[1:], stdout) {
+		delegated = true
+		return false
+	}
+	requireAdmin(stderr)
+	return false
 }
 
 // requireAdmin prints guidance and returns false when the process cannot
@@ -178,7 +154,10 @@ func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	noSmbios := fs.Bool("no-smbios", false, "skip the kernel-driver SMBIOS patches (registry-only mode)")
 	fs.Parse(restArgs())
 
-	if !requireAdmin(stderr) {
+	if !ensureAdminOrElevate(stdout, stderr) {
+		if delegated {
+			return 0 // the elevated child prints the real outcome
+		}
 		return 3
 	}
 
@@ -219,8 +198,10 @@ func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "\nDone — %d changes applied.\n", len(result.Changes))
 	printWarnings(stdout, result.Warnings, "applied what was possible")
 	fmt.Fprintf(stdout, "\nState saved to %s\n", engine.StateDir)
-	fmt.Fprintln(stdout, "Reboot so kernel-level drivers see the new identity.")
-	fmt.Fprintln(stdout, "Check: spoofer verify    Undo: spoofer restore")
+	fmt.Fprintln(stdout, "This spoof is permanent — it survives reboots, including")
+	fmt.Fprintln(stdout, "the kernel-level SMBIOS patches applied at boot.")
+	fmt.Fprintln(stdout, "Reboot now so kernel drivers pick up the new identity.")
+	fmt.Fprintln(stdout, "Check: spoofer verify")
 	return 0
 }
 
@@ -277,6 +258,18 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	dryRun := fs.Bool("dry-run", false, "show changes without applying (implies no --apply)")
 	noSmbios := fs.Bool("no-smbios", false, "skip the kernel-driver SMBIOS patches (registry-only mode)")
 	fs.Parse(restArgs())
+
+	// Privileged work happens only when actually applying (and never for a
+	// dry run). Delegate to an elevated child before generating anything, so
+	// the parent never prints a profile the child will throw away and redo.
+	if *apply && !*dryRun {
+		if !ensureAdminOrElevate(stdout, stderr) {
+			if delegated {
+				return 0 // the elevated child prints the real outcome
+			}
+			return 3
+		}
+	}
 
 	var p *spoof.Profile
 	var err error
@@ -353,9 +346,6 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "\nPreview only. Add --apply to write changes to the system.")
 		return 0
 	}
-	if !requireAdmin(stderr) {
-		return 3
-	}
 
 	real, err := detect.Report()
 	if err != nil {
@@ -426,7 +416,10 @@ func cmdRestore(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "Nothing to restore — no spoof is currently applied.")
 		return 0
 	}
-	if !requireAdmin(stderr) {
+	if !ensureAdminOrElevate(stdout, stderr) {
+		if delegated {
+			return 0 // the elevated child prints the real outcome
+		}
 		return 3
 	}
 	result, err := engine.Restore()

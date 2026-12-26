@@ -9,7 +9,7 @@ import (
 )
 
 // isInteractive reports whether the process has a terminal attached, which is
-// what makes the no-argument interactive menu safe to show.
+// what makes the no-argument one-shot spoof safe to run interactively.
 func isInteractive() bool {
 	_, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), ttyGetRequest)
 	return err == nil

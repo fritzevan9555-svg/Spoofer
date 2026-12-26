@@ -13,8 +13,9 @@ var (
 )
 
 // isInteractive reports whether the process has a terminal attached, which is
-// what makes the no-argument interactive menu safe to show. Double-clicking
-// the exe from Explorer gets a console; redirecting output does not.
+// what makes the no-argument one-shot spoof safe to run interactively.
+// Double-clicking the exe from Explorer gets a console; redirecting output
+// does not.
 func isInteractive() bool {
 	var mode uint32
 	r, _, _ := procGetConsoleMode.Call(

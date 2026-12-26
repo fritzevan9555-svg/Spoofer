@@ -256,45 +256,64 @@ func TestAutoAfterApplyRestoresPrevious(t *testing.T) {
 	}
 }
 
-// TestInteractiveMenu drives runInteractive directly (Run only enters the menu
-// when a terminal is attached, which test binaries never have: go test gives
-// them /dev/null as stdin).
-func TestInteractiveMenu(t *testing.T) {
+// TestOneShotFirstRunSpoofs drives runOneShot directly (Run only takes the
+// one-shot path when a terminal is attached, which test binaries never have:
+// go test gives them /dev/null as stdin). The drained reader makes the
+// keep-the-window-open pause a no-op.
+func TestOneShotFirstRunSpoofs(t *testing.T) {
 	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
-	code := runInteractive(strings.NewReader("4\n6\n"), &out, &errBuf)
+	code := runOneShot(strings.NewReader(""), &out, &errBuf)
 	if code != 0 {
-		t.Fatalf("menu failed: %s", errBuf.String())
+		t.Fatalf("one-shot failed: %s", errBuf.String())
 	}
 	s := out.String()
-	if !strings.Contains(s, "Choose [1-6]") {
-		t.Error("menu not shown")
+	if !strings.Contains(s, "changes applied") {
+		t.Error("first run should apply a spoof")
 	}
-	if !strings.Contains(s, "No spoof profile") {
-		t.Error("menu option 4 should run status")
+	if !strings.Contains(s, "permanent") {
+		t.Error("first run should report the spoof is permanent")
 	}
-}
-
-func TestInteractiveMenuEOF(t *testing.T) {
-	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
-	var out, errBuf bytes.Buffer
-	code := runInteractive(strings.NewReader(""), &out, &errBuf)
-	if code != 0 {
-		t.Fatalf("menu EOF failed: %d %s", code, errBuf.String())
-	}
-	if !strings.Contains(out.String(), "Spoofer") {
-		t.Error("menu should render at least once before EOF")
+	if strings.Contains(s, "already spoofed") {
+		t.Error("first run must not claim an existing spoof")
 	}
 }
 
-func TestInteractiveMenuUnknownChoice(t *testing.T) {
+// TestOneShotSecondRunIsNoOp pins the "one time" semantics: once a spoof is
+// applied, re-running reports it and changes nothing.
+func TestOneShotSecondRunIsNoOp(t *testing.T) {
 	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
-	code := runInteractive(strings.NewReader("99\nq\n"), &out, &errBuf)
-	if code != 0 {
-		t.Fatalf("menu failed: %s", errBuf.String())
+	if code := runOneShot(strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("first one-shot failed: %s", errBuf.String())
 	}
-	if !strings.Contains(out.String(), "Unknown choice") {
-		t.Error("unknown choice should be reported")
+	out.Reset()
+	errBuf.Reset()
+	if code := runOneShot(strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("second one-shot failed: %s", errBuf.String())
+	}
+	s := out.String()
+	if !strings.Contains(s, "already spoofed") {
+		t.Error("second run should report the existing spoof")
+	}
+	if strings.Contains(s, "changes applied") {
+		t.Error("second run must not re-apply")
+	}
+	if !strings.Contains(s, "spoofer verify") {
+		t.Error("second run should point at verify")
+	}
+}
+
+// TestOneShotPauseEOF verifies the keep-the-window-open pause exits quietly
+// when stdin is drained or redirected (scripts, pipes, CI).
+func TestOneShotPauseEOF(t *testing.T) {
+	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	var out, errBuf bytes.Buffer
+	code := runOneShot(strings.NewReader(""), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("one-shot failed: %d %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Press Enter to close") {
+		t.Error("pause prompt should render before EOF")
 	}
 }

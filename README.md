@@ -16,17 +16,17 @@ Grab the latest release for your platform from the [Releases](../../releases) pa
 | macOS (Intel) | `spoofer-darwin-amd64` |
 | Linux (x64/ARM64) | `spoofer-linux-amd64` / `spoofer-linux-arm64` |
 
-> **Windows:** run from an **elevated** terminal (Run as administrator) when applying — registry writes to `HKLM` require admin.
+> **Windows:** applying writes to `HKLM` and needs admin — Spoofer asks for it automatically (UAC) and relaunches itself elevated, so a plain double-click works.
 
 ## Quick start
 
-Easiest path — double-click `spoofer.exe` (or run it with no arguments in a terminal) and pick option 2, or run:
+**Double-click `spoofer.exe`. That's it.**
 
-```
-spoofer.exe auto
-```
+Windows will ask for admin rights once (UAC) — spoofing writes to `HKLM` and boot sectors, so it needs elevation; Spoofer relaunches itself elevated automatically. Then it scans your hardware, generates a one-of-a-kind identity, applies it everywhere it can reach — registry, boot sectors, and the SMBIOS firmware tables through its kernel driver — and prints the new identity.
 
-That scans your hardware, generates a random identity, applies it, and prints the new one. Or go step by step:
+**The spoof is permanent.** It survives reboots, needs no maintenance, and running the exe again just reports what's already applied. Reboot once after the first run so kernel-level drivers (anti-cheat included) pick up the new identity.
+
+Prefer a terminal? Running `spoofer.exe` with no arguments does exactly the same thing. Or go step by step:
 
 ```
 # Inventory the real hardware
@@ -44,19 +44,18 @@ spoofer.exe verify
 # See what's currently spoofed
 spoofer.exe status
 spoofer.exe info
-
-# Put everything back
-spoofer.exe restore
 ```
+
+You never *need* to undo anything — but if you ever want a different identity, `spoofer.exe restore` puts every original value back, and the next run generates a fresh one.
 
 ## Commands
 
 | Command | Description |
 |---|---|
-| `auto` | One-shot: scan → random identity → apply (easiest; same as menu option 2) |
+| `auto` | One-shot: scan → random identity → apply (what double-clicking runs) |
 | `scan` | Inventory the real hardware (`-json` for machine-readable output) |
 | `spoof` | Generate (`--random`) or load (`--file`) a profile; `--apply` to commit |
-| `restore` | Revert all spoofing using saved backups |
+| `restore` | Put every original value back (only needed to change identity later) |
 | `status` | Show the currently applied profile |
 | `verify` | Read spoofed values back from registry/boot sectors and confirm they match the profile |
 | `info` | Show the active report (real or spoofed) |
@@ -65,7 +64,7 @@ spoofer.exe restore
 | `env` | Print `SPOOF_*` environment exports (non-Windows) |
 | `version` | Version info |
 
-Running `spoofer.exe` with **no arguments** opens an interactive menu when a terminal is attached (double-clicking the exe counts); piped/scripted runs get the usage text. `apply`/`restore`/`auto` need admin on Windows and say so with guidance if not elevated (exit code 3); `scan`, `status`, `info` and `verify` work without it.
+Running `spoofer.exe` with **no arguments** spoofs the machine once, permanently (double-clicking the exe counts — it self-elevates via UAC; if already spoofed it just reports the existing profile). Piped/scripted runs get the usage text. `apply`/`restore`/`auto` need admin on Windows and say so with guidance if not elevated (exit code 3); `scan`, `status`, `info` and `verify` work without it.
 
 ### Spoof flags
 
@@ -136,9 +135,9 @@ Vanguard's kernel driver fingerprints the machine when it loads **at boot**, so 
 
 **To use against Vanguard:**
 
-1. Apply from an **elevated** terminal: `spoofer.exe auto` (or `spoof --random --apply`)
+1. Run the exe (double-click, or `spoofer.exe auto`) — it self-elevates and applies everything
 2. **Reboot** — anti-cheat drivers only read these values when they load. (The optional SMBIOS driver applies even earlier: from its own DriverEntry, at boot.)
-3. `spoofer.exe verify` after the reboot to confirm every value persisted; `spoofer.exe restore` + another reboot to put everything back.
+3. `spoofer.exe verify` after the reboot to confirm every value persisted. Want a different identity? `spoofer.exe restore` + run the exe again.
 
 **Limits (be honest):** values read straight from firmware can't all be changed from user mode — with the optional [kernel driver](#optional-smbios-kernel-driver) enabled, SMBIOS *table* readers (WMI, `GetSystemFirmwareTable`, anti-cheat firmware scans) report the spoof; without it, or for paths that bypass the tables, CPUID microcode features, the TPM's NV storage, and hardware serials fetched via passthrough IOCTLs (e.g. NVMe Identify) still report the real thing. Anti-cheats that mix registry, WMI, and firmware reads will see consistent spoofed data everywhere except those raw-firmware paths.
 
@@ -151,7 +150,7 @@ Registry writes cover everything Windows *caches*, but the SMBIOS firmware table
 - **Why `mssmbios`.** Boot-time surfaces are what kernel anti-cheats enumerate, so nothing installed says "Spoofer": the service, driver file, device symlink and even the driver's debug strings use `mssmbios` — the name Windows itself uses internally for its System Management BIOS component (the `MSSmBios_*` GUIDs in the DDK), claimed by no stock service.
 - **Verify & restore.** `spoofer verify` reads every patched value back through the driver and checks the boot plan; `spoofer restore` reverts the live tables, deletes the boot plan, stops and removes the service and the driver file — a full clean, and re-apply reinstalls cheaply. Restore is never gated on driver state.
 - **Opt out.** `-no-smbios` on `auto`/`spoof` runs registry-only (the exe keeps working standalone; the driver is purely additive).
-- **Requires** an elevated terminal (driver install) — same as the rest of apply.
+- **Requires** admin (driver install) — the exe self-elevates automatically when you run it without one.
 
 ## Windows version compatibility
 
