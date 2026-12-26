@@ -53,7 +53,7 @@ mkdir -p out "$OUT"
 "$ZIG" cc -target x86_64-windows-gnu -shared -nostdlib \
   '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/ntoskrnl.dll -o out/mssmbios.sys
 
-"$GO" run ./cmd/fiximport -in out/mssmbios.sys -rename ntoskrnl.dll=ntoskrnl.exe
+"$GO" run ./cmd/fiximport -in out/mssmbios.sys -rename ntoskrnl.dll=ntoskrnl.exe -zerobuildtime
 
 cp out/mssmbios.sys "$OUT/mssmbios.sys"
 rm -f "$OUT/SpooferSmbios.sys"

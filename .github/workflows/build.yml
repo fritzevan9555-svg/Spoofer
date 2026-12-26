@@ -131,7 +131,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path out | Out-Null
           zig cc -target x86_64-windows-gnu -c driver/spoofdrv.c -o out/spoofdrv.obj -Wall -Wextra -O2
           zig cc -target x86_64-windows-gnu -shared -nostdlib '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/ntoskrnl.dll -o out/mssmbios.sys
-          go run ./cmd/fiximport -in out/mssmbios.sys -rename ntoskrnl.dll=ntoskrnl.exe
+          go run ./cmd/fiximport -in out/mssmbios.sys -rename ntoskrnl.dll=ntoskrnl.exe -zerobuildtime
           python scripts/pecheck.py out/mssmbios.sys
           # The exe embeds internal/spoof/embed/mssmbios.sys. Overwrite it
           # with the image just built so the end-to-end run below exercises the

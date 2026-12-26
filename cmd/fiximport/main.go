@@ -13,9 +13,16 @@
 // Because the replacement must not change the file layout, -from and -to must
 // be the same length (e.g. "ntoskrnl.dll" -> "ntoskrnl.exe", both 12 bytes).
 //
+// With -zerobuildtime it also zeroes every embedded timestamp (COFF
+// TimeDateStamp, optional-header TimeDateStamp, and each debug-directory
+// entry), so the same source always produces byte-identical output. That is
+// what makes the committed embed comparable to a CI rebuild by hash —
+// without it every link differs in a handful of timestamp bytes and the
+// drift check is useless noise.
+//
 // Usage:
 //
-//	fiximport -in drv.sys -rename ntoskrnl.dll=ntoskrnl.exe
+//	fiximport -in drv.sys -rename ntoskrnl.dll=ntoskrnl.exe [-zerobuildtime]
 package main
 
 import (
@@ -114,8 +121,9 @@ func (p *peFile) cstring(off uint32) (string, uint32, error) {
 
 func main() {
 	var (
-		in    = flag.String("in", "", "input/output PE file (patched in place)")
-		pairs = multiFlag{}
+		in            = flag.String("in", "", "input/output PE file (patched in place)")
+		pairs         = multiFlag{}
+		zerobuildtime = flag.Bool("zerobuildtime", false, "zero all embedded timestamps for byte-reproducible output")
 	)
 	flag.Var(&pairs, "rename", "from=to pair (same length required); repeatable")
 	flag.Parse()
@@ -123,8 +131,8 @@ func main() {
 	if *in == "" {
 		fatalf("-in is required")
 	}
-	if len(pairs) == 0 {
-		fatalf("at least one -rename from=to is required")
+	if len(pairs) == 0 && !*zerobuildtime {
+		fatalf("at least one -rename from=to is required (or -zerobuildtime)")
 	}
 
 	// Build the rename map and validate equal lengths up front.
@@ -146,43 +154,65 @@ func main() {
 		fatalf("%v", err)
 	}
 
+	if *zerobuildtime {
+		zeroed := 0
+		// COFF header TimeDateStamp.
+		for _, off := range []uint32{pe.coff + 4, pe.opt + 4} {
+			if int(off)+4 <= len(pe.data) {
+				binary.LittleEndian.PutUint32(pe.data[off:], 0)
+				zeroed++
+			}
+		}
+		// Debug directory entries (IMAGE_DIRECTORY_ENTRY_DEBUG = 6): 28-byte
+		// records, TimeDateStamp at +4.
+		if dbgRVA, dbgSize := pe.dataDir(6); dbgRVA != 0 && dbgSize >= 28 {
+			if dbgOff, err := pe.rvaToOff(dbgRVA); err == nil {
+				end := dbgOff + (uint32(dbgSize) & ^uint32(27)) // whole 28-byte records
+				for off := dbgOff; off+28 <= end && off+28 <= uint32(len(pe.data)); off += 28 {
+					binary.LittleEndian.PutUint32(pe.data[off+4:], 0)
+					zeroed++
+				}
+			}
+		}
+		fmt.Printf("fiximport: zeroed %d timestamp field(s) in %s\n", zeroed, *in)
+	}
+
 	impRVA, _ := pe.dataDir(1) // IMAGE_DIRECTORY_ENTRY_IMPORT
-	if impRVA == 0 {
-		fmt.Printf("fiximport: no import directory in %s; nothing to do\n", *in)
-		return
-	}
-	impOff, err := pe.rvaToOff(impRVA)
-	if err != nil {
-		fatalf("%v", err)
-	}
-
 	patched := 0
-	// Each import descriptor is 20 bytes; a null descriptor terminates the list.
-	for i := 0; ; i++ {
-		descOff := impOff + uint32(i)*20
-		if int(descOff)+20 > len(pe.data) {
-			break
-		}
-		nameRVA := binary.LittleEndian.Uint32(pe.data[descOff+12:])
-		if nameRVA == 0 {
-			break // null terminator descriptor
-		}
-		nameOff, err := pe.rvaToOff(nameRVA)
+	if impRVA == 0 {
+		fmt.Printf("fiximport: no import directory in %s\n", *in)
+	} else {
+		impOff, err := pe.rvaToOff(impRVA)
 		if err != nil {
-			fatalf("import descriptor %d: %v", i, err)
+			fatalf("%v", err)
 		}
-		name, _, err := pe.cstring(nameOff)
-		if err != nil {
-			fatalf("import descriptor %d: %v", i, err)
-		}
-		if to, ok := rename[name]; ok {
-			copy(pe.data[nameOff:nameOff+uint32(len(to))], []byte(to))
-			fmt.Printf("fiximport: %s: import '%s' -> '%s'\n", *in, name, to)
-			patched++
+		// Each import descriptor is 20 bytes; a null descriptor terminates the list.
+		for i := 0; ; i++ {
+			descOff := impOff + uint32(i)*20
+			if int(descOff)+20 > len(pe.data) {
+				break
+			}
+			nameRVA := binary.LittleEndian.Uint32(pe.data[descOff+12:])
+			if nameRVA == 0 {
+				break // null terminator descriptor
+			}
+			nameOff, err := pe.rvaToOff(nameRVA)
+			if err != nil {
+				fatalf("import descriptor %d: %v", i, err)
+			}
+			name, _, err := pe.cstring(nameOff)
+			if err != nil {
+				fatalf("import descriptor %d: %v", i, err)
+			}
+			if to, ok := rename[name]; ok {
+				copy(pe.data[nameOff:nameOff+uint32(len(to))], []byte(to))
+				fmt.Printf("fiximport: %s: import '%s' -> '%s'\n", *in, name, to)
+				patched++
+			}
 		}
 	}
 
-	if patched == 0 {
+	if len(pairs) > 0 && patched == 0 {
 		fatalf("no import descriptors matched any -rename pattern")
 	}
 
