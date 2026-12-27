@@ -172,7 +172,12 @@ jobs:
           # itself only loads after a reboot (testsigning/DSE), so assert
           # registration here; Running is proven by the reboot leg below.
           $svc = Get-CimInstance Win32_Service -Filter "Name='$dname'"
-          if (-not $svc) { throw "$dname service missing after apply" }
+          if (-not $svc) {
+            Write-Host "DEBUG driverName=$dname state.smbiosDriver=$($state0.smbiosDriver | ConvertTo-Json -Compress)"
+            Get-CimInstance Win32_Service | Where-Object { $_.Name -like 'drv*' -or $_.PathName -match 'drivers\\' } | Select-Object Name, State, StartMode, PathName | Format-Table -AutoSize | Out-String | Write-Host
+            Write-Host "DEBUG registry key exists: $(Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$dname")"
+            throw "$dname service missing after apply"
+          }
           if ($svc.StartMode -ne "Boot") { throw "$dname StartMode after apply: $($svc.StartMode)" }
           # The exe's own verify pass reads the patched tables back through
           # the driver (status + boot plan + field-level read-back).
