@@ -160,6 +160,9 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 			changes = append(changes, Change{Target: "volume", Key: strings.ToUpper(v.Drive), Old: old, New: strings.ToUpper(v.Serial)})
 		}
 	}
+	// The exe's own Prefetch entries name the tool; purge them and stop
+	// the prefetcher from recreating them on the next run.
+	warnings = append(warnings, purgePrefetch()...)
 	broadcastEnvChange()
 	return changes, warnings, nil
 }
