@@ -347,9 +347,23 @@ func run(sysAbs, service string) error {
 	}
 	fmt.Println("stage 7: INFO OK (identity + IOCTL accounting)")
 
-	// Stage 8: stop the driver (DriverUnload), wait for STOPPED.
-	if err := windows.ControlService(svc, windows.SERVICE_CONTROL_STOP, nil); err != nil {
-		return fmt.Errorf("stage 8: ControlService(STOP): %w", err)
+	// Stage 8: stop the driver (DriverUnload), wait for STOPPED. Close the
+	// device handle first: DriverUnload deletes the device, and stopping with
+	// an open handle races the delete and surfaces as 0xC0000005 from
+	// ControlService on some Windows builds.
+	windows.CloseHandle(h)
+	var stopErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := windows.ControlService(svc, windows.SERVICE_CONTROL_STOP, nil); err == nil {
+			stopErr = nil
+			break
+		} else {
+			stopErr = err
+		}
+		time.Sleep(time.Second)
+	}
+	if stopErr != nil {
+		return fmt.Errorf("stage 8: ControlService(STOP): %w", stopErr)
 	}
 	if err := waitServiceState(svc, windows.SERVICE_STOPPED, 15*time.Second); err != nil {
 		return fmt.Errorf("stage 8: %w", err)

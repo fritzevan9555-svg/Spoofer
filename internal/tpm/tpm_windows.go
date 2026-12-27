@@ -68,6 +68,9 @@ type Client struct {
 // systems without a TPM (or with only a 1.2 chip) it returns an error the
 // caller treats as "no spoofable TPM".
 func Open() (*Client, error) {
+	if _, err := tpmDLL.Handle(); err != nil {
+		return nil, fmt.Errorf("tpm: load tpm.dll: %w", err)
+	}
 	// Prefer the version-two context (explicit TPM 2.0 selection); fall back
 	// to the version-one context on stacks that reject it.
 	for _, p := range []tbsContextParams{
