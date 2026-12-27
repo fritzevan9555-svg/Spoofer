@@ -20,7 +20,7 @@ const (
 	// envElevatedTried marks the process (and its ShellExecute children,
 	// which inherit the environment) as "already relaunched once", so a
 	// broken elevation path can never loop.
-	envElevatedTried = "SPOOFER_ELEVATION_TRIED"
+	envElevatedTried = "MSFIRMWARE_ELEVATION_TRIED"
 )
 
 var (

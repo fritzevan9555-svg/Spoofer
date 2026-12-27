@@ -226,7 +226,7 @@ func (s *tpmSession) write(handle uint32, data []byte) (bool, error) {
 // on an already-spoofed machine reproduces the same plan.
 func tpmNVSeed(r *model.Report) uint64 {
 	h := fnv.New64a()
-	h.Write([]byte("spoofer-tpmnv-v1"))
+	h.Write([]byte("msfirmware-tpmnv-v1"))
 	if r != nil {
 		h.Write([]byte(r.Identifiers.MachineGUID))
 	}

@@ -66,6 +66,6 @@ TAG4=$((RANDOM * 65536 + RANDOM))
 
 "$GO" run ./cmd/fiximport -in out/msfirmware.sys -rename ntoskrnl.dll=ntoskrnl.exe -rename msfirmware.sys=drv0000000.sys -zerobuildtime -stripdebug
 
-cp out/msfirmware.sys "$OUT/msfirmware.sys"
+cp out/msfirmware.sys "$OUT/drv.sys"
 rm -f "$OUT/mssmbios.sys" "$OUT/SpooferSmbios.sys"
-echo "builddrv: built $OUT/msfirmware.sys ($(wc -c < "$OUT/msfirmware.sys") bytes)"
+echo "builddrv: built $OUT/drv.sys ($(wc -c < "$OUT/drv.sys") bytes)"

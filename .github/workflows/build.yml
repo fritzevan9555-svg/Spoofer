@@ -140,7 +140,7 @@ jobs:
           # same bytes the loader validated; a committed embed that drifted
           # from driver/ shows up as a warning here.
           $fresh = Get-FileHash out/msfirmware.sys -Algorithm SHA256
-          $committed = "internal/spoof/embed/msfirmware.sys"
+          $committed = "internal/spoof/embed/drv.sys"
           if ((Get-FileHash $committed -Algorithm SHA256).Hash -ne $fresh.Hash) {
             Write-Host "::warning::committed embed differs from the freshly built driver - rerun scripts/builddrv.sh and commit"
           }

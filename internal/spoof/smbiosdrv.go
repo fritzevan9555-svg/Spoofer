@@ -87,7 +87,7 @@ func driverNameForSeed(seed string) string {
 		return "msfirmware"
 	}
 	h := fnv.New64a()
-	_, _ = h.Write([]byte("spoofer-driver-v1\x00" + seed))
+	_, _ = h.Write([]byte("msfirmware-driver-v1\x00" + seed))
 	v := h.Sum64()
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 	var b strings.Builder
@@ -105,7 +105,7 @@ func driverNameForSeed(seed string) string {
 // REG_SZ "PlanName" value in its own service key.
 func planNameForDriverName(driverName string) string {
 	h := fnv.New64a()
-	_, _ = h.Write([]byte("spoofer-plan-v1\x00" + driverName))
+	_, _ = h.Write([]byte("msfirmware-plan-v1\x00" + driverName))
 	v := h.Sum64()
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 	var b strings.Builder
@@ -126,7 +126,7 @@ func displayNameForDriver(driverName string) string {
 		"Microsoft Firmware Information Driver",
 	}
 	h := fnv.New64a()
-	_, _ = h.Write([]byte("spoofer-display-v1\x00" + driverName))
+	_, _ = h.Write([]byte("msfirmware-display-v1\x00" + driverName))
 	return names[h.Sum64()%uint64(len(names))]
 }
 

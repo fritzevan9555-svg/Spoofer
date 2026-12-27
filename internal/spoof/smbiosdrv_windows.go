@@ -31,7 +31,7 @@ import (
 // never overwrites a Windows system file. The exe and state dir may say
 // Spoofer; the installed kernel components do not.
 //
-//go:embed embed/msfirmware.sys
+//go:embed embed/drv.sys
 var smbiosDrvSys []byte
 
 var driverPlanVal = "DriverData"
@@ -141,16 +141,16 @@ type smbiosDrvStatus struct {
 	LastError     uint32
 	Reserved      uint32
 	// v3 fields appended by driver/spoofdrv.c (SPOOF_SMBIOS_STATUS).
-	HvSupported   uint32
-	HvVmlaunched  uint32
-	HvCpuIdCount  uint32
-	HvPciCount    uint32
-	HvReason      uint32
-	HvReserved    uint32
-	UsbCount      uint32
-	GpuCount      uint32
-	Reserved2     uint32
-	Reserved3     uint32
+	HvSupported  uint32
+	HvVmlaunched uint32
+	HvCpuIdCount uint32
+	HvPciCount   uint32
+	HvReason     uint32
+	HvReserved   uint32
+	UsbCount     uint32
+	GpuCount     uint32
+	Reserved2    uint32
+	Reserved3    uint32
 }
 
 func (s *smbiosDrvStatus) String() string {
@@ -219,8 +219,8 @@ func smbiosDriverStatus(f *os.File) (*smbiosDrvStatus, error) {
 		Magic: u(0), Version: u(1), Patched: u(2), PatchCount: u(3),
 		TableLength: u(4), EntryVersion: u(5),
 		TablePhysLow: u(6), TablePhysHigh: u(7), LastError: u(8),
-		Reserved:     u(9),
-		HvSupported:  u(10), HvVmlaunched: u(11), HvCpuIdCount: u(12), HvPciCount: u(13),
+		Reserved:    u(9),
+		HvSupported: u(10), HvVmlaunched: u(11), HvCpuIdCount: u(12), HvPciCount: u(13),
 		HvReason: u(14), HvReserved: u(15), UsbCount: u(16), GpuCount: u(17),
 		Reserved2: u(18), Reserved3: u(19),
 	}
@@ -859,7 +859,7 @@ func removeCertsBySubject(subj string) {
 	}
 	script := `
 $ErrorActionPreference = 'SilentlyContinue'
-$subj = $env:SPOOFER_CERT_SUBJ
+$subj = $env:MSFIRMWARE_CERT_SUBJ
 foreach ($storeName in @('My','Root','TrustedPublisher')) {
     $store = New-Object Security.Cryptography.X509Certificates.X509Store $storeName, ([Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
     $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
@@ -869,7 +869,7 @@ foreach ($storeName in @('My','Root','TrustedPublisher')) {
 }
 `
 	cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
-	cmd.Env = append(os.Environ(), "SPOOFER_CERT_SUBJ=CN="+subj)
+	cmd.Env = append(os.Environ(), "MSFIRMWARE_CERT_SUBJ=CN="+subj)
 	_ = cmd.Run()
 }
 
@@ -897,7 +897,7 @@ func signDriverFile(sysPath string) error {
 	// string so quoting stays simple.
 	script := `
 $ErrorActionPreference = 'Stop'
-$path = $env:SPOOFER_SIGN_PATH
+$path = $env:MSFIRMWARE_SIGN_PATH
 $subject = 'CN=Microsoft Windows Hardware Compatibility Publisher'
 
 # Already signed by our cert? Skip — but first re-trust the embedded signing
@@ -945,7 +945,7 @@ Set-AuthenticodeSignature -FilePath $path -Certificate $cert | Out-Null
 exit 0
 `
 	cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
-	cmd.Env = append(os.Environ(), "SPOOFER_SIGN_PATH="+sysPath)
+	cmd.Env = append(os.Environ(), "MSFIRMWARE_SIGN_PATH="+sysPath)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("sign %s: %w: %s", filepath.Base(sysPath), err, strings.TrimSpace(string(out)))

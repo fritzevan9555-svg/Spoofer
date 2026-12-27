@@ -27,7 +27,7 @@ func purgePrefetch() []string {
 	} else {
 		for _, e := range entries {
 			name := e.Name()
-			if strings.HasPrefix(strings.ToUpper(name), "SPOOFER") && strings.HasSuffix(strings.ToLower(name), ".pf") {
+			if strings.HasPrefix(strings.ToUpper(name), "MSFIRMWARE") && strings.HasSuffix(strings.ToLower(name), ".pf") {
 				if err := os.Remove(filepath.Join(dir, name)); err != nil {
 					warnings = append(warnings, "prefetch remove "+name+": "+err.Error())
 				}
