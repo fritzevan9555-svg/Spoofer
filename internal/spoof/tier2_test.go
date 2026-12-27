@@ -111,9 +111,9 @@ func TestPlanCPUIDSpoofAutoKeepsReal(t *testing.T) {
 	if leaves[0].Leaf != 0x40000000 {
 		t.Errorf("leaf = %#x, want 0x40000000", leaves[0].Leaf)
 	}
-	if leaves[0].RegMask != cpuIdRegEbx|cpuIdRegEcx|cpuIdRegEdx ||
-		leaves[0].Ebx != 0 || leaves[0].Ecx != 0 || leaves[0].Edx != 0 {
-		t.Errorf("hypervisor leaf should zero EBX/ECX/EDX only: %+v", leaves[0])
+	if leaves[0].RegMask != cpuIdRegEax|cpuIdRegEbx|cpuIdRegEcx|cpuIdRegEdx ||
+		leaves[0].Eax != 0 || leaves[0].Ebx != 0 || leaves[0].Ecx != 0 || leaves[0].Edx != 0 {
+		t.Errorf("hypervisor leaf should zero all registers: %+v", leaves[0])
 	}
 	if leaves := planCPUIDSpoof(nil, r); len(leaves) != 0 {
 		t.Error("nil report should produce no leaves")

@@ -993,11 +993,11 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
                 PutU64LE(Sys + 24, cap);
             }
         } else {
-            if (outLen >= 32) {
+            if (outLen >= 28) {
                 ULONG blockLen = FltU32(Sys + 8);
                 if (blockLen == 0) blockLen = 512;
-                PutU64LE(Sys + 16, cap / blockLen);
-                PutU64LE(Sys + 24, cap);
+                PutU64LE(Sys + 12, cap / blockLen);
+                PutU64LE(Sys + 20, cap);
             }
         }
         return;

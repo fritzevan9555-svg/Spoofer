@@ -7,6 +7,19 @@ import (
 	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
+func TestPlanUEFISetupMode(t *testing.T) {
+	on := &model.Report{}
+	on.BIOS.SecureBoot = true
+	if got := planUEFISetupMode(on); len(got) != 1 || got[0] != 0 {
+		t.Errorf("SecureBoot on: SetupMode = %v, want [0] (user mode)", got)
+	}
+	off := &model.Report{}
+	off.BIOS.SecureBoot = false
+	if got := planUEFISetupMode(off); len(got) != 1 || got[0] != 1 {
+		t.Errorf("SecureBoot off: SetupMode = %v, want [1] (setup mode)", got)
+	}
+}
+
 func TestPlanSecureBootVar(t *testing.T) {
 	on := &model.Report{}
 	on.BIOS.SecureBoot = true

@@ -209,6 +209,30 @@ func applySecureBootVar(r *model.Report, st *State) ([]Change, []string) {
 		Target: "uefi", Key: "SecureBoot", Type: "BINARY",
 		Old: oldDesc, New: hex.EncodeToString(want),
 	})
+	// SetupMode must agree with SecureBoot (see planUEFISetupMode).
+	if oldSM, attrsSM, presentSM, errSM := readUEFIVariable("SetupMode"); errSM == nil && presentSM {
+		if wantSM := planUEFISetupMode(r); !equalBytes(oldSM, wantSM) {
+			if err := writeUEFIVariable("SetupMode", wantSM, attrsSM); err != nil {
+				warnings = append(warnings, fmt.Sprintf("UEFI variable SetupMode: %v", err))
+			} else if st != nil {
+				st.UEFIVars = append(st.UEFIVars, UEFIVarRecord{
+					Name: "SetupMode", OldHex: hex.EncodeToString(oldSM),
+					OldAttrs: attrsSM, Present: true, NewHex: hex.EncodeToString(wantSM),
+				})
+				changes = append(changes, Change{
+					Target: "uefi", Key: "SetupMode", Type: "BINARY",
+					Old: hex.EncodeToString(oldSM), New: hex.EncodeToString(wantSM),
+				})
+			}
+		}
+	}
+	// SecureBoot=1 with no PK variable is an inconsistency firmware and
+	// Vanguard both notice; warn rather than invent a certificate.
+	if r.BIOS.SecureBoot {
+		if _, _, pkPresent, pkErr := readUEFIVariable("PK"); pkErr == nil && !pkPresent {
+			warnings = append(warnings, "SecureBoot=1 but the PK variable is absent (cannot fabricate a valid PK certificate)")
+		}
+	}
 	return changes, warnings
 }
 
@@ -243,6 +267,15 @@ func dryRunSecureBootVar(r *model.Report) ([]Change, []string) {
 		Target: "uefi", Key: "SecureBoot", Type: "BINARY",
 		Old: oldDesc, New: hex.EncodeToString(want),
 	})
+	// SetupMode must agree with SecureBoot (see planUEFISetupMode).
+	if oldSM, _, presentSM, err := readUEFIVariable("SetupMode"); err == nil && presentSM {
+		if wantSM := planUEFISetupMode(r); !equalBytes(oldSM, wantSM) {
+			changes = append(changes, Change{
+				Target: "uefi", Key: "SetupMode", Type: "BINARY",
+				Old: hex.EncodeToString(oldSM), New: hex.EncodeToString(wantSM),
+			})
+		}
+	}
 	return changes, warnings
 }
 

@@ -70,7 +70,9 @@ func storageBytesFromGB(gb float64) uint64 {
 func storageBusType(iface string) uint8 {
 	switch strings.ToLower(strings.TrimSpace(iface)) {
 	case "nvme", "thunderbolt":
-		return 17 // BusTypeNvme
+		// STORAGE_BUS_TYPE has no NVMe value (NVMe drives report
+		// BusTypeUnknown); leave the descriptor BusType untouched.
+		return 0
 	case "sata":
 		return 11 // BusTypeSata
 	case "usb":

@@ -175,7 +175,7 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 	// stays invisible.
 	leaves = append(leaves, CpuIdLeafOverride{
 		Leaf:    0x40000000,
-		RegMask: cpuIdRegEbx | cpuIdRegEcx | cpuIdRegEdx,
+		RegMask: cpuIdRegEax | cpuIdRegEbx | cpuIdRegEcx | cpuIdRegEdx,
 	})
 
 	// Topology: leaf 0x80000008 ECX (NC = logical processors - 1, low byte)

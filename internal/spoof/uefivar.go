@@ -38,6 +38,17 @@ func planSecureBootVar(r *model.Report) []byte {
 	return []byte{0}
 }
 
+// planUEFISetupMode returns the SetupMode variable value that agrees with
+// the spoofed SecureBoot state: 0 (user mode, PK installed) when Secure
+// Boot is on, 1 (setup mode, PK absent) when it is off. A SecureBoot=1 with
+// SetupMode=1 (or vice versa) is an obvious firmware inconsistency.
+func planUEFISetupMode(r *model.Report) []byte {
+	if r.BIOS.SecureBoot {
+		return []byte{0}
+	}
+	return []byte{1}
+}
+
 // uefiHashGUID is EFI_CERT_SHA256_GUID (and the SHA-1/SHA-384 variants share
 // the same entry layout): a 16-byte GUID, then SignatureHeaderSize u32,
 // SignatureSize u32, then header+data. The hash itself is the tail of the
