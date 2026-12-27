@@ -8,8 +8,8 @@ import (
 	"hash/fnv"
 	"math/rand/v2"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
-	"github.com/fritzevan9555-svg/spoofer/internal/tpm"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/tpm"
 )
 
 // Windows TPM NV spoof: the syscall layer over internal/tpm's TBS client.
@@ -33,8 +33,71 @@ func openTPMSession() (*tpmSession, error) {
 
 func (s *tpmSession) close() { s.client.Close() }
 
+// listNVHandles enumerates defined NV index handles via
+// TPM2_GetCapability(TPM_CAP_HANDLES), paging until moreData is false.
+func (s *tpmSession) listNVHandles() []uint32 {
+	var out []uint32
+	first := uint32(tpm.HtNVIndex)
+	for page := 0; page < 64 && first < 0x02000000; page++ {
+		cmd := tpm.BuildGetCapabilityHandles(tpm.CapHandles, first, 64)
+		resp, err := s.client.Submit(cmd)
+		if err != nil {
+			return out
+		}
+		code, off, plen, herr := tpm.ParseHeader(resp)
+		if herr != nil {
+			return out
+		}
+		if code == tpm.RcInitialize {
+			if e := s.client.EnsureStarted(); e != nil {
+				return out
+			}
+			resp, err = s.client.Submit(cmd)
+			if err != nil {
+				return out
+			}
+			code, off, plen, herr = tpm.ParseHeader(resp)
+			if herr != nil {
+				return out
+			}
+		}
+		if code != tpm.RcSuccess || off+plen > len(resp) {
+			break
+		}
+		hs, more, perr := tpm.ParseCapabilityHandles(resp[off : off+plen])
+		if perr != nil {
+			break
+		}
+		for _, h := range hs {
+			if h >= tpm.HtNVIndex && h < 0x02000000 {
+				out = append(out, h)
+			}
+		}
+		if !more || len(hs) == 0 {
+			break
+		}
+		next := hs[len(hs)-1] + 1
+		if next <= first {
+			break
+		}
+		first = next
+	}
+	return out
+}
+
+// authHandles lists the handles that may authorize an NV access: the NV index
+// itself (AUTHREAD/AUTHWRITE with its authValue, usually empty) and the owner
+// / platform hierarchies (OWNERREAD/WRITE or PPREAD/WRITE with empty auth).
+func authHandles(handle uint32) []uint32 {
+	out := []uint32{handle, tpm.RhOwner}
+	if tpm.RhPlatform != tpm.RhOwner && tpm.RhPlatform != handle {
+		out = append(out, tpm.RhPlatform)
+	}
+	return out
+}
+
 // probe decodes one NV index's public area; false when the index does not
-// exist. A not-started TPM is started once (CLEAR) and the probe retried.
+// exist.
 func (s *tpmSession) probe(handle uint32) (tpm.NVPublic, bool) {
 	resp, err := s.client.Submit(tpm.BuildNVReadPublic(handle))
 	if err != nil {
@@ -67,89 +130,95 @@ func (s *tpmSession) probe(handle uint32) (tpm.NVPublic, bool) {
 	return p, true
 }
 
-// read fetches an index's content, trying the no-auth form first and the
-// empty-password session as fallback (indices with AUTHREAD but no policy).
+// read fetches an index's content, trying every plausible auth handle with
+// and without an empty-password session. The first successful response wins.
 func (s *tpmSession) read(handle uint32, size int) ([]byte, bool) {
 	if size <= 0 || size > 2048 {
 		return nil, false
 	}
-	for _, build := range []func(uint32, uint32, uint32, uint16) []byte{
-		tpm.BuildNVRead,
-		tpm.BuildNVReadAuth,
-	} {
-		resp, err := s.client.Submit(build(tpm.RhOwner, handle, uint32(size), 0))
-		if err != nil {
-			return nil, false
-		}
-		code, off, _, herr := tpm.ParseHeader(resp)
-		if herr != nil {
-			return nil, false
-		}
-		if code == tpm.RcInitialize {
-			if e := s.client.EnsureStarted(); e == nil {
-				resp, err = s.client.Submit(build(tpm.RhOwner, handle, uint32(size), 0))
+	for _, auth := range authHandles(handle) {
+		for _, build := range []func(uint32, uint32, uint32, uint16) []byte{
+			tpm.BuildNVRead,
+			tpm.BuildNVReadAuth,
+		} {
+			cmd := build(auth, handle, uint32(size), 0)
+			resp, err := s.client.Submit(cmd)
+			if err != nil {
+				continue
+			}
+			code, off, _, herr := tpm.ParseHeader(resp)
+			if herr != nil {
+				continue
+			}
+			if code == tpm.RcInitialize {
+				if e := s.client.EnsureStarted(); e != nil {
+					continue
+				}
+				resp, err = s.client.Submit(cmd)
 				if err != nil {
-					return nil, false
+					continue
 				}
 				code, off, _, herr = tpm.ParseHeader(resp)
 				if herr != nil {
-					return nil, false
+					continue
 				}
 			}
+			if code != tpm.RcSuccess {
+				continue
+			}
+			data, derr := tpm.ParseNVReadBody(resp[off:])
+			if derr != nil {
+				continue
+			}
+			return data, true
 		}
-		if code != tpm.RcSuccess {
-			continue
-		}
-		data, derr := tpm.ParseNVReadBody(resp[off:])
-		if derr != nil {
-			return nil, false
-		}
-		return data, true
 	}
 	return nil, false
 }
 
-// write rewrites an index, trying no-auth then the password session. The
-// second return is false when every auth form was rejected (the index keeps
-// its old content); a hard failure returns an error.
+// write rewrites an index, trying every auth handle and session form. The
+// second return is false when every form was rejected (the index keeps its
+// old content); a transport error returns an error.
 func (s *tpmSession) write(handle uint32, data []byte) (bool, error) {
-	for _, build := range []func(uint32, uint32, []byte, uint16) []byte{
-		tpm.BuildNVWrite,
-		tpm.BuildNVWriteAuth,
-	} {
-		resp, err := s.client.Submit(build(tpm.RhOwner, handle, data, 0))
-		if err != nil {
-			return false, err
-		}
-		code, _, _, herr := tpm.ParseHeader(resp)
-		if herr != nil {
-			return false, herr
-		}
-		switch code {
-		case tpm.RcSuccess:
-			return true, nil
-		case tpm.RcInitialize:
-			if e := s.client.EnsureStarted(); e != nil {
-				return false, e
-			}
-			resp, err = s.client.Submit(build(tpm.RhOwner, handle, data, 0))
+	var lastErr error
+	for _, auth := range authHandles(handle) {
+		for _, build := range []func(uint32, uint32, []byte, uint16) []byte{
+			tpm.BuildNVWrite,
+			tpm.BuildNVWriteAuth,
+		} {
+			cmd := build(auth, handle, data, 0)
+			resp, err := s.client.Submit(cmd)
 			if err != nil {
-				return false, err
+				lastErr = err
+				continue
 			}
-			code, _, _, herr = tpm.ParseHeader(resp)
+			code, _, _, herr := tpm.ParseHeader(resp)
 			if herr != nil {
-				return false, herr
+				lastErr = herr
+				continue
+			}
+			if code == tpm.RcInitialize {
+				if e := s.client.EnsureStarted(); e != nil {
+					return false, e
+				}
+				resp, err = s.client.Submit(cmd)
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				code, _, _, herr = tpm.ParseHeader(resp)
+				if herr != nil {
+					lastErr = herr
+					continue
+				}
 			}
 			if code == tpm.RcSuccess {
 				return true, nil
 			}
-		case tpm.RcAttributes:
-			continue // wrong auth form; try the next one
-		default:
-			return false, &tpm.Error{Code: code, Msg: fmt.Sprintf("NV 0x%08X write", handle)}
+			lastErr = &tpm.Error{Code: code, Msg: fmt.Sprintf("NV 0x%08X write", handle)}
 		}
 	}
-	return false, nil
+	return false, lastErr
 }
 
 // tpmNVSeed derives the RNG seed from the machine GUID so a dry run and the
@@ -166,6 +235,9 @@ func tpmNVSeed(r *model.Report) uint64 {
 
 func tpmNVPlanFor(r *model.Report, s *tpmSession) (TPMNVPlan, error) {
 	rng := rand.New(rand.NewPCG(tpmNVSeed(r), tpmNVSeed(r)^0x9E3779B97F4A7C15))
+	if handles := s.listNVHandles(); len(handles) > 0 {
+		return PlanTPMNVHandles(handles, s.probe, s.read, rng), nil
+	}
 	return PlanTPMNV(s.probe, s.read, rng), nil
 }
 

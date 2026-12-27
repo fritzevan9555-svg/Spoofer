@@ -27,7 +27,9 @@ const (
 	TypeBaseboard    = 2   // Baseboard (motherboard)
 	TypeChassis      = 3   // Chassis / enclosure
 	TypeProcessor    = 4   // Processor Information
+	TypeCache        = 7   // Cache Information
 	TypeMemoryDevice = 17  // Memory Device (one structure per DIMM)
+	TypeTPMDevice    = 43  // TPM Device
 	TypeEndOfTable   = 127 // End-of-Table (SMBIOS 3.x)
 )
 
@@ -61,14 +63,15 @@ const (
 
 // Type 0 (BIOS) formatted-area offsets we may touch.
 const (
-	biosVendor    = 4 // string index
-	biosVersion   = 5 // string index
-	biosStartAddr = 8 // 4-byte BIOS start address (segment<<16 | offset)
+	biosVendor      = 4 // string index
+	biosVersion     = 5 // string index
+	biosReleaseDate = 8 // string index
 )
 
 // Type 3 (Chassis) formatted-area offsets.
 const (
 	chassisManufacturer = 4 // string index
+	chassisType         = 5 // byte (MISC_CHASSIS_TYPE)
 	chassisVersion      = 6 // string index
 	chassisSerial       = 7 // string index
 	chassisAssetTag     = 8 // string index
@@ -76,8 +79,11 @@ const (
 
 // Type 4 (Processor Information) formatted-area offsets (DSP0134 §7.5).
 const (
+	procFamily         = 0x06 // byte (PROCESSOR_FAMILY_DATA)
 	procManufacturer   = 0x07 // string index
+	procID             = 0x08 // 8 bytes: EAX signature LE then EDX flags LE
 	procVersion        = 0x10 // string index
+	procVoltage        = 0x11 // byte: bit7=1 -> (v&0x7F)/10 V
 	procExternalClock  = 0x12 // u16 MHz
 	procMaxSpeed       = 0x14 // u16 MHz
 	procCurrentSpeed   = 0x16 // u16 MHz
@@ -87,10 +93,21 @@ const (
 	procCoreCount      = 0x23 // u8 (0xFF = see CoreCount2)
 	procCoreEnabled    = 0x24 // u8
 	procThreadCount    = 0x25 // u8
+	procFamily2        = 0x28 // u16 (SMBIOS 2.6+)
 	procCoreCount2     = 0x2A // u16
 	procCoreEnabled2   = 0x2C // u16
 	procThreadCount2   = 0x2E // u16
 	procThreadEnabled2 = 0x30 // u16
+)
+
+// Type 7 (Cache Information) formatted-area offsets.
+const (
+	cacheSocket       = 0x04 // string index
+	cacheConfig       = 0x05 // u16: bits 7:5 = cache level
+	cacheMaxSize      = 0x07 // u16
+	cacheInstalled    = 0x09 // u16
+	cacheMaxSize2     = 0x13 // u32 (SMBIOS 3.1+)
+	cacheInstalled2   = 0x17 // u32 (SMBIOS 3.1+)
 )
 
 // Type 17 (Memory Device) formatted-area offsets (DSP0134 §7.18).
@@ -103,6 +120,19 @@ const (
 	memSerial       = 0x18 // string index
 	memAssetTag     = 0x19 // string index
 	memPartNumber   = 0x1A // string index
+	memExtSize      = 0x1C // u32 (SMBIOS 2.7+, when memSize == 0xFFFF)
+	memConfigSpeed  = 0x20 // u16 (SMBIOS 2.7+)
+	memVoltage      = 0x26 // u16 configured voltage in mV (SMBIOS 2.8+)
+)
+
+// Type 43 (TPM Device) formatted-area offsets.
+const (
+	tpmVendorID    = 0x04 // 4 ASCII bytes
+	tpmMajorSpec   = 0x08 // byte
+	tpmMinorSpec   = 0x09 // byte
+	tpmFirmware1   = 0x0A // u32
+	tpmFirmware2   = 0x0E // u32
+	tpmDescription = 0x12 // string index
 )
 
 // Structure is one parsed SMBIOS structure. Offsets are relative to the start
@@ -133,7 +163,11 @@ func (s *Structure) String(idx int) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if strings.Trim(raw, " ") == "" {
+	// Firmware commonly pads shortened strings with trailing spaces inside
+	// their own slot (before the NUL); consumers such as WMI/dmidecode trim
+	// them, so present the trimmed value too.
+	raw = strings.TrimRight(raw, " ")
+	if raw == "" {
 		return "", true
 	}
 	return raw, true
@@ -143,12 +177,10 @@ func (s *Structure) String(idx int) (string, bool) {
 // returns the offset of the next string's first byte. It reports false when the
 // area is exhausted before count strings are consumed.
 //
-// Each string slot is "text NUL", but the planner pads a shortened slot with
-// spaces AFTER its NUL so no stray NUL boundary renumbers later strings. Those
-// padding spaces must not be mistaken for the start of the next string, so
-// after each string's NUL we also swallow any immediately-following run of
-// spaces. This keeps string indices stable even when an earlier string was
-// shortened, which a naive "consume content then all NULs" walk gets wrong.
+// Each string slot is "text NUL", where a shortened slot is space-padded
+// before its NUL (inside the same string). Older tables emitted by this tool
+// padded AFTER the NUL; swallow such spaces as well so previously patched
+// tables keep parsing identically.
 func skipStrings(area []byte, pos, count int) (int, bool) {
 	for i := 0; i < count; i++ {
 		for pos < len(area) && area[pos] != 0 {
@@ -159,7 +191,7 @@ func skipStrings(area []byte, pos, count int) (int, bool) {
 		}
 		pos++ // step over this string's NUL
 		for pos < len(area) && area[pos] == ' ' {
-			pos++ // swallow space padding that follows the NUL
+			pos++ // legacy post-NUL space padding
 		}
 	}
 	return pos, true

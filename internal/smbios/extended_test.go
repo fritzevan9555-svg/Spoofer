@@ -54,7 +54,7 @@ func extTable(t *testing.T) []byte {
 
 	mem1 := buildStruct(t, TypeMemoryDevice, 17, func() []byte {
 		f := make([]byte, 0x28)
-		binary.LittleEndian.PutUint16(f[memSize:memSize+2], 0x2000) // populated
+		binary.LittleEndian.PutUint16(f[memSize:memSize+2], 0x8000|8192) // 8192 MB populated (bit15=1)
 		f[memManufacturer] = 1
 		f[memSerial] = 2
 		f[memAssetTag] = 3
@@ -162,6 +162,7 @@ func TestPlanPatchesExtendedTypes(t *testing.T) {
 	}
 	if got.MemoryDevices[0] != (MemoryDevice{
 		Manufacturer: "NewRAM", Serial: "NEWRAMSER", AssetTag: "NEW-RAM-AS", PartNumber: "NEW-RAM-PART",
+		SizeMB: 8192,
 	}) {
 		t.Errorf("memory device = %+v", got.MemoryDevices[0])
 	}

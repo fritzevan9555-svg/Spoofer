@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 const hklmEnvPath = `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`
@@ -79,7 +79,13 @@ func broadcastEnvChange() {
 // failures (a value that cannot be written, a volume that cannot be opened)
 // are collected as warnings instead of aborting the whole apply.
 func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []string, error) {
+	bitLockerVols := bitLockerProtectedVolumes()
 	changes := resolveDeviceClassKeys(RegistryChanges(report))
+	if len(bitLockerVols) > 0 && isUEFIFirmware(report) {
+		// applySecureBootVar skips the UEFI variable under BitLocker (to keep
+		// PCR7 stable); drop the registry mirror too so both agree.
+		changes = dropChangeByKey(changes, regSecureBoot)
+	}
 	var warnings []string
 	for _, c := range changes {
 		if err := setRegistryChange(c, st); err != nil {
@@ -135,11 +141,11 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	// on-disk disk/partition GUID rewrites are skipped (they can trigger a
 	// recovery prompt); volume-GUID link renames still apply.
 	skipDiskIDs := false
-	if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
+	if len(bitLockerVols) > 0 {
 		skipDiskIDs = true
 		warnings = append(warnings, fmt.Sprintf(
 			"BitLocker active on %s: skipped on-disk disk-signature/GPT-GUID rewrites to avoid a recovery prompt",
-			strings.Join(bl, ", ")))
+			strings.Join(bitLockerVols, ", ")))
 	}
 	mountChangesList, mountWarnings := applyMountedDevicesSpoof(report, st, skipDiskIDs)
 	changes = append(changes, mountChangesList...)
@@ -167,6 +173,16 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	return changes, warnings, nil
 }
 
+func dropChangeByKey(changes []Change, key string) []Change {
+	out := changes[:0]
+	for _, c := range changes {
+		if !strings.EqualFold(c.Key, key) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // DryRun reports the changes Apply would make without writing anything: the
 // same builders and planners run in the same order, every current value is
 // read back as Old, and nothing is recorded in a State. Skips mirror apply's
@@ -175,6 +191,7 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 	var changes []Change
 	var warnings []string
+	bitLockerVols := bitLockerProtectedVolumes()
 	describe := func(c Change) {
 		if old, _, err := readRegistryReadOnly(c.Key); err == nil {
 			c.Old = old
@@ -183,7 +200,11 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 		}
 		changes = append(changes, c)
 	}
-	for _, c := range resolveDeviceClassKeys(RegistryChanges(report)) {
+	regChanges := resolveDeviceClassKeys(RegistryChanges(report))
+	if len(bitLockerVols) > 0 && isUEFIFirmware(report) {
+		regChanges = dropChangeByKey(regChanges, regSecureBoot)
+	}
+	for _, c := range regChanges {
 		describe(c)
 	}
 
@@ -265,11 +286,11 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 	// backslash) cannot read them back — the current blob is already in each
 	// record's OldData, so the change is reported directly.
 	skipDiskIDs := false
-	if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
+	if len(bitLockerVols) > 0 {
 		skipDiskIDs = true
 		warnings = append(warnings, fmt.Sprintf(
 			"BitLocker active on %s: would skip on-disk disk-signature/GPT-GUID rewrites",
-			strings.Join(bl, ", ")))
+			strings.Join(bitLockerVols, ", ")))
 	}
 	if vals := enumerateMountedDevices(); len(vals) > 0 {
 		var mountRecs []MountRecord

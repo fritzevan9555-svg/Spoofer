@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // enumerateEDIDValues walks the persistent Enum\DISPLAY tree and returns every

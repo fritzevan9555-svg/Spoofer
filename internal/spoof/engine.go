@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // Change records one modification made while applying a profile.
@@ -475,6 +475,12 @@ func RegistryChanges(r *model.Report) []Change {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\DriverDesc`, "", a.Name)
 		if a.MAC != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\NetworkAddress`, "", strings.ReplaceAll(a.MAC, "-", ""))
+		}
+		if a.PermanentMAC != "" {
+			// NDIS permanent-address keyword: some miniports honor it for
+			// OID_GEN_PERMANENT_ADDRESS / WMI PermanentAddress; paired with
+			// NetworkAddress so current and burned-in MACs agree.
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\PermanentAddress`, "", strings.ReplaceAll(a.PermanentMAC, "-", ""))
 		}
 	}
 	// Display adapters

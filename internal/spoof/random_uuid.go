@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // uuidEpochOffset is the number of 100ns ticks between the RFC 4122 epoch

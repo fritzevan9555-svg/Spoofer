@@ -1,7 +1,7 @@
 // Package detect inventories real hardware from the running system.
 package detect
 
-import "github.com/fritzevan9555-svg/spoofer/internal/model"
+import "github.com/fritzevan9555-svg/msfirmware/internal/model"
 
 // Detector inventories the hardware of the machine it runs on.
 type Detector interface {

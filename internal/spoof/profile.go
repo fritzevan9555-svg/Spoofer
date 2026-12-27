@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // Profile is a partial hardware description used to override real values.
@@ -204,6 +204,7 @@ func mergeCPU(o, p model.CPU) model.CPU {
 func mergeGPU(o, p model.GPU) model.GPU {
 	o.Name = strOr(o.Name, p.Name)
 	o.Vendor = strOr(o.Vendor, p.Vendor)
+	o.VendorID = strOr(o.VendorID, p.VendorID)
 	o.DeviceID = strOr(o.DeviceID, p.DeviceID)
 	o.Revision = strOr(o.Revision, p.Revision)
 	o.SubSysVendorID = strOr(o.SubSysVendorID, p.SubSysVendorID)

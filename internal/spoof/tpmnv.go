@@ -3,8 +3,9 @@ package spoof
 import (
 	"fmt"
 	"math/rand/v2"
+	"sort"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/tpm"
+	"github.com/fritzevan9555-svg/msfirmware/internal/tpm"
 )
 
 // TPM NV spoof planner: decides which TPM 2.0 NV indices to rewrite and what
@@ -179,37 +180,75 @@ func PlanTPMNV(probe func(handle uint32) (tpm.NVPublic, bool),
 				continue
 			}
 			seen[idx] = true
-			pub, ok := probe(idx)
-			if !ok {
-				continue
-			}
-			if !spoofableNV(pub) {
-				plan.Skipped["not-spoofable-attributes"]++
-				continue
-			}
-			data, ok := readData(idx, int(pub.DataSize))
-			if !ok {
-				plan.Skipped["read-failed"]++
-				continue
-			}
-			if !spoofableContent(data) {
-				plan.Skipped["content-not-printable"]++
-				continue
-			}
-			repl := nvRewriteBytes(data, rng)
-			if repl == nil || string(repl) == string(data) {
-				plan.Skipped["unchanged"]++
-				continue
-			}
-			plan.Rewrites = append(plan.Rewrites, TPMNVRewrite{
-				Index:     idx,
-				OrigLen:   len(data),
-				OrigBytes: data,
-				NewBytes:  repl,
-			})
+			planOneNV(idx, probe, readData, rng, &plan)
 		}
 	}
 	return plan
+}
+
+// PlanTPMNVHandles plans rewrites over the exact NV handles enumerated from
+// the TPM (TPM2_GetCapability TPM_CAP_HANDLES). This finds unaligned OEM
+// indices the fixed-stride scan would miss and avoids probing absent ones.
+func PlanTPMNVHandles(handles []uint32,
+	probe func(handle uint32) (tpm.NVPublic, bool),
+	readData func(handle uint32, size int) ([]byte, bool),
+	rng *rand.Rand) TPMNVPlan {
+	plan := TPMNVPlan{Skipped: map[string]int{}}
+	seen := map[uint32]bool{}
+	// Sort so the RNG sequence (and therefore the plan) is independent of
+	// capability enumeration order.
+	sorted := append([]uint32(nil), handles...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	for _, idx := range sorted {
+		if seen[idx] || !nvCandidateIndex(idx) {
+			continue
+		}
+		seen[idx] = true
+		planOneNV(idx, probe, readData, rng, &plan)
+	}
+	return plan
+}
+
+func nvCandidateIndex(idx uint32) bool {
+	for _, r := range nvCandidateRanges {
+		if idx >= r[0] && idx <= r[1] {
+			return true
+		}
+	}
+	return false
+}
+
+func planOneNV(idx uint32, probe func(handle uint32) (tpm.NVPublic, bool),
+	readData func(handle uint32, size int) ([]byte, bool),
+	rng *rand.Rand, plan *TPMNVPlan) {
+	pub, ok := probe(idx)
+	if !ok {
+		return
+	}
+	if !spoofableNV(pub) {
+		plan.Skipped["not-spoofable-attributes"]++
+		return
+	}
+	data, ok := readData(idx, int(pub.DataSize))
+	if !ok {
+		plan.Skipped["read-failed"]++
+		return
+	}
+	if !spoofableContent(data) {
+		plan.Skipped["content-not-printable"]++
+		return
+	}
+	repl := nvRewriteBytes(data, rng)
+	if repl == nil || string(repl) == string(data) {
+		plan.Skipped["unchanged"]++
+		return
+	}
+	plan.Rewrites = append(plan.Rewrites, TPMNVRewrite{
+		Index:     idx,
+		OrigLen:   len(data),
+		OrigBytes: data,
+		NewBytes:  repl,
+	})
 }
 
 // DescribeTPMNV renders the plan for dry-run output.

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // SensorSimulator produces live sensor readings with realistic jitter around

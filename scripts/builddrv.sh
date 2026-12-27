@@ -9,7 +9,9 @@
 # Pipeline (each step verified):
 #   1. ntstub.dll  — link-time stubs for every WDK API the driver calls
 #                    (-fno-builtin is REQUIRED for the stub to link).
-#   2. spoofdrv.obj + storageflt.obj — driver compile, -Wall -Wextra -O2.
+#   2. spoofdrv.obj + storageflt.obj + hypervisor.obj — driver compile.
+#      hypervisor.c is built SSE-free (the VMX exit handler must not touch
+#      guest XMM state) and without stack-protector/calls in the handler.
 #   3. shared link — entry = DriverEntry (what the kernel loader calls;
 #                    exports are only a manual-mapper hedge).
 #   4. fiximport   — rename the import descriptor ntoskrnl.dll -> ntoskrnl.exe
@@ -52,7 +54,7 @@ mkdir -p out "$OUT"
 "$ZIG" cc -target x86_64-windows-gnu -c driver/storageflt.c -o out/storageflt.obj \
   -Wall -Wextra -O2
 "$ZIG" cc -target x86_64-windows-gnu -c driver/hypervisor.c -o out/hypervisor.obj \
-  -Wall -Wextra -O2
+  -Wall -Wextra -O2 -mno-sse -mno-sse2 -mno-mmx -fno-stack-protector
 
 "$ZIG" cc -target x86_64-windows-gnu -shared -nostdlib \
   '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/storageflt.obj out/hypervisor.obj out/ntoskrnl.dll -o out/msfirmware.sys

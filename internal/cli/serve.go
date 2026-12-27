@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/api"
+	"github.com/fritzevan9555-svg/msfirmware/internal/api"
 )
 
 func cmdServe(fs *flag.FlagSet, stdout, stderr io.Writer) int {

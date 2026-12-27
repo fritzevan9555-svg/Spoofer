@@ -721,6 +721,13 @@ extern VOID IoDetachDevice(PDEVICE_OBJECT_X64 TargetDevice);
 extern VOID ExFreePool(PVOID P);
 extern NTSTATUS PoCallDriver(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp);
 extern VOID PoStartNextPowerIrp(PIRP_X64 Irp);
+/* User-buffer MDL mapping for METHOD_BUFFERED *_DIRECT pass-through IOCTLs
+ * (their DataBuffer is a user VA, not an offset inside SystemBuffer). */
+extern PMDL_X64 IoAllocateMdl(PVOID VirtualAddress, ULONG Length,
+    BOOLEAN SecondaryBuffer, BOOLEAN ChargeQuota, PIRP_X64 Irp);
+extern VOID IoFreeMdl(PMDL_X64 Mdl);
+extern VOID MmProbeAndLockPages(PMDL_X64 Mdl, KPROCESSOR_MODE AccessMode, int Operation);
+extern VOID MmUnlockPages(PMDL_X64 Mdl);
 
 /* ---- extra kernel imports used by the hypervisor shim (driver v3) ----
  * On x64 (Windows 8+) KAFFINITY is a single group-0 mask, one bit per logical

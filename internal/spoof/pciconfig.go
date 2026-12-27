@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // Raw PCI config-space spoofing. PnP device IDs, driver keys, and fingerprint
@@ -118,11 +118,12 @@ func planPCIConfigSpoof(real, spoofed *model.Report) []PciCfgOverride {
 	sgVid, sgDid, okS := parseVENDEV(sg.VendorID, sg.DeviceID)
 	// Only patch when both sides carry parseable IDs and they differ — an
 	// unparseable real ID means the driver cannot resolve the device anyway.
+	// Config 0x00 is (device_id << 16) | vendor_id (vendor in the low half).
 	if okR && okS && (rgVid != sgVid || rgDid != sgDid) {
 		out = append(out, PciCfgOverride{
 			Addr:  PciConfigAddr(0xFFFF, 0x1F, 0x07, 0x00),
 			Mask:  0xFFFFFFFF,
-			Value: (uint32(sgVid) << 16) | uint32(sgDid),
+			Value: (uint32(sgDid) << 16) | uint32(sgVid),
 		})
 	}
 
@@ -138,6 +139,18 @@ func planPCIConfigSpoof(real, spoofed *model.Report) []PciCfgOverride {
 				})
 			}
 		}
+	}
+
+	// Subsystem vendor/device IDs live in one DWORD at config 0x2C:
+	// subsystem vendor in the low half, subsystem device in the high half.
+	rSubVid, rSubDid, rSubOK := parseSubSys(rg.SubSysVendorID, rg.SubSysDeviceID)
+	sSubVid, sSubDid, sSubOK := parseSubSys(sg.SubSysVendorID, sg.SubSysDeviceID)
+	if rSubOK && sSubOK && (rSubVid != sSubVid || rSubDid != sSubDid) {
+		out = append(out, PciCfgOverride{
+			Addr:  PciConfigAddr(0xFFFF, 0x1F, 0x07, 0x2C),
+			Mask:  0xFFFFFFFF,
+			Value: (uint32(sSubDid) << 16) | uint32(sSubVid),
+		})
 	}
 	return out
 }

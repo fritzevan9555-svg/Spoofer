@@ -31,6 +31,10 @@ typedef struct _SPOOF_STORAGE_ENTRY {
     char NewModel[SPOOF_STORAGE_MODEL_MAX];
     char NewFirmware[SPOOF_STORAGE_FIRMWARE_MAX];
     char NewSerial[SPOOF_STORAGE_SERIAL_MAX];
+    /* SPST v2 extensions (keep layout 8-byte aligned at the end). */
+    unsigned long long NewCapacityBytes;
+    UCHAR NewBusType;
+    UCHAR Reserved[7];
 } SPOOF_STORAGE_ENTRY;
 
 typedef struct _SPOOF_STORAGE_PLAN {

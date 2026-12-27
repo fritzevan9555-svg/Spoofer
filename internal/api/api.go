@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/detect"
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
-	"github.com/fritzevan9555-svg/spoofer/internal/spoof"
+	"github.com/fritzevan9555-svg/msfirmware/internal/detect"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/spoof"
 )
 
 // Server exposes spoofed hardware data on localhost.

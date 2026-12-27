@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // Monitor EDID spoofing. Windows stores each monitor's 128-byte base EDID
@@ -101,7 +101,32 @@ func decodeEDIDMfr(v uint16) string {
 	return string(l)
 }
 
+// edidMfrCode maps well-known monitor brand names to their real three-letter
+// EISA/PNP manufacturer IDs. Encoding the first three letters of the brand
+// ("ASUS" -> "ASU", "BenQ" -> "BEN") produces an ID that belongs to a
+// different company or none at all, a cross-checkable EDID tell.
+var edidMfrCode = map[string]string{
+	"dell":    "DEL",
+	"lg":      "GSM",
+	"samsung": "SAM",
+	"asus":    "AUS",
+	"msi":     "MSG",
+	"aoc":     "AOC",
+	"benq":    "BNQ",
+	"apple":   "APP",
+	"acer":    "ACR",
+	"hp":      "HWP",
+	"hewlett-packard": "HWP",
+	"lenovo":  "LEN",
+	"viewsonic": "VSC",
+	"philips": "PHL",
+}
+
 func encodeEDIDMfr(s string) (uint16, bool) {
+	key := strings.ToLower(strings.TrimSpace(s))
+	if code, ok := edidMfrCode[key]; ok {
+		s = code
+	}
 	var letters []byte
 	for _, r := range strings.ToUpper(s) {
 		if r >= 'A' && r <= 'Z' {

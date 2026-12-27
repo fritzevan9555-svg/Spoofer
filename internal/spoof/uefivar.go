@@ -3,7 +3,7 @@ package spoof
 import (
 	"strings"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // UEFIVarRecord persists one UEFI variable write so restore can put the
@@ -36,12 +36,10 @@ func planSecureBootVar(r *model.Report) []byte {
 	return []byte{0}
 }
 
-// uefiGuidVariants lists the vendor-GUID spellings to try, braced first (the
-// PI spec's GUID_STRING form). ntoskrnl parses this string into a binary
-// GUID before handing it to the firmware; which spellings it accepts has not
-// been stable across Windows versions, so probing both makes the module
-// self-verifying instead of betting on one.
+// uefiGuidVariants lists the two textual spellings of EFI_GLOBAL_VARIABLE
+// (braced and bare). The Windows API takes a binary LPGUID (see
+// parseEFIGUID); this helper documents the canonical spellings for tests and
+// logs.
 func uefiGuidVariants() []string {
-	const g = "8BE4DF61-93CA-11D2-AA0D-00E098032B8C" // EFI_GLOBAL_VARIABLE
-	return []string{"{" + g + "}", g}
+	return []string{"{" + efiGlobalVariableGUIDText + "}", efiGlobalVariableGUIDText}
 }

@@ -9,7 +9,7 @@ import (
 	"math/big"
 	"strings"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // DigitalProductId is the 164-byte REG_BINARY blob at

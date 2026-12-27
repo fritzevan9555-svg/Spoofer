@@ -113,7 +113,7 @@ VOID SpoofLoadStoragePlan(const UCHAR *Data, ULONG Length) {
     if (!Data || Length < 12) return;
     if (Data[0] != 'S' || Data[1] != 'P' || Data[2] != 'S' || Data[3] != 'T') return;
     ver = FltU32(Data + 4);
-    if (ver != 1) return;
+    if (ver != 2) return;
     count = FltU32(Data + 8);
     if (count > SPOOF_MAX_STORAGE_ENTRIES) count = SPOOF_MAX_STORAGE_ENTRIES;
     if (Length < 12 + count * (ULONG)sizeof(SPOOF_STORAGE_ENTRY)) return;
@@ -174,7 +174,8 @@ ULONG SpoofUsbPlanCount(VOID) {
 }
 ULONG SpoofGpuPlanCount(VOID) {
     SPOOF_GPU_PLAN *P = g_GpuPlan;
-    return P ? P->Count : 0;
+    if (!P) return 0;
+    return P->Count + ((P->SubSysVid || P->SubSysDid) ? 1u : 0u);
 }
 VOID SpoofClearUsbPlan(VOID) { g_UsbPlan = 0; }
 VOID SpoofClearGpuPlan(VOID) { g_GpuPlan = 0; }
@@ -357,6 +358,12 @@ static ULONG RewriteDeviceDescriptor(PDEVICE_OBJECT_X64 Fdo, UCHAR *Buf, ULONG O
     PickField(newModel, sizeof(newModel), E->NewModel, oldModel);
     PickField(newRev, sizeof(newRev), E->NewFirmware, oldRev);
     PickField(newSerial, sizeof(newSerial), E->NewSerial, oldSerial);
+
+    /* BusType (STORAGE_BUS_TYPE enum at descriptor offset 0x1C). */
+    if (E->NewBusType != 0 && OutLen >= 0x20) {
+        Buf[0x1C] = E->NewBusType;
+        Buf[0x1D] = 0; Buf[0x1E] = 0; Buf[0x1F] = 0;
+    }
 
     rawLen = FltU32(Buf + 0x20);
     if (rawLen > limit - 0x24) rawLen = limit - 0x24;
@@ -550,6 +557,42 @@ static void RewriteScsiVpd80(PDEVICE_OBJECT_X64 Fdo, UCHAR *Data, ULONG Len) {
         ULONG i;
         for (i = 0; i < newLen; i++) Data[4 + i] = (UCHAR)newSerial[i];
         Data[3] = (UCHAR)newLen;
+    }
+}
+
+/* SCSI VPD page 0x83 (Device Identification): rewrite the serial token inside
+ * ASCII/UTF-8 designators in place, padding shorter replacements with spaces
+ * (the descriptor and page length fields stay unchanged). Matches all plan
+ * entries when no storage slot has been learned yet. */
+static void RewriteScsiVpd83(PDEVICE_OBJECT_X64 Fdo, UCHAR *Data, ULONG Len) {
+    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
+    ULONG pageLen, pos, end;
+    if (Len < 4 || Data[1] != 0x83) return;
+    pageLen = ((ULONG)Data[2] << 8) | Data[3];
+    if (pageLen > Len - 4) pageLen = Len - 4;
+    end = 4 + pageLen;
+    pos = 4;
+    while (pos + 4 <= end) {
+        ULONG codeSet = Data[pos] & 0x0F;
+        ULONG idLen = Data[pos + 3];
+        UCHAR *id = Data + pos + 4;
+        if (pos + 4 + idLen > end) break;
+        if (codeSet == 2 || codeSet == 3) {
+            SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
+            const SPOOF_STORAGE_ENTRY *E = 0;
+            if (Ext && Ext->StorageSlot) E = PlanEntry(Ext->StorageSlot);
+            if (E && RewriteTokenBuffer(id, idLen, E)) return;
+            if (Plan) {
+                ULONG i;
+                for (i = 0; i < Plan->Count; i++) {
+                    if (RewriteTokenBuffer(id, idLen, &Plan->Entries[i])) {
+                        if (Ext) Ext->StorageSlot = i + 1;
+                        return;
+                    }
+                }
+            }
+        }
+        pos += 4 + idLen;
     }
 }
 
@@ -763,7 +806,25 @@ static void RewriteQueryId(PDEVICE_OBJECT_X64 Fdo, PIRP_X64 Irp) {
     if (chars == 0) return;
     chars += 1; /* include NUL */
     NewBuf = RewriteQueryIdBuffer(Fdo, Buf, chars);
-    if (NewBuf) Irp->IoStatus.Information = (ULONG_PTR)NewBuf;
+    if (NewBuf) {
+        /* Remember which storage entry matched this device so capacity and
+         * bus-type IOCTLs on the same device know which slot to use. */
+        PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)Fdo->DeviceExtension;
+        if (Ext && Ext->StorageSlot == 0) {
+            SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
+            if (Plan) {
+                ULONG i;
+                for (i = 0; i < Plan->Count; i++) {
+                    SPOOF_TOKENPAIR P[1];
+                    int changed = 0;
+                    if (BuildTokenPairs(&Plan->Entries[i], P, 1) == 0) continue;
+                    WideScanReplace(Buf, chars, P, 1, 0, 0, &changed);
+                    if (changed) { Ext->StorageSlot = i + 1; break; }
+                }
+            }
+        }
+        Irp->IoStatus.Information = (ULONG_PTR)NewBuf;
+    }
 }
 
 /* ---- completion routines ---- */
@@ -772,6 +833,7 @@ typedef struct _SPOOF_IO_CTX {
     PDEVICE_OBJECT_X64 Fdo;
     ULONG PropertyId;
     ULONG Aux; /* SMART_RCV_DRIVE_DATA: command byte captured from input */
+    PMDL_X64 UserMdl; /* locked user DataBuffer for *_DIRECT pass-through */
 } SPOOF_IO_CTX, *PSPOOF_IO_CTX;
 
 static NTSTATUS QueryIdComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp, PVOID Context) {
@@ -799,6 +861,14 @@ static NTSTATUS FilterRemoveComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 I
 }
 
 #define SPOOF_IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION 0x00220410u
+#define SPOOF_IOCTL_DISK_GET_LENGTH_INFO        0x0007405Cu
+#define SPOOF_IOCTL_DISK_GET_DRIVE_GEOMETRY_EX  0x000700A0u
+#define SPOOF_IOCTL_STORAGE_READ_CAPACITY       0x002D5140u
+
+static void PutU64LE(UCHAR *P, ULONG64 V) {
+    P[0] = (UCHAR)(V); P[1] = (UCHAR)(V >> 8); P[2] = (UCHAR)(V >> 16); P[3] = (UCHAR)(V >> 24);
+    P[4] = (UCHAR)(V >> 32); P[5] = (UCHAR)(V >> 40); P[6] = (UCHAR)(V >> 48); P[7] = (UCHAR)(V >> 56);
+}
 
 /* Rewrite a USB string-descriptor response carried in USB_DESCRIPTOR_REQUEST:
  * ConnectionIndex(4) + SetupPacket(8) + Data. The descriptor starts at offset
@@ -837,6 +907,50 @@ static void RewriteUsbStringDescriptor(UCHAR *Sys, ULONG OutLen) {
     }
 }
 
+static UCHAR *DirectBufferPtr(PSPOOF_IO_CTX C, PIRP_X64 Irp, UCHAR *Sys) {
+    if (C && C->UserMdl) {
+        return (UCHAR *)MmGetSystemAddressForMdlSafe(C->UserMdl, NormalPagePriority);
+    }
+    if (Irp->MdlAddress) {
+        return (UCHAR *)MmGetSystemAddressForMdlSafe((PMDL_X64)Irp->MdlAddress, NormalPagePriority);
+    }
+    if (Irp->RequestorMode == KernelMode) {
+        return (UCHAR *)(ULONG_PTR)FltU64(Sys + 0x18);
+    }
+    return 0;
+}
+
+/* Length of the user DataBuffer to lock for a *_DIRECT pass-through whose
+ * completion we rewrite; 0 when the request is not an identity query. */
+static ULONG DirectLockLength(ULONG code, const UCHAR *Sys, ULONG inLen) {
+    if (!Sys) return 0;
+    if (code == SPOOF_IOCTL_SCSI_PASS_THROUGH_DIRECT) {
+        ULONG cdbLen, transfer;
+        if (inLen < 0x24 + 6) return 0;
+        cdbLen = Sys[6];
+        if (cdbLen < 6 || 0x24u + cdbLen > inLen) return 0;
+        if (Sys[0x24] != 0x12) return 0; /* INQUIRY */
+        if (Sys[0x08] != 1) return 0;    /* DataIn */
+        transfer = FltU32(Sys + 0x0C);
+        if (transfer == 0 || transfer > 0x10000u) return 0;
+        return transfer;
+    }
+    if (code == SPOOF_IOCTL_ATA_PASS_THROUGH_DIRECT) {
+        USHORT flags;
+        UCHAR cmd;
+        ULONG transfer;
+        if (inLen < 0x30) return 0;
+        flags = FltU16(Sys + 0x02);
+        if ((flags & ATA_FLAGS_DATA_IN) == 0) return 0;
+        cmd = Sys[0x28 + 6];
+        if (cmd != ATA_CMD_IDENTIFY && cmd != ATA_CMD_IDENTIFY_PACKET) return 0;
+        transfer = FltU32(Sys + 0x08);
+        if (transfer < 512 || transfer > 0x10000u) return 0;
+        return transfer;
+    }
+    return 0;
+}
+
 static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
     PIO_STACK_LOCATION_X64 Sl = SpoofCurSL(Irp);
     ULONG code = Sl->Parameters.DeviceIoControl.IoControlCode;
@@ -850,6 +964,38 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
 
     if (code == SPOOF_IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION) {
         RewriteUsbStringDescriptor(Sys, outLen);
+        return;
+    }
+
+    if (code == SPOOF_IOCTL_DISK_GET_LENGTH_INFO ||
+        code == SPOOF_IOCTL_DISK_GET_DRIVE_GEOMETRY_EX ||
+        code == SPOOF_IOCTL_STORAGE_READ_CAPACITY) {
+        const SPOOF_STORAGE_ENTRY *E = PlanEntry(Ext ? Ext->StorageSlot : 0);
+        ULONG64 cap;
+        if (!E || E->NewCapacityBytes == 0) return;
+        cap = (ULONG64)E->NewCapacityBytes;
+        if (code == SPOOF_IOCTL_DISK_GET_LENGTH_INFO) {
+            if (outLen >= 8) PutU64LE(Sys, cap);
+        } else if (code == SPOOF_IOCTL_DISK_GET_DRIVE_GEOMETRY_EX) {
+            if (outLen >= 32) {
+                ULONG bytesPerSector = FltU32(Sys + 20);
+                ULONG sectorsPerTrack = FltU32(Sys + 16);
+                ULONG tracksPerCyl = FltU32(Sys + 12);
+                ULONG64 trackBytes = (ULONG64)bytesPerSector * sectorsPerTrack;
+                ULONG64 cylBytes = trackBytes * tracksPerCyl;
+                if (bytesPerSector && sectorsPerTrack && tracksPerCyl && cylBytes) {
+                    PutU64LE(Sys, cap / cylBytes);
+                }
+                PutU64LE(Sys + 24, cap);
+            }
+        } else {
+            if (outLen >= 32) {
+                ULONG blockLen = FltU32(Sys + 8);
+                if (blockLen == 0) blockLen = 512;
+                PutU64LE(Sys + 16, cap / blockLen);
+                PutU64LE(Sys + 24, cap);
+            }
+        }
         return;
     }
 
@@ -902,9 +1048,9 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
         int direct = (code == SPOOF_IOCTL_SCSI_PASS_THROUGH_DIRECT);
         UCHAR *ptr = 0;
         ULONG transfer, off, cdbLen;
-        if (outLen < 0x38) return;
+        if (outLen < 0x24 + 6) return;
         cdbLen = Sys[6];
-        if (cdbLen < 6) return;
+        if (cdbLen < 6 || 0x24u + cdbLen > outLen) return;
         if (Sys[0x24] != 0x12) return;       /* SCSI INQUIRY */
         if (Sys[0x08] != 1) return;          /* DataIn = device to host */
         transfer = FltU32(Sys + 0x0C);
@@ -914,24 +1060,14 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
             if (off >= outLen || outLen - off < transfer) return;
             ptr = Sys + off;
         } else {
-            /* Direct I/O: the data buffer is described by the IRP's MDL. Map
-             * it to a system VA so it can be touched regardless of the
-             * requestor mode (a user buffer's VA is not valid in kernel space
-             * without the mapping). IRQL <= DISPATCH_LEVEL here, which is the
-             * max MmGetSystemAddressForMdlSafe allows. */
-            if (Irp->MdlAddress) {
-                ptr = (UCHAR *)MmGetSystemAddressForMdlSafe((PMDL_X64)Irp->MdlAddress, NormalPagePriority);
-            }
-            if (!ptr) {
-                /* No MDL or the mapping failed: fall back to the raw DataBuffer
-                 * pointer, but only when it is a kernel VA. */
-                if (Irp->RequestorMode != KernelMode) return;
-                ptr = (UCHAR *)(ULONG_PTR)FltU64(Sys + 0x18);
-            }
+            /* _DIRECT requests are METHOD_BUFFERED: DataBuffer is a user VA
+             * (locked into C->UserMdl at dispatch), not an offset. */
+            ptr = DirectBufferPtr(C, Irp, Sys);
             if (!ptr) return;
         }
         if (Sys[0x24 + 1] & 1) {
             if (Sys[0x24 + 2] == 0x80) RewriteScsiVpd80(Fdo, ptr, transfer);
+            else if (Sys[0x24 + 2] == 0x83) RewriteScsiVpd83(Fdo, ptr, transfer);
         } else {
             RewriteScsiInquiry(Fdo, ptr, transfer);
         }
@@ -967,15 +1103,7 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
             if (off >= outLen || outLen - off < 512) return;
             ptr = Sys + off;
         } else {
-            /* Direct I/O: map the IRP's MDL to a system VA (see the SCSI
-             * branch above for why a user VA cannot be touched directly). */
-            if (Irp->MdlAddress) {
-                ptr = (UCHAR *)MmGetSystemAddressForMdlSafe((PMDL_X64)Irp->MdlAddress, NormalPagePriority);
-            }
-            if (!ptr) {
-                if (Irp->RequestorMode != KernelMode) return;
-                ptr = (UCHAR *)(ULONG_PTR)FltU64(Sys + 0x18);
-            }
+            ptr = DirectBufferPtr(C, Irp, Sys);
             if (!ptr) return;
         }
         RewriteAtaIdentify(Fdo, ptr, 512);
@@ -989,6 +1117,10 @@ static NTSTATUS StorageIoComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp,
     if (C) {
         if ((LONG)Irp->IoStatus.Status >= 0) {
             HandleStorageIoctl(C, Irp);
+        }
+        if (C->UserMdl) {
+            MmUnlockPages(C->UserMdl);
+            IoFreeMdl(C->UserMdl);
         }
         ExFreePoolWithTag(C, SPOOF_IO_TAG);
     }
@@ -1027,14 +1159,31 @@ NTSTATUS SpoofStorageDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp
     Ctx->Fdo = DeviceObject;
     Ctx->PropertyId = 0xFFFFFFFFu;
     Ctx->Aux = 0;
-    if (Sl->Parameters.DeviceIoControl.IoControlCode == SPOOF_IOCTL_STORAGE_QUERY_PROPERTY) {
+    Ctx->UserMdl = 0;
+    {
         UCHAR *Sys = (UCHAR *)Irp->AssociatedIrp.SystemBuffer;
         ULONG inLen = Sl->Parameters.DeviceIoControl.InputBufferLength;
-        if (Sys && inLen >= 4) Ctx->PropertyId = FltU32(Sys);
-    } else if (Sl->Parameters.DeviceIoControl.IoControlCode == SPOOF_IOCTL_SMART_RCV_DRIVE_DATA) {
-        UCHAR *Sys = (UCHAR *)Irp->AssociatedIrp.SystemBuffer;
-        ULONG inLen = Sl->Parameters.DeviceIoControl.InputBufferLength;
-        if (Sys && inLen >= 11) Ctx->Aux = Sys[10]; /* bCommandReg */
+        ULONG code = Sl->Parameters.DeviceIoControl.IoControlCode;
+        if (code == SPOOF_IOCTL_STORAGE_QUERY_PROPERTY) {
+            if (Sys && inLen >= 4) Ctx->PropertyId = FltU32(Sys);
+        } else if (code == SPOOF_IOCTL_SMART_RCV_DRIVE_DATA) {
+            if (Sys && inLen >= 11) Ctx->Aux = Sys[10]; /* bCommandReg */
+        } else if (Irp->RequestorMode == UserMode && Irp->MdlAddress == 0) {
+            /* *_DIRECT pass-through puts a user VA in DataBuffer. Lock it at
+             * dispatch (PASSIVE/APC) so the completion routine can map and
+             * rewrite the returned identity through our own MDL. */
+            ULONG lockLen = DirectLockLength(code, Sys, inLen);
+            if (lockLen > 0) {
+                PVOID va = Sys ? (PVOID)(ULONG_PTR)FltU64(Sys + 0x18) : 0;
+                if (va) {
+                    PMDL_X64 m = IoAllocateMdl(va, lockLen, FALSE, FALSE, 0);
+                    if (m) {
+                        MmProbeAndLockPages(m, Irp->RequestorMode, 2 /*IoModifyAccess*/);
+                        Ctx->UserMdl = m;
+                    }
+                }
+            }
+        }
     }
     SpoofCopySL(Irp);
     SpoofSetCompletion(Irp, StorageIoComplete, Ctx);

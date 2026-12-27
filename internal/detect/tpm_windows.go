@@ -3,8 +3,8 @@
 package detect
 
 import (
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
-	"github.com/fritzevan9555-svg/spoofer/internal/tpm"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/tpm"
 )
 
 // fillTPMFirmwareVersion completes the TPM identity with the chip's firmware

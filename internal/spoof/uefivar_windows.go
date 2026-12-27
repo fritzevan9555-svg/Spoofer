@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // UEFI variable access through the ntdll SystemEnvironmentValueEx pair.
@@ -20,7 +20,27 @@ var (
 	ntdll                  = syscall.NewLazyDLL("ntdll.dll")
 	procZwQuerySystemEnvEx = ntdll.NewProc("ZwQuerySystemEnvironmentValueEx")
 	procZwSetSystemEnvEx   = ntdll.NewProc("ZwSetSystemEnvironmentValueEx")
+	procRtlAdjustPrivilege = ntdll.NewProc("RtlAdjustPrivilege")
 )
+
+// seSystemEnvironmentPrivilege is the LUID value of
+// SeSystemEnvironmentPrivilege (winnt.h SE_SYSTEM_ENVIRONMENT_NAME).
+const seSystemEnvironmentPrivilege = 22
+
+// ensureSystemEnvironmentPrivilege enables SeSystemEnvironmentPrivilege in
+// the current process token. Without it ZwSetSystemEnvironmentValueEx returns
+// STATUS_PRIVILEGE_NOT_HELD even for an elevated administrator. Best-effort:
+// if the process is not elevated the API call itself reports the real error.
+func ensureSystemEnvironmentPrivilege() {
+	if procRtlAdjustPrivilege.Find() != nil {
+		return
+	}
+	var old uint32
+	_, _, _ = procRtlAdjustPrivilege.Call(
+		uintptr(seSystemEnvironmentPrivilege), 1 /* enable */, 0 /* current thread/process token */,
+		uintptr(unsafe.Pointer(&old)),
+	)
+}
 
 // NTSTATUS codes this module reacts to. Everything else is an error.
 const (
@@ -60,20 +80,20 @@ func newUnicodeString(s string) ntUnicodeString {
 	}
 }
 
-// readUEFIVariableRaw reads one UEFI variable under one GUID spelling. It
-// reports (value, attrs, found, err); found=false with err=nil means the
+// readUEFIVariableRaw reads one UEFI variable under the binary vendor GUID.
+// It reports (value, attrs, found, err); found=false with err=nil means the
 // variable genuinely does not exist (STATUS_NOT_FOUND).
-func readUEFIVariableRaw(name, guidStr string) (value []byte, attrs uint32, found bool, err error) {
+func readUEFIVariableRaw(name string, guid efiGUID) (value []byte, attrs uint32, found bool, err error) {
+	ensureSystemEnvironmentPrivilege()
 	nameUS := newUnicodeString(name)
-	guidUS := newUnicodeString(guidStr)
 	size := 64
-	for i := 0; i < 4; i++ { // bound the growth loop; 64B→16KB is ample
+	for i := 0; i < 8; i++ { // bound the growth loop; 64B→16KB is ample
 		buf := make([]byte, size)
 		inLen := uint32(size)
 		var outAttrs uint32
 		r1, _, _ := procZwQuerySystemEnvEx.Call(
 			uintptr(unsafe.Pointer(&nameUS)),
-			uintptr(unsafe.Pointer(&guidUS)),
+			uintptr(unsafe.Pointer(&guid)),
 			uintptr(unsafe.Pointer(&buf[0])),
 			uintptr(unsafe.Pointer(&inLen)),
 			uintptr(unsafe.Pointer(&outAttrs)),
@@ -100,59 +120,40 @@ func readUEFIVariableRaw(name, guidStr string) (value []byte, attrs uint32, foun
 	return nil, 0, false, fmt.Errorf("ZwQuerySystemEnvironmentValueEx(%s): buffer did not stabilize", name)
 }
 
-// readUEFIVariable reads one UEFI variable, trying both GUID spellings. A
-// spelling that yields SUCCESS is authoritative; NOT_FOUND from every
-// spelling means the variable is absent (or no spelling is accepted, which
-// the write path re-probes anyway).
+// readUEFIVariable reads one variable under EFI_GLOBAL_VARIABLE.
 func readUEFIVariable(name string) (value []byte, attrs uint32, found bool, err error) {
-	for _, g := range uefiGuidVariants() {
-		v, a, f, e := readUEFIVariableRaw(name, g)
-		if e != nil {
-			return nil, 0, false, e
-		}
-		if f {
-			return v, a, true, nil
-		}
-	}
-	return nil, 0, false, nil
+	return readUEFIVariableRaw(name, efiGlobalVariableGUID())
 }
 
-// writeUEFIVariable writes one UEFI variable under every GUID spelling until
-// one is accepted, then reads the value back through the same path to prove
-// the write stuck (firmware can silently refuse runtime writes).
+// writeUEFIVariable writes one UEFI variable and reads the value back through
+// the same path to prove the write stuck (firmware can silently refuse runtime
+// writes). The vendor GUID is passed as the 16-byte LPGUID the API expects.
 func writeUEFIVariable(name string, value []byte, attrs uint32) error {
+	ensureSystemEnvironmentPrivilege()
 	nameUS := newUnicodeString(name)
-	var lastErr error
-	for _, g := range uefiGuidVariants() {
-		guidUS := newUnicodeString(g)
-		var ptr unsafe.Pointer
-		if len(value) > 0 {
-			ptr = unsafe.Pointer(unsafe.SliceData(value))
-		}
-		r1, _, _ := procZwSetSystemEnvEx.Call(
-			uintptr(unsafe.Pointer(&nameUS)),
-			uintptr(unsafe.Pointer(&guidUS)),
-			uintptr(ptr),
-			uintptr(len(value)),
-			uintptr(attrs),
-		)
-		if uint32(r1) != ntStatusSuccess {
-			lastErr = fmt.Errorf("ZwSetSystemEnvironmentValueEx(%s): status 0x%08X", name, uint32(r1))
-			continue
-		}
-		back, _, _, rerr := readUEFIVariable(name)
-		if rerr != nil {
-			return rerr
-		}
-		if !equalBytes(back, value) {
-			return fmt.Errorf("UEFI variable %s: write-back mismatch (got %X, want %X)", name, back, value)
-		}
-		return nil
+	guid := efiGlobalVariableGUID()
+	var ptr unsafe.Pointer
+	if len(value) > 0 {
+		ptr = unsafe.Pointer(unsafe.SliceData(value))
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("ZwSetSystemEnvironmentValueEx(%s): no GUID spelling accepted", name)
+	r1, _, _ := procZwSetSystemEnvEx.Call(
+		uintptr(unsafe.Pointer(&nameUS)),
+		uintptr(unsafe.Pointer(&guid)),
+		uintptr(ptr),
+		uintptr(len(value)),
+		uintptr(attrs),
+	)
+	if uint32(r1) != ntStatusSuccess {
+		return fmt.Errorf("ZwSetSystemEnvironmentValueEx(%s): status 0x%08X", name, uint32(r1))
 	}
-	return lastErr
+	back, _, found, rerr := readUEFIVariable(name)
+	if rerr != nil {
+		return rerr
+	}
+	if !found || !equalBytes(back, value) {
+		return fmt.Errorf("UEFI variable %s: write-back mismatch (got %X, want %X)", name, back, value)
+	}
+	return nil
 }
 
 // applySecureBootVar writes the UEFI SecureBoot variable so it agrees with

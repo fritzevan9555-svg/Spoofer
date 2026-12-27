@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // GPU identity spoofing below the registry surface. Three identifiers survive
@@ -53,6 +53,12 @@ type GpuEdidBlock struct {
 // the config-space subsystem IDs and the EDID blocks through the driver;
 // restore clears the driver-side plan.
 type GpuIdentitySpoofRecord struct {
+	// RealVid/RealDid are the real GPU vendor/device IDs (from the real
+	// report). They ride the SGPU tail's reserved DWORD so the driver can
+	// resolve wildcard SCFG entries to the exact GPU function instead of
+	// guessing from PCI class code.
+	RealVid uint16 `json:"realVid,omitempty"`
+	RealDid uint16 `json:"realDid,omitempty"`
 	// SubSysVid/SubSysDid patch PCI config 0x2C/0x2E when the profile changes
 	// them; zero means "leave the real subsystem IDs alone".
 	SubSysVid uint16 `json:"subSysVid,omitempty"`
@@ -74,7 +80,8 @@ func GPUIdentitySpoofFor(rec *GpuIdentitySpoofRecord) []byte {
 		return nil
 	}
 	blocks := rec.EdidBlocks
-	if len(blocks) == 0 && rec.SubSysVid == 0 && rec.SubSysDid == 0 {
+	if len(blocks) == 0 && rec.SubSysVid == 0 && rec.SubSysDid == 0 &&
+		rec.RealVid == 0 && rec.RealDid == 0 {
 		return nil
 	}
 	if len(blocks) > gpuEdidMaxBlocks {
@@ -89,6 +96,10 @@ func GPUIdentitySpoofFor(rec *GpuIdentitySpoofRecord) []byte {
 	tail := make([]byte, gpuTailSize)
 	binary.LittleEndian.PutUint16(tail[0:2], rec.SubSysVid)
 	binary.LittleEndian.PutUint16(tail[2:4], rec.SubSysDid)
+	// tail[4:8] was reserved; it now carries the real GPU VID/DID so the
+	// driver can resolve wildcard PCI-config entries unambiguously.
+	binary.LittleEndian.PutUint16(tail[4:6], rec.RealVid)
+	binary.LittleEndian.PutUint16(tail[6:8], rec.RealDid)
 	binary.LittleEndian.PutUint32(tail[8:12], rec.AdapterLuidLow)
 	binary.LittleEndian.PutUint32(tail[12:16], rec.AdapterLuidHigh)
 	out = append(out, tail...)
@@ -121,6 +132,8 @@ func ParseGPUSpoof(data []byte) (*GpuIdentitySpoofRecord, error) {
 	}
 	out.SubSysVid = binary.LittleEndian.Uint16(data[off : off+2])
 	out.SubSysDid = binary.LittleEndian.Uint16(data[off+2 : off+4])
+	out.RealVid = binary.LittleEndian.Uint16(data[off+4 : off+6])
+	out.RealDid = binary.LittleEndian.Uint16(data[off+6 : off+8])
 	out.AdapterLuidLow = binary.LittleEndian.Uint32(data[off+8 : off+12])
 	out.AdapterLuidHigh = binary.LittleEndian.Uint32(data[off+12 : off+16])
 	off += gpuTailSize
@@ -153,8 +166,14 @@ func planGPUIdentitySpoof(real, spoofed *model.Report, edidInputs []EDIDInput) *
 	rec := &GpuIdentitySpoofRecord{}
 
 	// Subsystem IDs: patch only when both sides carry parseable IDs and the
-	// profile changed them.
+	// profile changed them. Keep the real GPU VID/DID in the tail for the
+	// driver's wildcard PCI-config resolution.
 	rg, sg := &real.GPU, &spoofed.GPU
+	rVid, rDid, rVenOK := parseVENDEV(rg.VendorID, rg.DeviceID)
+	if rVenOK {
+		rec.RealVid = rVid
+		rec.RealDid = rDid
+	}
 	rSubVid, rSubDid, rOK := parseSubSys(rg.SubSysVendorID, rg.SubSysDeviceID)
 	sSubVid, sSubDid, sOK := parseSubSys(sg.SubSysVendorID, sg.SubSysDeviceID)
 	if rOK && sOK && (rSubVid != sSubVid || rSubDid != sSubDid) {
@@ -183,7 +202,15 @@ func planGPUIdentitySpoof(real, spoofed *model.Report, edidInputs []EDIDInput) *
 		}
 	}
 
-	if rec.SubSysVid == 0 && rec.SubSysDid == 0 && len(rec.EdidBlocks) == 0 {
+	// The GPU section is only worth emitting when some GPU identity surface
+	// actually changes; otherwise a tail carrying just the real VID/DID would
+	// manufacture an empty "gpu-identity" plan entry for every apply.
+	sVid, sDid, sVenOK := parseVENDEV(sg.VendorID, sg.DeviceID)
+	gpuIDsChanged := rVenOK && sVenOK && (rVid != sVid || rDid != sDid)
+	revChanged := !strings.EqualFold(strings.TrimSpace(rg.Revision), strings.TrimSpace(sg.Revision)) &&
+		rg.Revision != "" && sg.Revision != ""
+	if rec.SubSysVid == 0 && rec.SubSysDid == 0 && len(rec.EdidBlocks) == 0 &&
+		!gpuIDsChanged && !revChanged {
 		return nil
 	}
 	return rec

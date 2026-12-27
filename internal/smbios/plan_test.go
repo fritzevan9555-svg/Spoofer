@@ -59,14 +59,15 @@ func TestPlanPatchesShorterStringSpacePadded(t *testing.T) {
 	if !ok || got != "MX" {
 		t.Errorf("Type1 product = (%q, %v), want MX", got, ok)
 	}
-	// The slot must be space-padded, never NUL-padded (a stray NUL would
-	// renumber every later string).
+	// The slot is space-padded BEFORE its NUL (standard SMBIOS walkers would
+	// treat spaces after a NUL as an extra string, shifting every later
+	// string index). "Model X" slot = 7 chars + NUL = 8 bytes.
 	strOff, _ := t1.StringOffset(2)
-	slot := work[strOff : strOff+7] // "Model X" slot = 7 bytes + NUL = 8
-	if slot[2] != 0 {
-		t.Errorf("slot NUL at wrong position: %v", slot)
+	slot := work[strOff : strOff+8]
+	if string(slot[:2]) != "MX" || slot[7] != 0 {
+		t.Errorf("slot = %v, want MX + spaces + NUL", slot)
 	}
-	for _, b := range slot[3:7] {
+	for _, b := range slot[2:7] {
 		if b != ' ' {
 			t.Errorf("slot padding byte = %#02x, want space", b)
 		}

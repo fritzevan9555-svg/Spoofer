@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // testEDID builds a valid 128-byte base EDID with the given identity fields.
@@ -132,6 +132,31 @@ func TestPatchEDIDRepurposesDummyDescriptor(t *testing.T) {
 	}
 	if !edidChecksumValid(out) {
 		t.Error("checksum invalid")
+	}
+}
+
+func TestEDIDManufacturerPNPIDs(t *testing.T) {
+	cases := map[string]string{
+		"ASUS":    "AUS",
+		"LG":      "GSM",
+		"Samsung": "SAM",
+		"BenQ":    "BNQ",
+		"MSI":     "MSG",
+		"Dell":    "DEL",
+		"Apple":   "APP",
+	}
+	for name, want := range cases {
+		code, ok := encodeEDIDMfr(name)
+		if !ok {
+			t.Errorf("encodeEDIDMfr(%q) failed", name)
+			continue
+		}
+		if got := decodeEDIDMfr(code); got != want {
+			t.Errorf("encodeEDIDMfr(%q) -> %q, want %q", name, got, want)
+		}
+	}
+	if _, ok := encodeEDIDMfr("LG"); !ok {
+		t.Error("two-letter LG must map to a valid ID")
 	}
 }
 

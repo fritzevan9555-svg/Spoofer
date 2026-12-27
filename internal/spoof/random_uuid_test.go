@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
-	"github.com/fritzevan9555-svg/spoofer/internal/smbios"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/smbios"
 )
 
 // uuidV1DCE is the canonical shape a strict observer expects from firmware:

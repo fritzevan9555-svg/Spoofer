@@ -1,6 +1,6 @@
 package spoof
 
-import "github.com/fritzevan9555-svg/spoofer/internal/model"
+import "github.com/fritzevan9555-svg/msfirmware/internal/model"
 
 // Backend performs platform-specific spoofing work (registry writes on
 // Windows, no-ops elsewhere). Changes are recorded in State for restore.

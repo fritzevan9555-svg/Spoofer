@@ -1,6 +1,10 @@
 package smbios
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"fmt"
+	"strings"
+)
 
 // CurrentValues extracts the firmware identity the tables currently carry:
 // the Type 0/1/2/3/4/17 fields that PlanPatches can rewrite, in the same
@@ -42,8 +46,14 @@ func CurrentValues(table []byte) (Values, error) {
 		case TypeBIOS:
 			v.BIOSVendor = fieldString(st, biosVendor)
 			v.BIOSVersion = fieldString(st, biosVersion)
+			if biosReleaseDate < len(st.Formatted) {
+				v.BIOSReleaseDate = fieldString(st, biosReleaseDate)
+			}
 		case TypeChassis:
 			v.ChassisManufacturer = fieldString(st, chassisManufacturer)
+			if chassisType < len(st.Formatted) {
+				v.ChassisType = int(st.Formatted[chassisType])
+			}
 			v.ChassisVersion = fieldString(st, chassisVersion)
 			v.ChassisSerial = fieldString(st, chassisSerial)
 			if st.Length > chassisAssetTag {
@@ -52,6 +62,25 @@ func CurrentValues(table []byte) (Values, error) {
 		case TypeProcessor:
 			v.ProcessorManufacturer = fieldString(st, procManufacturer)
 			v.ProcessorVersion = fieldString(st, procVersion)
+			if procFamily < len(st.Formatted) {
+				fam := int(st.Formatted[procFamily])
+				if fam == 0xFE && procFamily2+2 <= len(st.Formatted) {
+					v.ProcessorFamily = fieldU16(st, procFamily2)
+				} else {
+					v.ProcessorFamily = fam
+				}
+			}
+			if procID+8 <= len(st.Formatted) {
+				eax := binary.LittleEndian.Uint32(st.Formatted[procID : procID+4])
+				edx := binary.LittleEndian.Uint32(st.Formatted[procID+4 : procID+8])
+				v.ProcessorID = fmt.Sprintf("%08X%08X", edx, eax)
+			}
+			if procVoltage < len(st.Formatted) {
+				b := st.Formatted[procVoltage]
+				if b&0x80 != 0 {
+					v.ProcessorVoltage = float64(b&0x7F) / 10.0
+				}
+			}
 			if st.Length > procPartNumber {
 				v.ProcessorSerial = fieldString(st, procSerial)
 				v.ProcessorAssetTag = fieldString(st, procAssetTag)
@@ -67,6 +96,20 @@ func CurrentValues(table []byte) (Values, error) {
 				}
 				v.ProcessorThreadCount = tc
 			}
+		case TypeCache:
+			if st.Length >= cacheInstalled+2 {
+				cfg := binary.LittleEndian.Uint16(st.Formatted[cacheConfig : cacheConfig+2])
+				level := int((cfg >> 5) & 0x7)
+				kb := decodeCacheSize16(binary.LittleEndian.Uint16(st.Formatted[cacheInstalled : cacheInstalled+2]))
+				switch level {
+				case 1:
+					v.CacheL1KB = kb
+				case 2:
+					v.CacheL2KB = kb
+				case 3:
+					v.CacheL3KB = kb
+				}
+			}
 		case TypeMemoryDevice:
 			if memoryPopulated(st) {
 				dev := MemoryDevice{
@@ -77,11 +120,48 @@ func CurrentValues(table []byte) (Values, error) {
 					dev.AssetTag = fieldString(st, memAssetTag)
 					dev.PartNumber = fieldString(st, memPartNumber)
 				}
+				size := fieldU16(st, memSize)
+				if size == 0x7FFF && memExtSize+4 <= len(st.Formatted) {
+					dev.SizeMB = int(binary.LittleEndian.Uint32(st.Formatted[memExtSize:memExtSize+4]) & 0x7FFFFFFF)
+				} else if size&0x8000 != 0 {
+					dev.SizeMB = size & 0x7FFF
+				} else {
+					// Bit15 clear: size is in KiB.
+					dev.SizeMB = (size & 0x7FFF) / 1024
+				}
+				dev.SpeedMHz = fieldU16(st, memSpeed)
+				dev.ConfiguredMHz = fieldU16(st, memConfigSpeed)
+				dev.ConfiguredVoltageMilliV = fieldU16(st, memVoltage)
 				v.MemoryDevices = append(v.MemoryDevices, dev)
+			}
+		case TypeTPMDevice:
+			if tpmVendorID+4 <= len(st.Formatted) {
+				v.TPMVendorID = strings.TrimRight(string(st.Formatted[tpmVendorID:tpmVendorID+4]), "\x00")
+			}
+			if tpmMinorSpec < len(st.Formatted) {
+				v.TPMSpecMajor = int(st.Formatted[tpmMajorSpec])
+				v.TPMSpecMinor = int(st.Formatted[tpmMinorSpec])
+			}
+			if tpmFirmware2+4 <= len(st.Formatted) {
+				fw1 := binary.LittleEndian.Uint32(st.Formatted[tpmFirmware1 : tpmFirmware1+4])
+				fw2 := binary.LittleEndian.Uint32(st.Formatted[tpmFirmware2 : tpmFirmware2+4])
+				if fw1 != 0 || fw2 != 0 {
+					v.TPMFirmwareVersion = fmt.Sprintf("%d.%d.%d.%d", fw1>>16, fw1&0xFFFF, fw2>>16, fw2&0xFFFF)
+				}
+			}
+			if tpmDescription < st.Length {
+				v.TPMDescription = fieldString(st, tpmDescription)
 			}
 		}
 	}
 	return v, nil
+}
+
+func decodeCacheSize16(raw uint16) int {
+	if raw&0x8000 != 0 {
+		return int(raw&0x7FFF) * 64
+	}
+	return int(raw)
 }
 
 // fieldU16 reads a little-endian 16-bit field at formatted-area offset off.

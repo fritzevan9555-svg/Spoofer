@@ -8,7 +8,7 @@ import (
 	mrand "math/rand/v2"
 	"strings"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // RandomOptions controls what RandomProfile generates.

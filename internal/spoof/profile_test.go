@@ -3,7 +3,7 @@ package spoof
 import (
 	"testing"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 func TestMergeVolumesOverridesSerialByDriveLetter(t *testing.T) {

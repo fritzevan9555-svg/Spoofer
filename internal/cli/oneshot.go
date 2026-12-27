@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/spoof"
+	"github.com/fritzevan9555-svg/msfirmware/internal/spoof"
 )
 
 // runOneShot is the no-argument behavior: spoof this machine once,

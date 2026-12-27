@@ -11,10 +11,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/detect"
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
-	"github.com/fritzevan9555-svg/spoofer/internal/report"
-	"github.com/fritzevan9555-svg/spoofer/internal/spoof"
+	"github.com/fritzevan9555-svg/msfirmware/internal/detect"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/report"
+	"github.com/fritzevan9555-svg/msfirmware/internal/spoof"
 )
 
 // Version is set at build time via -ldflags.
@@ -161,6 +161,21 @@ func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		return 3
 	}
 
+	// Re-apply must start from the real machine, not the still-spoofed state:
+	// restore any previous spoof BEFORE scanning hardware so the storage/GPU/
+	// CPU old identities and backups describe the real hardware again.
+	engine, err := spoof.NewEngine()
+	if err != nil {
+		fmt.Fprintf(stderr, "engine: %v\n", err)
+		return 1
+	}
+	engine.SkipSmbiosDriver = *noSmbios
+	if prev, rerr := engine.Restore(); rerr != nil {
+		fmt.Fprintf(stderr, "restore previous: %v\n", rerr)
+	} else if prev != nil && len(prev.Warnings) > 0 {
+		printWarnings(stdout, prev.Warnings, "restored previous profile with warnings")
+	}
+
 	fmt.Fprintln(stdout, "Scanning hardware...")
 	real, err := detect.Report()
 	if err != nil {
@@ -189,12 +204,6 @@ func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		p.Name = *name
 	}
 
-	engine, err := spoof.NewEngine()
-	if err != nil {
-		fmt.Fprintf(stderr, "engine: %v\n", err)
-		return 1
-	}
-	engine.SkipSmbiosDriver = *noSmbios
 	fmt.Fprintf(stdout, "Applying profile %q...\n", p.Name)
 	result, err := engine.Apply(real, p)
 	if err != nil {
@@ -359,17 +368,22 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	real, err := detect.Report()
-	if err != nil {
-		fmt.Fprintf(stderr, "detect: %v\n", err)
-		return 1
-	}
 	engine, err := spoof.NewEngine()
 	if err != nil {
 		fmt.Fprintf(stderr, "engine: %v\n", err)
 		return 1
 	}
 	engine.SkipSmbiosDriver = *noSmbios
+	if prev, rerr := engine.Restore(); rerr != nil {
+		fmt.Fprintf(stderr, "restore previous: %v\n", rerr)
+	} else if prev != nil && len(prev.Warnings) > 0 {
+		printWarnings(stdout, prev.Warnings, "restored previous profile with warnings")
+	}
+	real, err := detect.Report()
+	if err != nil {
+		fmt.Fprintf(stderr, "detect: %v\n", err)
+		return 1
+	}
 	result, err := engine.Apply(real, p)
 	if err != nil {
 		fmt.Fprintf(stderr, "apply: %v\n", err)

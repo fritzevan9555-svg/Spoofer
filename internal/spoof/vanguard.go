@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // Registry targets fingerprinted by Riot Vanguard's kernel driver (and similar

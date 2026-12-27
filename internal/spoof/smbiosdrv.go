@@ -5,10 +5,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
+	"strconv"
 	"strings"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
-	"github.com/fritzevan9555-svg/spoofer/internal/smbios"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/smbios"
 )
 
 // smbiosPlanner is an optional Backend extension (same idiom as enumPlanner):
@@ -62,6 +63,19 @@ type SmbiosDriverRecord struct {
 	// DriverHidden records that the driver unlinked itself from
 	// PsLoadedModuleList (IOCTL 0x805) after apply.
 	DriverHidden bool `json:"driverHidden,omitempty"`
+	// ExtraFilters records UpperFilters installs on non-disk classes (USB,
+	// HID, Image, Display, Monitor, Media) so the USB serial/descriptor
+	// filters attach to those device stacks too.
+	ExtraFilters []ClassFilterRecord `json:"extraFilters,omitempty"`
+}
+
+// ClassFilterRecord is one non-disk class UpperFilters backup. ClassKey is
+// the HKLM-relative Control\Class key.
+type ClassFilterRecord struct {
+	ClassKey  string   `json:"classKey"`
+	Installed bool     `json:"installed"`
+	Existed   bool     `json:"existed"`
+	Backup    []string `json:"backup,omitempty"`
 }
 
 // driverNameForSeed derives the per-install driver identity from a profile
@@ -151,8 +165,9 @@ func smbiosValues(r *model.Report) smbios.Values {
 		BoardSerial:       r.Motherboard.Serial,
 		BoardAssetTag:     r.Motherboard.AssetTag,
 		// Type 0 (BIOS)
-		BIOSVendor:  r.BIOS.Vendor,
-		BIOSVersion: r.BIOS.Version,
+		BIOSVendor:      r.BIOS.Vendor,
+		BIOSVersion:     r.BIOS.Version,
+		BIOSReleaseDate: r.BIOS.Date,
 		// Type 3 (Chassis): the enclosure shares the board identity in
 		// OEM machines; its serial tracks the system serial (Type 1) as
 		// Win32_SystemEnclosure.SerialNumber expects.
@@ -160,16 +175,34 @@ func smbiosValues(r *model.Report) smbios.Values {
 		ChassisVersion:      r.Motherboard.Version,
 		ChassisSerial:       r.BIOS.Serial,
 		ChassisAssetTag:     r.Motherboard.AssetTag,
+		ChassisType:         smbiosChassisType(r.Motherboard.ChassisType),
 		// Type 4 (Processor Information)
 		ProcessorManufacturer: smbiosCPUManufacturer(r.CPU.Vendor),
 		ProcessorVersion:      r.CPU.Model,
 		ProcessorSerial:       r.CPU.Serial,
 		ProcessorAssetTag:     smbiosCPUTag(r, "cpu-asset"),
 		ProcessorPartNumber:   smbiosCPUPart(r),
+		ProcessorID:           smbiosProcessorID(r.CPU.Serial),
+		ProcessorFamily:       smbiosProcessorFamily(r.CPU.Family),
+		ProcessorVoltage:      r.CPU.Voltage,
 		ProcessorMaxSpeedMHz:  smbiosCPUMaxMHz(r),
 		ProcessorSpeedMHz:     smbiosCPUMHz(r),
 		ProcessorCoreCount:    r.CPU.CoresPerSocket,
 		ProcessorThreadCount:  r.CPU.CoresPerSocket * r.CPU.ThreadsPerCore,
+		CacheL1KB:             smbiosL1CacheKB(r),
+		CacheL2KB:             int(r.CPU.L2CacheKB + 0.5),
+		CacheL3KB:             int(r.CPU.L3CacheKB + 0.5),
+	}
+	// Type 43 (TPM Device): the firmware's TPM description tracks the
+	// spoofed module's vendor/spec/firmware so WMI/ACPI and SMBIOS agree.
+	if r.TPM.Present {
+		v.TPMVendorID, v.TPMSpecMajor, v.TPMSpecMinor = smbiosTPMIdentity(r.TPM)
+		v.TPMFirmwareVersion = r.TPM.FirmwareVersion
+		if v.TPMSpecMajor >= 2 {
+			v.TPMDescription = "TPM 2.0"
+		} else if v.TPMSpecMajor == 1 {
+			v.TPMDescription = "TPM 1.2"
+		}
 	}
 	// Type 17 (Memory Device): one structure per installed DIMM, in table
 	// order; the report's module list comes from Win32_PhysicalMemory in the
@@ -181,6 +214,10 @@ func smbiosValues(r *model.Report) smbios.Values {
 			Serial:       m.SerialNumber,
 			AssetTag:     m.AssetTag,
 			PartNumber:   m.PartNumber,
+			SizeMB:       int(m.CapacityGB*1024 + 0.5),
+			SpeedMHz:     m.SpeedMHz,
+			ConfiguredMHz: m.ConfiguredMHz,
+			ConfiguredVoltageMilliV: int(m.Voltage*1000 + 0.5),
 		}
 		if dev.AssetTag == "" {
 			dev.AssetTag = smbiosTag(fmt.Sprintf("ram-asset:%s:%d", r.Identifiers.MachineGUID, i), 8)
@@ -188,6 +225,146 @@ func smbiosValues(r *model.Report) smbios.Values {
 		v.MemoryDevices = append(v.MemoryDevices, dev)
 	}
 	return v
+}
+
+// smbiosChassisType maps the report's chassis name to the SMBIOS
+// MISC_CHASSIS_TYPE enumeration byte (0 = unknown/leave untouched).
+func smbiosChassisType(name string) int {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "desktop":
+		return 3
+	case "low profile desktop":
+		return 4
+	case "mini tower":
+		return 6
+	case "tower":
+		return 7
+	case "portable":
+		return 8
+	case "laptop":
+		return 9
+	case "notebook":
+		return 10
+	case "hand held":
+		return 11
+	case "docking station":
+		return 12
+	case "all in one":
+		return 13
+	case "sub notebook":
+		return 14
+	case "main server chassis":
+		return 17
+	case "rack mount chassis", "rack mount":
+		return 23
+	case "sealed-case pc":
+		return 24
+	case "blade":
+		return 28
+	case "tablet":
+		return 30
+	case "mini pc":
+		return 35
+	default:
+		return 0
+	}
+}
+
+// smbiosProcessorFamily maps the profile's marketing family to the SMBIOS
+// PROCESSOR_FAMILY_DATA code. Values > 0xFF are extended Family2 codes.
+func smbiosProcessorFamily(family string) int {
+	f := strings.ToLower(strings.TrimSpace(family))
+	switch f {
+	case "core i9":
+		return 0xCF
+	case "core i7":
+		return 0xC6
+	case "core i5":
+		return 0xCD
+	case "core i3":
+		return 0xCE
+	case "core ultra 9":
+		return 0x0307
+	case "core ultra 7":
+		return 0x0306
+	case "core ultra 5":
+		return 0x0305
+	case "core ultra 3":
+		return 0x0304
+	case "xeon", "xeon w", "xeon gold", "xeon silver", "xeon bronze", "xeon e":
+		return 0xB3
+	default:
+		return 0
+	}
+}
+
+// smbiosProcessorID normalizes the report's CPU serial when it carries a
+// 16-hex-digit WMI ProcessorId (EDX:EAX); anything else is left empty so the
+// table's real ProcessorID field is untouched.
+func smbiosProcessorID(serial string) string {
+	s := strings.TrimSpace(serial)
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+	if len(s) != 16 {
+		return ""
+	}
+	if _, err := hex.DecodeString(s); err != nil {
+		return ""
+	}
+	return strings.ToUpper(s)
+}
+
+func smbiosL1CacheKB(r *model.Report) int {
+	if r.CPU.L1CacheKB <= 0 {
+		return 0
+	}
+	// The report's L1 size is the socket total; SMBIOS describes one L1
+	// cache instance per core.
+	cores := r.CPU.CoresPerSocket
+	if cores < 1 {
+		cores = 1
+	}
+	kb := int(r.CPU.L1CacheKB/float64(cores) + 0.5)
+	if kb < 1 {
+		kb = 1
+	}
+	return kb
+}
+
+// smbiosTPMIdentity returns the 4-byte SMBIOS Type 43 vendor ID and spec
+// major/minor from the report's TPM identity. Unknown vendors yield "".
+func smbiosTPMIdentity(t model.TPM) (vendor string, major, minor int) {
+	switch strings.ToUpper(strings.TrimSpace(t.Manufacturer)) {
+	case "IFX", "INFINEON":
+		vendor = "IFX\x00"
+	case "NTC", "NUVOTON":
+		vendor = "NTC\x00"
+	case "INTC", "INTEL":
+		vendor = "INTC"
+	case "STM", "ST":
+		vendor = "STM\x00"
+	case "WEC", "WINBOND":
+		vendor = "WEC\x00"
+	case "AMB", "AMD":
+		vendor = "AMB\x00"
+	case "MSFT", "MICROSOFT":
+		vendor = "MSFT"
+	}
+	spec := strings.TrimSpace(t.SpecVersion)
+	if i := strings.IndexAny(spec, ", "); i >= 0 {
+		spec = spec[:i]
+	}
+	parts := strings.Split(spec, ".")
+	if len(parts) >= 1 {
+		if n, err := strconv.Atoi(parts[0]); err == nil {
+			major = n
+		}
+	}
+	if len(parts) >= 2 {
+		if n, err := strconv.Atoi(parts[1]); err == nil {
+			minor = n
+		}
+	}
+	return vendor, major, minor
 }
 
 // smbiosCPUManufacturer maps CPUID vendor strings (what Win32_Processor and

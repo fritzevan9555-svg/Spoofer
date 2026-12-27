@@ -4,7 +4,7 @@ import (
 	"fmt"
 	mrand "math/rand/v2"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 type cpuCandidate struct {
@@ -80,8 +80,10 @@ func randomCPU(rng *mrand.Rand, style string) *model.CPU {
 	modelNum := rng.IntN(255)
 	stepping := rng.IntN(11)
 	processor := fmt.Sprintf("Intel64 Family %d Model %d Stepping %d", familyNum, modelNum, stepping)
+	featureFlags := "BFEBFBFF"
 	if c.vendor == "AuthenticAMD" {
 		processor = fmt.Sprintf("AMD64 Family 25 Model %d Stepping %d", 1+rng.IntN(10), rng.IntN(3))
+		featureFlags = "178BFBFF"
 	}
 	cpu := &model.CPU{
 		Model:             c.model,
@@ -104,7 +106,7 @@ func randomCPU(rng *mrand.Rand, style string) *model.CPU {
 		PackagePowerW:     c.tdpW * (0.55 + rng.Float64()*0.7),
 		TDPW:              c.tdpW,
 		TempC:             38 + rng.Float64()*27,
-		Serial:            randSerial(rng, ""),
+		Serial:            processorIDFor(processor, featureFlags),
 		Lot:               randHex(rng, 8),
 		MicrocodeUpdate:   fmt.Sprintf("0x%08X", rng.IntN(0x1B000000)),
 		Virtualization:    true,
@@ -124,34 +126,39 @@ func randomCPU(rng *mrand.Rand, style string) *model.CPU {
 }
 
 type gpuCandidate struct {
-	vendor   string
-	name     string
-	arch     string
-	memMB    int
-	memType  string
-	coreMHz  float64
-	boostMHz float64
-	tdpW     float64
-	shaders  int
-	laptop   bool
-	budget   bool
+	vendor      string
+	vendorID    string
+	deviceID    string
+	subVendorID string
+	subDeviceID string
+	revision    string
+	name        string
+	arch        string
+	memMB       int
+	memType     string
+	coreMHz     float64
+	boostMHz    float64
+	tdpW        float64
+	shaders     int
+	laptop      bool
+	budget      bool
 }
 
 var gpuCatalog = []gpuCandidate{
-	{vendor: "NVIDIA", name: "NVIDIA GeForce RTX 4090", arch: "Ada Lovelace", memMB: 24576, memType: "GDDR6X", coreMHz: 2235, boostMHz: 2520, tdpW: 450, shaders: 16384},
-	{vendor: "NVIDIA", name: "NVIDIA GeForce RTX 4080 SUPER", arch: "Ada Lovelace", memMB: 16384, memType: "GDDR6X", coreMHz: 2295, boostMHz: 2550, tdpW: 320, shaders: 10240},
-	{vendor: "NVIDIA", name: "NVIDIA GeForce RTX 4070", arch: "Ada Lovelace", memMB: 12288, memType: "GDDR6X", coreMHz: 1920, boostMHz: 2475, tdpW: 200, shaders: 5888},
-	{vendor: "NVIDIA", name: "NVIDIA GeForce RTX 4060", arch: "Ada Lovelace", memMB: 8192, memType: "GDDR6", coreMHz: 2295, boostMHz: 2520, tdpW: 115, shaders: 3072, budget: true},
-	{vendor: "NVIDIA", name: "NVIDIA GeForce RTX 3080", arch: "Ampere", memMB: 10240, memType: "GDDR6X", coreMHz: 1440, boostMHz: 1710, tdpW: 320, shaders: 8704},
-	{vendor: "NVIDIA", name: "NVIDIA RTX A6000", arch: "Ampere", memMB: 49152, memType: "GDDR6 ECC", coreMHz: 1410, boostMHz: 1860, tdpW: 300, shaders: 10752},
-	{vendor: "NVIDIA", name: "NVIDIA H100 80GB HBM3", arch: "Hopper", memMB: 81920, memType: "HBM3", coreMHz: 1593, boostMHz: 1980, tdpW: 700, shaders: 16896},
-	{vendor: "AMD", name: "AMD Radeon RX 7900 XTX", arch: "RDNA 3", memMB: 24576, memType: "GDDR6", coreMHz: 1910, boostMHz: 2500, tdpW: 355, shaders: 6144},
-	{vendor: "AMD", name: "AMD Radeon RX 7800 XT", arch: "RDNA 3", memMB: 16384, memType: "GDDR6", coreMHz: 1910, boostMHz: 2430, tdpW: 263, shaders: 3840},
-	{vendor: "AMD", name: "AMD Radeon RX 7600", arch: "RDNA 3", memMB: 8192, memType: "GDDR6", coreMHz: 2200, boostMHz: 2650, tdpW: 165, shaders: 2048, budget: true},
-	{vendor: "AMD", name: "AMD Radeon PRO W7900", arch: "RDNA 3", memMB: 49152, memType: "GDDR6 ECC", coreMHz: 1750, boostMHz: 2450, tdpW: 295, shaders: 7680},
-	{vendor: "Intel", name: "Intel Arc A770", arch: "Alchemist", memMB: 16384, memType: "GDDR6", coreMHz: 2100, boostMHz: 2400, tdpW: 225, shaders: 32, budget: true},
-	{vendor: "Apple", name: "Apple M3 Pro (11-core GPU)", arch: "M3 Pro", memMB: 18432, memType: "Unified LPDDR5", coreMHz: 1000, boostMHz: 1400, tdpW: 45, shaders: 1408, laptop: true},
-	{vendor: "Apple", name: "Apple M3 Max (30-core GPU)", arch: "M3 Max", memMB: 49152, memType: "Unified LPDDR5", coreMHz: 1100, boostMHz: 1500, tdpW: 70, shaders: 3840, laptop: true},
+	{vendor: "NVIDIA", vendorID: "0x10DE", deviceID: "0x2684", subVendorID: "0x10DE", subDeviceID: "0x165B", revision: "0xA1", name: "NVIDIA GeForce RTX 4090", arch: "Ada Lovelace", memMB: 24576, memType: "GDDR6X", coreMHz: 2235, boostMHz: 2520, tdpW: 450, shaders: 16384},
+	{vendor: "NVIDIA", vendorID: "0x10DE", deviceID: "0x2702", subVendorID: "0x10DE", subDeviceID: "0x1679", revision: "0xA1", name: "NVIDIA GeForce RTX 4080 SUPER", arch: "Ada Lovelace", memMB: 16384, memType: "GDDR6X", coreMHz: 2295, boostMHz: 2550, tdpW: 320, shaders: 10240},
+	{vendor: "NVIDIA", vendorID: "0x10DE", deviceID: "0x2786", subVendorID: "0x10DE", subDeviceID: "0x16A9", revision: "0xA1", name: "NVIDIA GeForce RTX 4070", arch: "Ada Lovelace", memMB: 12288, memType: "GDDR6X", coreMHz: 1920, boostMHz: 2475, tdpW: 200, shaders: 5888},
+	{vendor: "NVIDIA", vendorID: "0x10DE", deviceID: "0x2882", subVendorID: "0x10DE", subDeviceID: "0x16C2", revision: "0xA1", name: "NVIDIA GeForce RTX 4060", arch: "Ada Lovelace", memMB: 8192, memType: "GDDR6", coreMHz: 2295, boostMHz: 2520, tdpW: 115, shaders: 3072, budget: true},
+	{vendor: "NVIDIA", vendorID: "0x10DE", deviceID: "0x28E0", subVendorID: "0x1028", subDeviceID: "0x0C9B", revision: "0xA1", name: "NVIDIA GeForce RTX 4060 Laptop GPU", arch: "Ada Lovelace", memMB: 8192, memType: "GDDR6", coreMHz: 1470, boostMHz: 2370, tdpW: 115, shaders: 3072, laptop: true, budget: true},
+	{vendor: "NVIDIA", vendorID: "0x10DE", deviceID: "0x2860", subVendorID: "0x17AA", subDeviceID: "0x3B0B", revision: "0xA1", name: "NVIDIA GeForce RTX 4070 Laptop GPU", arch: "Ada Lovelace", memMB: 8192, memType: "GDDR6", coreMHz: 1550, boostMHz: 2175, tdpW: 115, shaders: 4608, laptop: true},
+	{vendor: "NVIDIA", vendorID: "0x10DE", deviceID: "0x2204", subVendorID: "0x10DE", subDeviceID: "0x1467", revision: "0xA1", name: "NVIDIA GeForce RTX 3080", arch: "Ampere", memMB: 10240, memType: "GDDR6X", coreMHz: 1440, boostMHz: 1710, tdpW: 320, shaders: 8704},
+	{vendor: "NVIDIA", vendorID: "0x10DE", deviceID: "0x2230", subVendorID: "0x10DE", subDeviceID: "0x147D", revision: "0xA1", name: "NVIDIA RTX A6000", arch: "Ampere", memMB: 49152, memType: "GDDR6 ECC", coreMHz: 1410, boostMHz: 1860, tdpW: 300, shaders: 10752},
+	{vendor: "NVIDIA", vendorID: "0x10DE", deviceID: "0x2330", subVendorID: "0x10DE", subDeviceID: "0x16C1", revision: "0xA1", name: "NVIDIA H100 80GB HBM3", arch: "Hopper", memMB: 81920, memType: "HBM3", coreMHz: 1593, boostMHz: 1980, tdpW: 700, shaders: 16896},
+	{vendor: "AMD", vendorID: "0x1002", deviceID: "0x744C", subVendorID: "0x1002", subDeviceID: "0x0E3B", revision: "0xC8", name: "AMD Radeon RX 7900 XTX", arch: "RDNA 3", memMB: 24576, memType: "GDDR6", coreMHz: 1910, boostMHz: 2500, tdpW: 355, shaders: 6144},
+	{vendor: "AMD", vendorID: "0x1002", deviceID: "0x747E", subVendorID: "0x1002", subDeviceID: "0x0E3C", revision: "0xC8", name: "AMD Radeon RX 7800 XT", arch: "RDNA 3", memMB: 16384, memType: "GDDR6", coreMHz: 1910, boostMHz: 2430, tdpW: 263, shaders: 3840},
+	{vendor: "AMD", vendorID: "0x1002", deviceID: "0x7480", subVendorID: "0x1002", subDeviceID: "0x0E3D", revision: "0xC8", name: "AMD Radeon RX 7600", arch: "RDNA 3", memMB: 8192, memType: "GDDR6", coreMHz: 2200, boostMHz: 2650, tdpW: 165, shaders: 2048, budget: true},
+	{vendor: "AMD", vendorID: "0x1002", deviceID: "0x7448", subVendorID: "0x1002", subDeviceID: "0x0E3E", revision: "0xC8", name: "AMD Radeon PRO W7900", arch: "RDNA 3", memMB: 49152, memType: "GDDR6 ECC", coreMHz: 1750, boostMHz: 2450, tdpW: 295, shaders: 7680},
+	{vendor: "Intel", vendorID: "0x8086", deviceID: "0x56A0", subVendorID: "0x8086", subDeviceID: "0x1020", revision: "0x08", name: "Intel Arc A770", arch: "Alchemist", memMB: 16384, memType: "GDDR6", coreMHz: 2100, boostMHz: 2400, tdpW: 225, shaders: 32, budget: true},
 }
 
 func randomGPU(rng *mrand.Rand, style string, cpu *model.CPU) *model.GPU {
@@ -174,11 +181,14 @@ func randomGPU(rng *mrand.Rand, style string, cpu *model.CPU) *model.GPU {
 	g := pick(rng, candidates)
 	memClock := g.coreMHz * (1.2 + rng.Float64()*0.4)
 	return &model.GPU{
-		Name:              g.name,
-		Vendor:            g.vendor,
-		DeviceID:          "0x" + randHex(rng, 4),
-		Revision:          fmt.Sprintf("0xA%d", rng.IntN(16)),
-		MemoryMB:          g.memMB,
+		Name:           g.name,
+		Vendor:         g.vendor,
+		VendorID:       g.vendorID,
+		DeviceID:       g.deviceID,
+		Revision:       g.revision,
+		SubSysVendorID: g.subVendorID,
+		SubSysDeviceID: g.subDeviceID,
+		MemoryMB:       g.memMB,
 		MemoryType:        g.memType,
 		DriverVersion:     fmt.Sprintf("%d.%d.%d", 31+rng.IntN(4), rng.IntN(30), rng.IntN(20)),
 		DriverDate:        fmt.Sprintf("20%02d-%02d-%02d", 23+rng.IntN(3), 1+rng.IntN(12), 1+rng.IntN(28)),
@@ -307,6 +317,46 @@ func randomNPU(rng *mrand.Rand) *model.NPU {
 		Architecture:  n.arch,
 		Present:       true,
 	}
+}
+
+// processorIDFor builds the 16-hex-digit WMI ProcessorId (EDX feature flags
+// followed by EAX signature) that matches the profile's CPUID.1 caption so the
+// CPUID shim and SMBIOS Type 4 ProcessorID agree.
+func processorIDFor(processor, featureFlags string) string {
+	var cpu model.CPU
+	cpu.Processor = processor
+	eax, ok := cpuSignatureFromReport(cpu)
+	if !ok {
+		eax = 0x000606A9
+	}
+	flags, err := decodeHex32(featureFlags)
+	if err != nil {
+		flags = 0xBFEBFBFF
+	}
+	return fmt.Sprintf("%08X%08X", flags, eax)
+}
+
+func decodeHex32(s string) (uint32, error) {
+	if len(s) != 8 {
+		return 0, fmt.Errorf("len")
+	}
+	var v uint32
+	for i := 0; i < 8; i++ {
+		c := s[i]
+		var d uint32
+		switch {
+		case c >= '0' && c <= '9':
+			d = uint32(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = uint32(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = uint32(c-'A') + 10
+		default:
+			return 0, fmt.Errorf("hex")
+		}
+		v = v*16 + d
+	}
+	return v, nil
 }
 
 func shortName(s string) string {

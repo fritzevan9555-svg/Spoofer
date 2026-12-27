@@ -37,10 +37,11 @@ const (
 
 // Capability selectors (TPM_CAP / TPM2_CAP).
 const (
-	capHandles       = 0x00000001
+	CapHandles       = 0x00000001
 	capTPMProperties = 0x00000006
 	capPCRProperties = 0x00000007
 	capVendorProp    = 0x00000100
+	HtNVIndex        = 0x01000000
 )
 
 // Fixed-platform properties (TPM2_PT group 0x100), the read-only identity
@@ -84,9 +85,9 @@ const (
 // handle.
 const (
 	RhOwner    = 0x40000001
+	RhPlatform = 0x4000000C // TPM_RH_PLATFORM
 	rhEK       = 0x40000006
 	rhNull     = 0x40000007
-	rhPlatform = 0x4000000C // TPM_RH_PLATFORM
 	rsPW       = 0x40000009 // password session handle
 	sessAttrs  = 0x01       // TPMA_SESSION_CONTINUESESSION
 
@@ -222,6 +223,38 @@ func BuildGetCapabilityFixed() []byte {
 	return finish(b)
 }
 
+// BuildGetCapabilityHandles constructs TPM2_GetCapability(cap=TPM_CAP_HANDLES,
+// property=firstHandle, count=propertyCount, moreData=FALSE). The response is
+// a TPML_HANDLE listing defined handles (used to enumerate NV indices without
+// guessing aligned addresses).
+func BuildGetCapabilityHandles(capability, first, count uint32) []byte {
+	b := buildHeader(ccGetCapability)
+	b = binary.BigEndian.AppendUint32(b, capability)
+	b = binary.BigEndian.AppendUint32(b, first)
+	b = binary.BigEndian.AppendUint32(b, count)
+	b = append(b, 0) // moreData = FALSE
+	return finish(b)
+}
+
+// ParseCapabilityHandles decodes the parameter area of a
+// GetCapability(TPM_CAP_HANDLES) response: TPML_HANDLE (u32 count + u32
+// handles) followed by the moreData byte.
+func ParseCapabilityHandles(body []byte) (handles []uint32, moreData bool, err error) {
+	if len(body) < 5 {
+		return nil, false, &Error{Msg: "handle capability response truncated"}
+	}
+	count := int(binary.BigEndian.Uint32(body[0:4]))
+	if count < 0 || 4+count*4+1 > len(body) {
+		return nil, false, &Error{Msg: "handle capability count out of range"}
+	}
+	out := make([]uint32, 0, count)
+	for i := 0; i < count; i++ {
+		off := 4 + i*4
+		out = append(out, binary.BigEndian.Uint32(body[off:off+4]))
+	}
+	return out, body[4+count*4] != 0, nil
+}
+
 // BuildNVReadPublic constructs TPM2_NV_ReadPublic(nvIndex) with no
 // authorization: NV_ReadPublic takes no auth parameter at all.
 func BuildNVReadPublic(handle uint32) []byte {
@@ -271,9 +304,9 @@ func BuildNVReadAuth(authHandle, handle, size uint32, offset uint16) []byte {
 	b := buildHeaderTagged(stSessions, ccNVRead)
 	b = binary.BigEndian.AppendUint32(b, authHandle)
 	b = binary.BigEndian.AppendUint32(b, handle)
+	b = appendAuthAreaSession(b) // auth area sits between handles and parameters
 	b = binary.BigEndian.AppendUint16(b, uint16(size))
 	b = binary.BigEndian.AppendUint16(b, offset)
-	b = appendAuthAreaSession(b)
 	return finish(b)
 }
 
@@ -295,10 +328,10 @@ func BuildNVWriteAuth(authHandle, handle uint32, data []byte, offset uint16) []b
 	b := buildHeaderTagged(stSessions, ccNVWrite)
 	b = binary.BigEndian.AppendUint32(b, authHandle)
 	b = binary.BigEndian.AppendUint32(b, handle)
+	b = appendAuthAreaSession(b) // auth area sits between handles and parameters
 	b = binary.BigEndian.AppendUint16(b, uint16(len(data)))
 	b = append(b, data...)
 	b = binary.BigEndian.AppendUint16(b, offset)
-	b = appendAuthAreaSession(b)
 	return finish(b)
 }
 

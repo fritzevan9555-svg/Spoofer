@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 func enumUSBReport(name, vid, pid string) *model.Report {

@@ -161,6 +161,20 @@ void __cdecl PoStartNextPowerIrp(void *Irp) {}
 extern long __cdecl IoCallDriver(void *DeviceObject, void *Irp);
 long __cdecl IoCallDriver(void *DeviceObject, void *Irp) { return 0; }
 
+extern void *__cdecl IoAllocateMdl(void *VirtualAddress, unsigned long Length,
+    int SecondaryBuffer, int ChargeQuota, void *Irp);
+void *__cdecl IoAllocateMdl(void *VirtualAddress, unsigned long Length,
+    int SecondaryBuffer, int ChargeQuota, void *Irp) { return 0; }
+
+extern void __cdecl IoFreeMdl(void *Mdl);
+void __cdecl IoFreeMdl(void *Mdl) {}
+
+extern void __cdecl MmProbeAndLockPages(void *Mdl, unsigned char AccessMode, int Operation);
+void __cdecl MmProbeAndLockPages(void *Mdl, unsigned char AccessMode, int Operation) {}
+
+extern void __cdecl MmUnlockPages(void *Mdl);
+void __cdecl MmUnlockPages(void *Mdl) {}
+
 extern void *PsLoadedModuleList;
 void *PsLoadedModuleList = 0;
 extern void *MmSystemRangeStart;

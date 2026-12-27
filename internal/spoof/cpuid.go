@@ -6,7 +6,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // CPUID leaf spoofing. Anti-cheat and fingerprinting tools read the CPU
@@ -129,6 +129,21 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 	}
 	var leaves []CpuIdLeafOverride
 
+	// Vendor leaf 0 (EBX, EDX, ECX spell the 12-byte vendor string). Patch
+	// only the vendor registers and keep EAX (max basic leaf) native. When
+	// the spoofed vendor is known, always emit it if it differs from real.
+	if realVendor, ok := cpuidVendorString(real.CPU.Vendor); ok {
+		if spoofVendor, ok2 := cpuidVendorString(spoofed.CPU.Vendor); ok2 && spoofVendor != realVendor {
+			leaves = append(leaves, CpuIdLeafOverride{
+				Leaf:    0,
+				RegMask: cpuIdRegEbx | cpuIdRegEcx | cpuIdRegEdx,
+				Ebx:     binary.LittleEndian.Uint32([]byte(spoofVendor[0:4])),
+				Edx:     binary.LittleEndian.Uint32([]byte(spoofVendor[4:8])),
+				Ecx:     binary.LittleEndian.Uint32([]byte(spoofVendor[8:12])),
+			})
+		}
+	}
+
 	// Brand string leaves 0x80000002-0x80000004: 48 bytes of ASCII, split
 	// four registers per 16-byte chunk, exactly as CPUID returns them.
 	if real.CPU.Model != "" && spoofed.CPU.Model != "" &&
@@ -202,14 +217,65 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 		!strings.EqualFold(strings.TrimSpace(real.CPU.Model), strings.TrimSpace(spoofed.CPU.Model))
 	if brandChanged || captionChanged {
 		if sig, ok := cpuSignatureFromReport(spoofed.CPU); ok {
-			leaves = append(leaves, CpuIdLeafOverride{
+			leaf1 := CpuIdLeafOverride{
 				Leaf:    0x1,
 				RegMask: cpuIdRegEax,
 				Eax:     sig,
-			})
+			}
+			// Keep leaf 1 EDX consistent with the WMI/SMBIOS ProcessorId high
+			// dword when both reports carry a 16-hex ProcessorId and the
+			// profile changed vendor/features (e.g. Intel -> AMD).
+			realEDX, okR := processorIDHighDword(real.CPU.Serial)
+			spoofEDX, okS := processorIDHighDword(spoofed.CPU.Serial)
+			if okR && okS && realEDX != spoofEDX {
+				leaf1.RegMask |= cpuIdRegEdx
+				leaf1.Edx = spoofEDX
+			}
+			leaves = append(leaves, leaf1)
 		}
 	}
 	return leaves
+}
+
+// cpuidVendorString maps a CPU vendor string (Win32_Processor Manufacturer /
+// registry identifier) to the 12-byte CPUID leaf 0 vendor string.
+func cpuidVendorString(vendor string) (string, bool) {
+	v := strings.ToLower(strings.TrimSpace(vendor))
+	switch {
+	case strings.Contains(v, "intel"):
+		return "GenuineIntel", true
+	case strings.Contains(v, "amd"), strings.Contains(v, "authenticamd"):
+		return "AuthenticAMD", true
+	default:
+		return "", false
+	}
+}
+
+// processorIDHighDword extracts the high 32 bits (EDX feature flags) from a
+// 16-hex-digit WMI ProcessorId.
+func processorIDHighDword(id string) (uint32, bool) {
+	s := strings.TrimSpace(id)
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+	if len(s) != 16 {
+		return 0, false
+	}
+	var v uint32
+	for i := 0; i < 8; i++ {
+		c := s[i]
+		var d uint32
+		switch {
+		case c >= '0' && c <= '9':
+			d = uint32(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = uint32(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = uint32(c-'A') + 10
+		default:
+			return 0, false
+		}
+		v = v*16 + d
+	}
+	return v, true
 }
 
 // padCPUIDBrand renders a brand string the way CPUID leaves 0x80000002-4 do:

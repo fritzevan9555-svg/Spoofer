@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 func TestPlanSecureBootVar(t *testing.T) {
@@ -94,5 +94,34 @@ func TestUEFIVarGuidVariants(t *testing.T) {
 	}
 	if g[0] != "{"+bare+"}" {
 		t.Errorf("first spelling = %q, want braced %q", g[0], "{"+bare+"}")
+	}
+}
+
+func TestParseEFIGUIDBinaryLayout(t *testing.T) {
+	// Windows GUID layout: first three fields little-endian, Data4 verbatim.
+	g, err := parseEFIGUID("8BE4DF61-93CA-11D2-AA0D-00E098032B8C")
+	if err != nil {
+		t.Fatalf("parseEFIGUID: %v", err)
+	}
+	want := []byte{
+		0x61, 0xDF, 0xE4, 0x8B,
+		0xCA, 0x93,
+		0xD2, 0x11,
+		0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C,
+	}
+	if string(g[:]) != string(want) {
+		t.Errorf("binary GUID = % X, want % X", g, want)
+	}
+	braced, err := parseEFIGUID(" {8be4df61-93ca-11d2-aa0d-00e098032b8c} ")
+	if err != nil || braced != g {
+		t.Errorf("braced/lowercase parse = (% X, %v), want % X", braced, err, g)
+	}
+	for _, bad := range []string{"", "8BE4DF61", "8BE4DF61-93CA-11D2-AA0D", "zzzzzzzz-93CA-11D2-AA0D-00E098032B8C"} {
+		if _, err := parseEFIGUID(bad); err == nil {
+			t.Errorf("parseEFIGUID(%q): want error", bad)
+		}
+	}
+	if efiGlobalVariableGUID() != g {
+		t.Error("efiGlobalVariableGUID does not match parsed constant")
 	}
 }

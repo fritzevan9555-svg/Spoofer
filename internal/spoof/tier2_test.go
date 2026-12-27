@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // ---- SCPD (CPUID leaf overrides) ----
@@ -251,9 +251,9 @@ func TestPlanPCIConfigSpoofGPUHeader(t *testing.T) {
 	if len(ov) != 2 {
 		t.Fatalf("override count = %d, want 2", len(ov))
 	}
-	// Vendor/device: wildcard bus/dev/fn, full 32-bit mask, VID<<16|DID.
+	// Vendor/device: wildcard bus/dev/fn, full 32-bit mask, DID<<16|VID.
 	if ov[0].Addr != PciConfigAddr(0xFFFF, 0x1F, 0x07, 0x00) || ov[0].Mask != 0xFFFFFFFF ||
-		ov[0].Value != (0x10DE<<16)|0x2684 {
+		ov[0].Value != (0x2684<<16)|0x10DE {
 		t.Errorf("vid/did override = %+v", ov[0])
 	}
 	// Revision: low byte of config 0x08.
@@ -349,6 +349,8 @@ func TestGPUSpoofRoundTrip(t *testing.T) {
 	old := testEDID("DEL", 0xA0C3, 0x11223344, "OLD12345", "OLD MONITOR")
 	newB := testEDID("SAM", 0x1234, 0x55667788, "NEW12345", "NEW MONITOR")
 	rec := &GpuIdentitySpoofRecord{
+		RealVid:         0x10DE,
+		RealDid:         0x2204,
 		SubSysVid:       0x1462,
 		SubSysDid:       0x878C,
 		AdapterLuidLow:  0x1,
@@ -367,6 +369,7 @@ func TestGPUSpoofRoundTrip(t *testing.T) {
 		t.Fatalf("ParseGPUSpoof: %v", err)
 	}
 	if got.SubSysVid != rec.SubSysVid || got.SubSysDid != rec.SubSysDid ||
+		got.RealVid != rec.RealVid || got.RealDid != rec.RealDid ||
 		got.AdapterLuidLow != rec.AdapterLuidLow || got.AdapterLuidHigh != rec.AdapterLuidHigh {
 		t.Errorf("tail = %+v", got)
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -29,12 +30,16 @@ type Skip struct {
 }
 
 // MemoryDevice is the spoofed identity of one populated Type 17 memory
-// structure, in table order. Empty fields are left untouched.
+// structure, in table order. Empty/zero fields are left untouched.
 type MemoryDevice struct {
-	Manufacturer string `json:"manufacturer,omitempty"`
-	Serial       string `json:"serial,omitempty"`
-	AssetTag     string `json:"assetTag,omitempty"`
-	PartNumber   string `json:"partNumber,omitempty"`
+	Manufacturer             string `json:"manufacturer,omitempty"`
+	Serial                   string `json:"serial,omitempty"`
+	AssetTag                 string `json:"assetTag,omitempty"`
+	PartNumber               string `json:"partNumber,omitempty"`
+	SizeMB                   int    `json:"sizeMB,omitempty"`
+	SpeedMHz                 int    `json:"speedMHz,omitempty"`
+	ConfiguredMHz            int    `json:"configuredMHz,omitempty"`
+	ConfiguredVoltageMilliV  int    `json:"configuredVoltageMilliV,omitempty"`
 }
 
 // Values carries the spoofed firmware identity to write into the SMBIOS
@@ -57,25 +62,40 @@ type Values struct {
 	BoardSerial       string
 	BoardAssetTag     string
 	// Type 0 (BIOS)
-	BIOSVendor  string
-	BIOSVersion string
+	BIOSVendor      string
+	BIOSVersion     string
+	BIOSReleaseDate string
 	// Type 3 (Chassis)
 	ChassisManufacturer string
 	ChassisVersion      string
 	ChassisSerial       string
 	ChassisAssetTag     string
+	ChassisType         int // SMBIOS MISC_CHASSIS_TYPE code; 0 leaves untouched
 	// Type 4 (Processor Information)
 	ProcessorManufacturer string
 	ProcessorVersion      string
 	ProcessorSerial       string
 	ProcessorAssetTag     string
 	ProcessorPartNumber   string
+	ProcessorID           string // 16 hex digits (EDX:EAX, WMI ProcessorId form)
+	ProcessorFamily       int    // SMBIOS family byte, or extended Family2 code (>0xFF)
+	ProcessorVoltage      float64
 	ProcessorMaxSpeedMHz  int
 	ProcessorSpeedMHz     int
 	ProcessorCoreCount    int
 	ProcessorThreadCount  int
+	// Type 7 (Cache Information), sizes in KiB.
+	CacheL1KB int
+	CacheL2KB int
+	CacheL3KB int
 	// Type 17 (Memory Device), mapped to populated structures in table order.
 	MemoryDevices []MemoryDevice
+	// Type 43 (TPM Device)
+	TPMVendorID        string // up to 4 ASCII characters, NUL padded on write
+	TPMSpecMajor       int
+	TPMSpecMinor       int
+	TPMFirmwareVersion string // dotted quad, e.g. "7.85.4352.0"
+	TPMDescription     string
 }
 
 // IsZero reports whether v carries no spoof values at all. Values contains a
@@ -85,14 +105,27 @@ func (v Values) IsZero() bool {
 		v.SystemVersion == "" && v.SystemSerial == "" && v.SystemSKU == "" &&
 		v.SystemFamily == "" && v.BoardManufacturer == "" && v.BoardProduct == "" &&
 		v.BoardVersion == "" && v.BoardSerial == "" && v.BoardAssetTag == "" &&
-		v.BIOSVendor == "" && v.BIOSVersion == "" &&
+		v.BIOSVendor == "" && v.BIOSVersion == "" && v.BIOSReleaseDate == "" &&
 		v.ChassisManufacturer == "" && v.ChassisVersion == "" &&
-		v.ChassisSerial == "" && v.ChassisAssetTag == "" &&
+		v.ChassisSerial == "" && v.ChassisAssetTag == "" && v.ChassisType == 0 &&
 		v.ProcessorManufacturer == "" && v.ProcessorVersion == "" &&
 		v.ProcessorSerial == "" && v.ProcessorAssetTag == "" &&
-		v.ProcessorPartNumber == "" && v.ProcessorMaxSpeedMHz == 0 &&
+		v.ProcessorPartNumber == "" && v.ProcessorID == "" && v.ProcessorFamily == 0 &&
+		v.ProcessorVoltage == 0 &&
+		v.ProcessorMaxSpeedMHz == 0 &&
 		v.ProcessorSpeedMHz == 0 && v.ProcessorCoreCount == 0 &&
-		v.ProcessorThreadCount == 0 && len(v.MemoryDevices) == 0
+		v.ProcessorThreadCount == 0 && v.CacheL1KB == 0 && v.CacheL2KB == 0 &&
+		v.CacheL3KB == 0 && len(v.MemoryDevices) == 0 &&
+		v.TPMVendorID == "" && v.TPMSpecMajor == 0 && v.TPMSpecMinor == 0 &&
+		v.TPMFirmwareVersion == "" && v.TPMDescription == ""
+}
+
+// stringEdit is one planned string-slot replacement, remembered per structure
+// so an over-long replacement can trigger a whole-string-area compaction.
+type stringEdit struct {
+	strNum int
+	value  string
+	desc   string
 }
 
 // Plan is the result of PlanPatches: the byte-range rewrites plus any fields
@@ -100,6 +133,8 @@ func (v Values) IsZero() bool {
 type Plan struct {
 	Patches []Patch
 	Skipped []Skip
+	strEdits  map[int][]stringEdit
+	overflows map[int][]stringEdit
 }
 
 // PlanPatches parses table and returns the byte-range patches needed to
@@ -130,6 +165,8 @@ func PlanPatches(table []byte, v Values) (*Plan, error) {
 			deltas = planChassis(st, v, plan)
 		case TypeProcessor:
 			deltas = planProcessor(st, v, plan)
+		case TypeCache:
+			deltas = planCache(st, v, plan)
 		case TypeMemoryDevice:
 			if memoryPopulated(st) {
 				if memIdx < len(v.MemoryDevices) {
@@ -137,14 +174,114 @@ func PlanPatches(table []byte, v Values) (*Plan, error) {
 				}
 				memIdx++
 			}
+		case TypeTPMDevice:
+			deltas = planTPMDevice(st, v, plan)
 		default:
 			continue
+		}
+		if len(plan.overflows[st.Offset]) > 0 {
+			if area, ok := rebuildStringArea(st, plan.strEdits[st.Offset]); ok {
+				// Drop the per-field string patches in this structure: the
+				// whole-area patch replaces them and must match the original
+				// bytes on apply.
+				kept := deltas[:0]
+				for _, p := range deltas {
+					if p.Offset >= st.StringsOff && p.Offset < st.StringsEnd {
+						continue
+					}
+					kept = append(kept, p)
+				}
+				deltas = append(kept, Patch{
+					Offset:      st.StringsOff,
+					OldBytes:    clone(st.StringArea),
+					NewBytes:    area,
+					Description: fmt.Sprintf("Type%d strings", st.Type),
+				})
+			} else {
+				for _, e := range plan.overflows[st.Offset] {
+					old, _ := st.String(e.strNum)
+					plan.Skipped = append(plan.Skipped, Skip{
+						Description: e.desc,
+						OldValue:    old,
+						NewValue:    e.value,
+						Reason:      fmt.Sprintf("replacement (%d bytes) does not fit the structure's string area", len(e.value)+1),
+					})
+				}
+			}
 		}
 		if len(deltas) > 0 {
 			plan.Patches = append(plan.Patches, deltas...)
 		}
 	}
 	return plan, nil
+}
+
+// parseStringList decodes the structure's original NUL-terminated strings
+// (the area ends with an extra NUL).
+func parseStringList(area []byte) []string {
+	var out []string
+	pos := 0
+	for pos < len(area) {
+		if area[pos] == 0 {
+			break // area terminator
+		}
+		start := pos
+		for pos < len(area) && area[pos] != 0 {
+			pos++
+		}
+		out = append(out, strings.TrimRight(string(area[start:pos]), " "))
+		if pos < len(area) {
+			pos++
+		}
+		if pos < len(area) && area[pos] == 0 {
+			break // area terminator after this string
+		}
+	}
+	return out
+}
+
+// rebuildStringArea applies every replacement for one structure and rebuilds
+// its string area at exactly the original byte length (padding the final
+// string with spaces before its NUL). It succeeds only when the combined
+// replacements fit the existing area, preserving all structure offsets.
+func rebuildStringArea(st *Structure, edits []stringEdit) ([]byte, bool) {
+	if len(edits) == 0 {
+		return nil, false
+	}
+	vals := parseStringList(st.StringArea)
+	if len(vals) == 0 {
+		return nil, false
+	}
+	for _, e := range edits {
+		if e.strNum < 1 || e.strNum > len(vals) {
+			return nil, false
+		}
+		vals[e.strNum-1] = e.value
+	}
+	origLen := len(st.StringArea)
+	total := 1 // final area terminator
+	for _, v := range vals {
+		total += len(v) + 1
+	}
+	if total > origLen {
+		return nil, false
+	}
+	pad := origLen - total
+	out := make([]byte, 0, origLen)
+	for i, v := range vals {
+		out = append(out, v...)
+		if i == len(vals)-1 {
+			for p := 0; p < pad; p++ {
+				out = append(out, ' ')
+			}
+		}
+		out = append(out, 0)
+	}
+	out = append(out, 0)
+	if len(out) != origLen {
+		return nil, false
+	}
+	return out, true
 }
 
 // memoryPopulated reports whether a Type 17 structure describes an installed
@@ -203,6 +340,7 @@ func planBIOS(st *Structure, v Values, plan *Plan) []Patch {
 	var out []Patch
 	addStr(&out, st, biosVendor, v.BIOSVendor, "Type0 Vendor", plan)
 	addStr(&out, st, biosVersion, v.BIOSVersion, "Type0 Version", plan)
+	addStr(&out, st, biosReleaseDate, v.BIOSReleaseDate, "Type0 ReleaseDate", plan)
 	return out
 }
 
@@ -213,6 +351,16 @@ func planChassis(st *Structure, v Values, plan *Plan) []Patch {
 	addStr(&out, st, chassisSerial, v.ChassisSerial, "Type3 Serial", plan)
 	if st.Length > chassisAssetTag {
 		addStr(&out, st, chassisAssetTag, v.ChassisAssetTag, "Type3 AssetTag", plan)
+	}
+	if v.ChassisType > 0 && v.ChassisType <= 0xFF && chassisType < len(st.Formatted) {
+		if int(st.Formatted[chassisType]) != v.ChassisType {
+			out = append(out, Patch{
+				Offset:      st.Offset + chassisType,
+				OldBytes:    clone(st.Formatted[chassisType : chassisType+1]),
+				NewBytes:    []byte{byte(v.ChassisType)},
+				Description: "Type3 ChassisType",
+			})
+		}
 	}
 	return out
 }
@@ -228,6 +376,72 @@ func planProcessor(st *Structure, v Values, plan *Plan) []Patch {
 	}
 	addU16(&out, st, procMaxSpeed, v.ProcessorMaxSpeedMHz, "Type4 MaxSpeed", plan)
 	addU16(&out, st, procCurrentSpeed, v.ProcessorSpeedMHz, "Type4 CurrentSpeed", plan)
+	if v.ProcessorID != "" {
+		if raw, ok := parseProcessorID(v.ProcessorID); ok && procID+8 <= len(st.Formatted) {
+			if !bytesEqual(st.Formatted[procID:procID+8], raw) {
+				out = append(out, Patch{
+					Offset:      st.Offset + procID,
+					OldBytes:    clone(st.Formatted[procID : procID+8]),
+					NewBytes:    raw,
+					Description: "Type4 ProcessorID",
+				})
+			}
+		} else if !ok {
+			plan.Skipped = append(plan.Skipped, Skip{
+				Description: "Type4 ProcessorID", NewValue: v.ProcessorID,
+				Reason: "processor id is not 16 hex digits",
+			})
+		}
+	}
+	if v.ProcessorFamily > 0 {
+		if v.ProcessorFamily <= 0xFF {
+			if procFamily < len(st.Formatted) && int(st.Formatted[procFamily]) != v.ProcessorFamily {
+				out = append(out, Patch{
+					Offset:      st.Offset + procFamily,
+					OldBytes:    clone(st.Formatted[procFamily : procFamily+1]),
+					NewBytes:    []byte{byte(v.ProcessorFamily)},
+					Description: "Type4 Family",
+				})
+			}
+		} else if procFamily2+2 <= len(st.Formatted) {
+			nb := make([]byte, 2)
+			binary.LittleEndian.PutUint16(nb, uint16(v.ProcessorFamily))
+			if int(st.Formatted[procFamily]) != 0xFE {
+				out = append(out, Patch{
+					Offset:      st.Offset + procFamily,
+					OldBytes:    clone(st.Formatted[procFamily : procFamily+1]),
+					NewBytes:    []byte{0xFE},
+					Description: "Type4 Family",
+				})
+			}
+			if !bytesEqual(st.Formatted[procFamily2:procFamily2+2], nb) {
+				out = append(out, Patch{
+					Offset:      st.Offset + procFamily2,
+					OldBytes:    clone(st.Formatted[procFamily2 : procFamily2+2]),
+					NewBytes:    nb,
+					Description: "Type4 Family2",
+				})
+			}
+		}
+	}
+	if v.ProcessorVoltage > 0 && procVoltage < len(st.Formatted) {
+		tenths := int(v.ProcessorVoltage*10 + 0.5)
+		if tenths < 0 {
+			tenths = 0
+		}
+		if tenths > 0x7F {
+			tenths = 0x7F
+		}
+		want := byte(0x80 | tenths)
+		if st.Formatted[procVoltage] != want {
+			out = append(out, Patch{
+				Offset:      st.Offset + procVoltage,
+				OldBytes:    clone(st.Formatted[procVoltage : procVoltage+1]),
+				NewBytes:    []byte{want},
+				Description: "Type4 Voltage",
+			})
+		}
+	}
 	// Core/thread counts are only defined from SMBIOS 2.5 (structure length
 	// through 0x25); dmidecode refuses to read them below 0x28. Patch the
 	// legacy bytes when the structure carries them, and mirror large counts
@@ -243,6 +457,114 @@ func planProcessor(st *Structure, v Values, plan *Plan) []Patch {
 	return out
 }
 
+// planCache patches Type 7 installed/maximum cache sizes by cache level. The
+// 16-bit SMBIOS_CACHE_SIZE uses bit15 for 64 KiB granularity; SMBIOS 3.1 adds
+// 32-bit size fields (same bit31 convention) when the structure is long enough.
+func planCache(st *Structure, v Values, plan *Plan) []Patch {
+	var out []Patch
+	if st.Length < cacheInstalled+2 {
+		return out
+	}
+	cfg := binary.LittleEndian.Uint16(st.Formatted[cacheConfig : cacheConfig+2])
+	level := int((cfg >> 5) & 0x7)
+	var kb int
+	switch level {
+	case 1:
+		kb = v.CacheL1KB
+	case 2:
+		kb = v.CacheL2KB
+	case 3:
+		kb = v.CacheL3KB
+	default:
+		if v.CacheL1KB == 0 && v.CacheL2KB == 0 && v.CacheL3KB == 0 {
+			return out
+		}
+		// Unknown level: leave it to the explicit sizes below.
+		if st.Length >= cacheInstalled2+4 {
+			// nothing to infer; skip an unattributed cache structure
+		}
+		return out
+	}
+	if kb <= 0 {
+		return out
+	}
+	raw, ok := encodeCacheSize16(kb)
+	if ok {
+		if cacheMaxSize+2 <= len(st.Formatted) {
+			old := binary.LittleEndian.Uint16(st.Formatted[cacheMaxSize : cacheMaxSize+2])
+			if old != raw {
+				nb := make([]byte, 2)
+				binary.LittleEndian.PutUint16(nb, raw)
+				out = append(out, Patch{
+					Offset:      st.Offset + cacheMaxSize,
+					OldBytes:    clone(st.Formatted[cacheMaxSize : cacheMaxSize+2]),
+					NewBytes:    nb,
+					Description: fmt.Sprintf("Type7 L%d MaxSize", level),
+				})
+			}
+		}
+		old := binary.LittleEndian.Uint16(st.Formatted[cacheInstalled : cacheInstalled+2])
+		if old != raw {
+			nb := make([]byte, 2)
+			binary.LittleEndian.PutUint16(nb, raw)
+			out = append(out, Patch{
+				Offset:      st.Offset + cacheInstalled,
+				OldBytes:    clone(st.Formatted[cacheInstalled : cacheInstalled+2]),
+				NewBytes:    nb,
+				Description: fmt.Sprintf("Type7 L%d InstalledSize", level),
+			})
+		}
+	}
+	if cacheInstalled2+4 <= len(st.Formatted) {
+		raw32 := encodeCacheSize32(kb)
+		if cacheMaxSize2+4 <= len(st.Formatted) {
+			old := binary.LittleEndian.Uint32(st.Formatted[cacheMaxSize2 : cacheMaxSize2+4])
+			if old != raw32 {
+				nb := make([]byte, 4)
+				binary.LittleEndian.PutUint32(nb, raw32)
+				out = append(out, Patch{
+					Offset:      st.Offset + cacheMaxSize2,
+					OldBytes:    clone(st.Formatted[cacheMaxSize2 : cacheMaxSize2+4]),
+					NewBytes:    nb,
+					Description: fmt.Sprintf("Type7 L%d MaxSize2", level),
+				})
+			}
+		}
+		old := binary.LittleEndian.Uint32(st.Formatted[cacheInstalled2 : cacheInstalled2+4])
+		if old != raw32 {
+			nb := make([]byte, 4)
+			binary.LittleEndian.PutUint32(nb, raw32)
+			out = append(out, Patch{
+				Offset:      st.Offset + cacheInstalled2,
+				OldBytes:    clone(st.Formatted[cacheInstalled2 : cacheInstalled2+4]),
+				NewBytes:    nb,
+				Description: fmt.Sprintf("Type7 L%d InstalledSize2", level),
+			})
+		}
+	}
+	return out
+}
+
+func encodeCacheSize16(kb int) (uint16, bool) {
+	if kb <= 0x7FFF {
+		return uint16(kb), true
+	}
+	if kb%64 == 0 && kb/64 <= 0x7FFF {
+		return uint16(0x8000 | (kb / 64)), true
+	}
+	return 0, false
+}
+
+func encodeCacheSize32(kb int) uint32 {
+	if kb > 0x7FFF && kb%64 == 0 && kb/64 <= 0x7FFFFFFF {
+		return 0x80000000 | uint32(kb/64)
+	}
+	if kb > 0x7FFFFFFF {
+		return 0x80000000 | uint32(kb/64)
+	}
+	return uint32(kb)
+}
+
 func planMemoryDevice(st *Structure, dev MemoryDevice, idx int, plan *Plan) []Patch {
 	var out []Patch
 	prefix := fmt.Sprintf("Type17[%d] ", idx)
@@ -252,7 +574,147 @@ func planMemoryDevice(st *Structure, dev MemoryDevice, idx int, plan *Plan) []Pa
 		addStr(&out, st, memAssetTag, dev.AssetTag, prefix+"AssetTag", plan)
 		addStr(&out, st, memPartNumber, dev.PartNumber, prefix+"PartNumber", plan)
 	}
+	if dev.SizeMB > 0 && memSize+2 <= len(st.Formatted) {
+		if dev.SizeMB <= 0x7FFF {
+			// bit15 set = megabytes in bits 14:0.
+			want := uint16(0x8000 | dev.SizeMB)
+			if binary.LittleEndian.Uint16(st.Formatted[memSize:memSize+2]) != want {
+				nb := make([]byte, 2)
+				binary.LittleEndian.PutUint16(nb, want)
+				out = append(out, Patch{
+					Offset: st.Offset + memSize, OldBytes: clone(st.Formatted[memSize : memSize+2]),
+					NewBytes: nb, Description: prefix + "Size",
+				})
+			}
+		} else if memExtSize+4 <= len(st.Formatted) {
+			if binary.LittleEndian.Uint16(st.Formatted[memSize:memSize+2]) != 0x7FFF {
+				out = append(out, Patch{
+					Offset: st.Offset + memSize, OldBytes: clone(st.Formatted[memSize : memSize+2]),
+					NewBytes: []byte{0xFF, 0x7F}, Description: prefix + "Size",
+				})
+			}
+			nb := make([]byte, 4)
+			binary.LittleEndian.PutUint32(nb, uint32(dev.SizeMB)&0x7FFFFFFF)
+			if !bytesEqual(st.Formatted[memExtSize:memExtSize+4], nb) {
+				out = append(out, Patch{
+					Offset: st.Offset + memExtSize, OldBytes: clone(st.Formatted[memExtSize : memExtSize+4]),
+					NewBytes: nb, Description: prefix + "ExtendedSize",
+				})
+			}
+		}
+	}
+	addU16(&out, st, memSpeed, dev.SpeedMHz, prefix+"Speed", plan)
+	addU16(&out, st, memConfigSpeed, dev.ConfiguredMHz, prefix+"ConfiguredSpeed", plan)
+	addU16(&out, st, memVoltage, dev.ConfiguredVoltageMilliV, prefix+"ConfiguredVoltage", plan)
 	return out
+}
+
+func planTPMDevice(st *Structure, v Values, plan *Plan) []Patch {
+	var out []Patch
+	if len(v.TPMVendorID) > 0 && tpmVendorID+4 <= len(st.Formatted) {
+		var want [4]byte
+		for i := 0; i < 4; i++ {
+			if i < len(v.TPMVendorID) {
+				want[i] = v.TPMVendorID[i]
+			} else {
+				want[i] = 0
+			}
+		}
+		if !bytesEqual(st.Formatted[tpmVendorID:tpmVendorID+4], want[:]) {
+			out = append(out, Patch{
+				Offset: st.Offset + tpmVendorID, OldBytes: clone(st.Formatted[tpmVendorID : tpmVendorID+4]),
+				NewBytes: clone(want[:]), Description: "Type43 VendorID",
+			})
+		}
+	}
+	if v.TPMSpecMajor > 0 && tpmMinorSpec < len(st.Formatted) {
+		if int(st.Formatted[tpmMajorSpec]) != v.TPMSpecMajor || int(st.Formatted[tpmMinorSpec]) != v.TPMSpecMinor {
+			out = append(out, Patch{
+				Offset: st.Offset + tpmMajorSpec, OldBytes: clone(st.Formatted[tpmMajorSpec : tpmMinorSpec+1]),
+				NewBytes: []byte{byte(v.TPMSpecMajor), byte(v.TPMSpecMinor)}, Description: "Type43 SpecVersion",
+			})
+		}
+	}
+	if v.TPMFirmwareVersion != "" {
+		if fw1, fw2, ok := ParseTPMFirmwareVersion(v.TPMFirmwareVersion); ok && tpmFirmware2+4 <= len(st.Formatted) {
+			want := make([]byte, 8)
+			binary.LittleEndian.PutUint32(want[0:4], fw1)
+			binary.LittleEndian.PutUint32(want[4:8], fw2)
+			if !bytesEqual(st.Formatted[tpmFirmware1:tpmFirmware1+8], want) {
+				out = append(out, Patch{
+					Offset: st.Offset + tpmFirmware1, OldBytes: clone(st.Formatted[tpmFirmware1 : tpmFirmware1+8]),
+					NewBytes: want, Description: "Type43 FirmwareVersion",
+				})
+			}
+		}
+	}
+	addStr(&out, st, tpmDescription, v.TPMDescription, "Type43 Description", plan)
+	return out
+}
+
+// ParseTPMFirmwareVersion parses a dotted quad "a.b.c.d" into the two 32-bit
+// SMBIOS Type 43 firmware words: major.minor and build.revision.
+func ParseTPMFirmwareVersion(s string) (fw1, fw2 uint32, ok bool) {
+	parts := strings.Split(strings.TrimSpace(s), ".")
+	if len(parts) != 4 {
+		return 0, 0, false
+	}
+	var vals [4]uint32
+	for i, p := range parts {
+		n, err := parseDecimal(p)
+		if err != nil || n > 0xFFFF {
+			return 0, 0, false
+		}
+		vals[i] = n
+	}
+	return (vals[0] << 16) | vals[1], (vals[2] << 16) | vals[3], true
+}
+
+func parseDecimal(s string) (uint32, error) {
+	if s == "" {
+		return 0, fmt.Errorf("empty")
+	}
+	var n uint32
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, fmt.Errorf("not decimal")
+		}
+		n = n*10 + uint32(c-'0')
+	}
+	return n, nil
+}
+
+// parseProcessorID converts a 16-hex-digit WMI ProcessorId ("EDX:EAX", with
+// EDX first) into the 8-byte SMBIOS layout: EAX little-endian then EDX
+// little-endian.
+func parseProcessorID(s string) ([]byte, bool) {
+	s = strings.TrimSpace(strings.TrimPrefix(strings.ToLower(s), "0x"))
+	if len(s) != 16 {
+		return nil, false
+	}
+	v, err := strconv.ParseUint(s, 16, 64)
+	if err != nil {
+		return nil, false
+	}
+	edx := uint32(v >> 32)
+	eax := uint32(v)
+	out := make([]byte, 8)
+	binary.LittleEndian.PutUint32(out[0:4], eax)
+	binary.LittleEndian.PutUint32(out[4:8], edx)
+	return out, true
+}
+
+func bytesEqual(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // addU16 appends a little-endian u16 patch when the field exists and changes.
@@ -330,7 +792,7 @@ func addStr(out *[]Patch, st *Structure, fOff int, value, desc string, plan *Pla
 	if strNum == 0 {
 		return
 	}
-	old, ok := st.String(strNum)
+	_, ok := st.String(strNum)
 	if !ok {
 		// The structure references this string index but the string area does
 		// not contain it; nothing sensible to patch.
@@ -350,24 +812,34 @@ func addStr(out *[]Patch, st *Structure, fOff int, value, desc string, plan *Pla
 	newLen := len(value) + 1 // +NUL
 
 	if newLen > oldLen {
-		// Replacing with a longer string would overflow into the next string
-		// or require shifting every later structure; refuse and report.
-		plan.Skipped = append(plan.Skipped, Skip{
-			Description: desc,
-			OldValue:    old,
-			NewValue:    value,
-			Reason:      fmt.Sprintf("replacement (%d bytes) does not fit slot (%d bytes)", newLen, oldLen),
-		})
+		// Replacing with a longer string would overflow this slot; remember it
+		// and let PlanPatches try compacting the whole string area. If that
+		// still does not fit, it is reported as a Skip after planning.
+		edit := stringEdit{strNum: strNum, value: value, desc: desc}
+		if plan.strEdits == nil {
+			plan.strEdits = map[int][]stringEdit{}
+		}
+		if plan.overflows == nil {
+			plan.overflows = map[int][]stringEdit{}
+		}
+		plan.strEdits[st.Offset] = append(plan.strEdits[st.Offset], edit)
+		plan.overflows[st.Offset] = append(plan.overflows[st.Offset], edit)
 		return
 	}
-	// Write the new string + NUL, then pad the remainder with spaces so no
-	// stray NUL boundary is created (which would renumber later strings).
+	if plan.strEdits == nil {
+		plan.strEdits = map[int][]stringEdit{}
+	}
+	plan.strEdits[st.Offset] = append(plan.strEdits[st.Offset], stringEdit{strNum: strNum, value: value, desc: desc})
+	// Write the new string + trailing spaces + NUL inside the existing slot.
+	// Padding MUST sit before the NUL (inside the same string): a space after
+	// the NUL would be parsed as an extra string by standard SMBIOS walkers
+	// (dmidecode, Windows), shifting every later string index in the area.
 	nb := make([]byte, oldLen)
-	copy(nb, value)
-	nb[len(value)] = 0
-	for i := len(value) + 1; i < oldLen; i++ {
+	for i := range nb {
 		nb[i] = ' '
 	}
+	copy(nb, value)
+	nb[oldLen-1] = 0
 	*out = append(*out, Patch{
 		Offset:      strOff,
 		OldBytes:    clone(st.StringArea[strOff-st.StringsOff : slotEnd-st.StringsOff]),

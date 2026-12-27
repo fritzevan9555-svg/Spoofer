@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // enumRoot is the persistent PnP device tree. Under it, every device class

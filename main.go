@@ -9,7 +9,7 @@ package main
 import (
 	"os"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/cli"
+	"github.com/fritzevan9555-svg/msfirmware/internal/cli"
 )
 
 func main() {

@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // videoRoot is the persistent per-adapter GPU state cache. Under it, every

@@ -4,7 +4,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/tpm"
+	"github.com/fritzevan9555-svg/msfirmware/internal/tpm"
 )
 
 func TestSpoofableNV(t *testing.T) {
@@ -146,5 +146,25 @@ func TestPlanTPMNVDeterministic(t *testing.T) {
 		if string(plan.Rewrites[i].NewBytes) != string(plan2.Rewrites[i].NewBytes) {
 			t.Fatalf("non-deterministic rewrite at %d", i)
 		}
+	}
+}
+
+func TestPlanTPMNVHandlesUnaligned(t *testing.T) {
+	// An OEM index at an unaligned handle (stride 0x1000 would miss it).
+	indexes := map[uint32]tpm.NVPublic{
+		0x01401234: {Index: 0x01401234, NameAlg: 0xB, Attributes: tpm.NvWritten | tpm.NvOwnerWrite, DataSize: 16},
+	}
+	contents := map[uint32][]byte{0x01401234: []byte("OEMSTRING\000\000\000\000\000\000")}
+	probe := func(h uint32) (tpm.NVPublic, bool) { p, ok := indexes[h]; return p, ok }
+	read := func(h uint32, size int) ([]byte, bool) { d, ok := contents[h]; return d, ok }
+	rng := rand.New(rand.NewPCG(3, 4))
+	plan := PlanTPMNVHandles([]uint32{0x01401234, 0x00000000}, probe, read, rng)
+	if len(plan.Rewrites) != 1 || plan.Rewrites[0].Index != 0x01401234 {
+		t.Fatalf("plan = %+v", plan)
+	}
+	// Out-of-candidate-range handles are ignored.
+	plan = PlanTPMNVHandles([]uint32{0x00000001}, probe, read, rng)
+	if len(plan.Rewrites) != 0 {
+		t.Fatalf("non-NV handle produced %+v", plan)
 	}
 }

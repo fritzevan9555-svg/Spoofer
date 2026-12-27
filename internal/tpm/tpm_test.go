@@ -201,8 +201,8 @@ func TestParseNVReadBody(t *testing.T) {
 
 func TestBuildNVWriteAuthLayout(t *testing.T) {
 	cmd := BuildNVWriteAuth(RhOwner, 0x01400000, []byte{1, 2, 3}, 0)
-	// header 10 + authHandle 4 + nvIndex 4 + data TPM2B (2+3) + offset 2 +
-	// authorizationSize 4 (value 9) + session 9 = 38
+	// header 10 + authHandle 4 + nvIndex 4 + authorization area 4+9 +
+	// data TPM2B (2+3) + offset 2 = 38. The auth area precedes parameters.
 	if len(cmd) != 38 {
 		t.Fatalf("len %d, want 38", len(cmd))
 	}
@@ -218,29 +218,29 @@ func TestBuildNVWriteAuthLayout(t *testing.T) {
 	if got := binary.BigEndian.Uint32(cmd[14:18]); got != 0x01400000 {
 		t.Fatalf("nv index %#x", got)
 	}
-	if got := binary.BigEndian.Uint16(cmd[18:20]); got != 3 {
-		t.Fatalf("data size %d", got)
-	}
-	if string(cmd[20:23]) != "\x01\x02\x03" {
-		t.Fatalf("data %v", cmd[20:23])
-	}
-	if got := binary.BigEndian.Uint16(cmd[23:25]); got != 0 {
-		t.Fatalf("offset %d", got)
-	}
-	if got := binary.BigEndian.Uint32(cmd[25:29]); got != 9 {
+	if got := binary.BigEndian.Uint32(cmd[18:22]); got != 9 {
 		t.Fatalf("auth area size %d, want 9 (session entries only)", got)
 	}
-	if got := binary.BigEndian.Uint32(cmd[29:33]); got != rsPW {
+	if got := binary.BigEndian.Uint32(cmd[22:26]); got != rsPW {
 		t.Fatalf("session handle %#x", got)
 	}
-	if got := binary.BigEndian.Uint16(cmd[33:35]); got != 0 {
+	if got := binary.BigEndian.Uint16(cmd[26:28]); got != 0 {
 		t.Fatalf("nonce size %d", got)
 	}
-	if cmd[35] != sessAttrs {
-		t.Fatalf("session attrs %#x", cmd[35])
+	if cmd[28] != sessAttrs {
+		t.Fatalf("session attrs %#x", cmd[28])
+	}
+	if got := binary.BigEndian.Uint16(cmd[29:31]); got != 0 {
+		t.Fatalf("hmac size %d", got)
+	}
+	if got := binary.BigEndian.Uint16(cmd[31:33]); got != 3 {
+		t.Fatalf("data size %d", got)
+	}
+	if string(cmd[33:36]) != "\x01\x02\x03" {
+		t.Fatalf("data %v", cmd[33:36])
 	}
 	if got := binary.BigEndian.Uint16(cmd[36:38]); got != 0 {
-		t.Fatalf("hmac size %d", got)
+		t.Fatalf("offset %d", got)
 	}
 	// No-auth variant: no authorization area at all — the parameters end the
 	// command and the tag stays TPM_ST_NO_SESSIONS.
@@ -284,8 +284,8 @@ func TestBuildNVReadLayout(t *testing.T) {
 	if got := binary.BigEndian.Uint16(cmd[20:22]); got != 0 {
 		t.Fatalf("offset %d", got)
 	}
-	// Session variant: 35 bytes — authorization area (field value 9 + the
-	// 9-byte empty session) trails the parameters under TPM_ST_SESSIONS.
+	// Session variant: 35 bytes — auth area (4+9) between handles and
+	// parameters under TPM_ST_SESSIONS.
 	cmd2 := BuildNVReadAuth(RhOwner, 0x01400000, 16, 0)
 	if len(cmd2) != 35 {
 		t.Fatalf("auth len %d, want 35", len(cmd2))
@@ -296,14 +296,20 @@ func TestBuildNVReadLayout(t *testing.T) {
 	if got := binary.BigEndian.Uint32(cmd2[2:6]); got != uint32(len(cmd2)) {
 		t.Fatalf("auth size field %d != actual %d", got, len(cmd2))
 	}
-	if got := binary.BigEndian.Uint32(cmd2[22:26]); got != 9 {
+	if got := binary.BigEndian.Uint32(cmd2[18:22]); got != 9 {
 		t.Fatalf("auth area size %d, want 9 (session entries only)", got)
 	}
-	if got := binary.BigEndian.Uint32(cmd2[26:30]); got != rsPW {
+	if got := binary.BigEndian.Uint32(cmd2[22:26]); got != rsPW {
 		t.Fatalf("session handle %#x", got)
 	}
-	if cmd2[32] != sessAttrs {
-		t.Fatalf("session attrs %#x", cmd2[32])
+	if cmd2[28] != sessAttrs {
+		t.Fatalf("session attrs %#x", cmd2[28])
+	}
+	if got := binary.BigEndian.Uint16(cmd2[31:33]); got != 16 {
+		t.Fatalf("size %d", got)
+	}
+	if got := binary.BigEndian.Uint16(cmd2[33:35]); got != 0 {
+		t.Fatalf("offset %d", got)
 	}
 }
 
@@ -339,5 +345,43 @@ func TestFirmwareVersion(t *testing.T) {
 	// Unrelated properties ignored.
 	if _, ok := FirmwareVersion([]TaggedProperty{{Property: ptLevel, Value: 0}}); ok {
 		t.Fatal("unrelated props should report false")
+	}
+}
+
+func TestCapabilityHandlesRoundTrip(t *testing.T) {
+	cmd := BuildGetCapabilityHandles(CapHandles, HtNVIndex, 64)
+	if len(cmd) != 23 {
+		t.Fatalf("len = %d, want 23", len(cmd))
+	}
+	if got := binary.BigEndian.Uint16(cmd[0:2]); got != stNoSessions {
+		t.Fatalf("tag = %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[10:14]); got != CapHandles {
+		t.Fatalf("cap = %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[14:18]); got != HtNVIndex {
+		t.Fatalf("property = %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[18:22]); got != 64 {
+		t.Fatalf("count = %d", got)
+	}
+	if cmd[22] != 0 {
+		t.Fatal("moreData must be FALSE")
+	}
+	// Response body: count=2, handles, moreData=TRUE.
+	body := make([]byte, 4+2*4+1)
+	binary.BigEndian.PutUint32(body[0:4], 2)
+	binary.BigEndian.PutUint32(body[4:8], 0x01400001)
+	binary.BigEndian.PutUint32(body[8:12], 0x0140ABCD)
+	body[12] = 1
+	hs, more, err := ParseCapabilityHandles(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !more || len(hs) != 2 || hs[0] != 0x01400001 || hs[1] != 0x0140ABCD {
+		t.Fatalf("handles = %#v more=%v", hs, more)
+	}
+	if _, _, err := ParseCapabilityHandles(body[:10]); err == nil {
+		t.Fatal("truncated response should error")
 	}
 }

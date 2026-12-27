@@ -17,8 +17,8 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/fritzevan9555-svg/spoofer/internal/model"
-	"github.com/fritzevan9555-svg/spoofer/internal/smbios"
+	"github.com/fritzevan9555-svg/msfirmware/internal/model"
+	"github.com/fritzevan9555-svg/msfirmware/internal/smbios"
 )
 
 // smbiosDrvSys is the production kernel driver (msfirmware.sys), built by
@@ -140,11 +140,24 @@ type smbiosDrvStatus struct {
 	TablePhysHigh uint32
 	LastError     uint32
 	Reserved      uint32
+	// v3 fields appended by driver/spoofdrv.c (SPOOF_SMBIOS_STATUS).
+	HvSupported   uint32
+	HvVmlaunched  uint32
+	HvCpuIdCount  uint32
+	HvPciCount    uint32
+	HvReason      uint32
+	HvReserved    uint32
+	UsbCount      uint32
+	GpuCount      uint32
+	Reserved2     uint32
+	Reserved3     uint32
 }
 
 func (s *smbiosDrvStatus) String() string {
-	return fmt.Sprintf("driver v%d: patched=%v patches=%d tableLen=%d entry=0x%04x lastError=0x%08X",
-		s.Version, s.Patched != 0, s.PatchCount, s.TableLength, s.EntryVersion, s.LastError)
+	return fmt.Sprintf("driver v%d: patched=%v patches=%d tableLen=%d entry=0x%04x lastError=0x%08X hv=%v/%v leaves=%d pci=%d usb=%d gpu=%d hvReason=0x%08X",
+		s.Version, s.Patched != 0, s.PatchCount, s.TableLength, s.EntryVersion, s.LastError,
+		s.HvSupported != 0, s.HvVmlaunched != 0, s.HvCpuIdCount, s.HvPciCount,
+		s.UsbCount, s.GpuCount, s.HvReason)
 }
 
 // openSmbiosDriver opens the driver's device symlink. Returns an error when
@@ -197,7 +210,7 @@ func smbiosIoctl(f *os.File, code uint32, in, out []byte) (uint32, error) {
 
 // smbiosDriverStatus queries the driver state.
 func smbiosDriverStatus(f *os.File) (*smbiosDrvStatus, error) {
-	buf := make([]byte, 40) // 10 x ULONG
+	buf := make([]byte, 80) // 20 x ULONG (SPOOF_SMBIOS_STATUS v3)
 	if _, err := smbiosIoctl(f, ioctlSmbiosStatus, nil, buf); err != nil {
 		return nil, err
 	}
@@ -206,6 +219,10 @@ func smbiosDriverStatus(f *os.File) (*smbiosDrvStatus, error) {
 		Magic: u(0), Version: u(1), Patched: u(2), PatchCount: u(3),
 		TableLength: u(4), EntryVersion: u(5),
 		TablePhysLow: u(6), TablePhysHigh: u(7), LastError: u(8),
+		Reserved:     u(9),
+		HvSupported:  u(10), HvVmlaunched: u(11), HvCpuIdCount: u(12), HvPciCount: u(13),
+		HvReason: u(14), HvReserved: u(15), UsbCount: u(16), GpuCount: u(17),
+		Reserved2: u(18), Reserved3: u(19),
 	}
 	if st.Magic != smbiosStatusMagic {
 		return nil, fmt.Errorf("driver status magic = %08X, want %08X", st.Magic, smbiosStatusMagic)
@@ -214,6 +231,18 @@ func smbiosDriverStatus(f *os.File) (*smbiosDrvStatus, error) {
 		return nil, fmt.Errorf("driver version %d, want %d (rebuild or reinstall the driver)", st.Version, smbiosDrvVersion)
 	}
 	return st, nil
+}
+
+// smbiosDriverPciRead reads one PCI config DWORD through the driver's 0x804
+// IOCTL. addr uses the SCFG packing; wildcard bus/dev/fn resolves the GPU.
+func smbiosDriverPciRead(f *os.File, addr uint32) (uint32, error) {
+	req := make([]byte, 16) // SPOOF_PCI_CONFIG_REQ
+	binary.LittleEndian.PutUint32(req[0:4], addr)
+	binary.LittleEndian.PutUint32(req[12:16], 0) // Write = 0
+	if _, err := smbiosIoctl(f, ioctlSmbiosPciConfig, req, req); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint32(req[4:8]), nil
 }
 
 // smbiosDriverReadTable returns the mapped SMBIOS table through the driver
@@ -708,13 +737,26 @@ func cleanupLegacyDriver() {
 	removeCertsBySubject(legacyCertSubj)
 }
 
-// installDiskUpperFilter adds driverSvcName to the DiskDrive class UpperFilters
-// REG_MULTI_SZ so the driver's filter attaches above every disk FDO at boot.
-// Returns the original value (if any) so restore can put the class list back.
-func installDiskUpperFilter() (backup []string, existed bool, err error) {
-	k, err := registry.OpenKey(registry.LOCAL_MACHINE, diskClassKey, registry.QUERY_VALUE|registry.SET_VALUE)
+// extraFilterClasses are the non-disk class keys where the filter also
+// attaches. The USB hub class delivers GET_DESCRIPTOR IOCTLs; HID/Image/Media
+// cover USB device classes that expose serial descriptors; Display/Monitor
+// carry the GPU/monitor PnP identities.
+var extraFilterClasses = []string{
+	diskClassKey,
+	`SYSTEM\CurrentControlSet\Control\Class\{36fc9e60-c465-11cf-8056-444553540000}`, // USB
+	`SYSTEM\CurrentControlSet\Control\Class\{745a17a0-74d3-11d0-b6fe-00a0c90f57da}`, // HIDClass
+	`SYSTEM\CurrentControlSet\Control\Class\{6bdd1fc6-810f-11d0-bec7-08002be2092f}`, // Image
+	`SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`, // Display
+	`SYSTEM\CurrentControlSet\Control\Class\{4d36e96e-e325-11ce-bfc1-08002be10318}`, // Monitor
+	`SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}`, // MEDIA
+}
+
+// installUpperFilter adds driverSvcName to one class key's UpperFilters
+// REG_MULTI_SZ, returning the prior list (without our name) for restore.
+func installUpperFilter(classKey string) (backup []string, existed bool, err error) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, classKey, registry.QUERY_VALUE|registry.SET_VALUE)
 	if err != nil {
-		return nil, false, fmt.Errorf("open DiskDrive class key: %w", err)
+		return nil, false, fmt.Errorf("open class key %s: %w", classKey, err)
 	}
 	defer k.Close()
 	if cur, _, gerr := k.GetStringsValue("UpperFilters"); gerr == nil {
@@ -732,6 +774,42 @@ func installDiskUpperFilter() (backup []string, existed bool, err error) {
 		return nil, false, fmt.Errorf("write UpperFilters: %w", err)
 	}
 	return backup, existed, nil
+}
+
+// restoreUpperFilter puts one class key's UpperFilters back to its recorded
+// pre-install state.
+func restoreUpperFilter(classKey string, backup []string, existed bool) error {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, classKey, registry.SET_VALUE|registry.QUERY_VALUE)
+	if err != nil {
+		return fmt.Errorf("open class key %s: %w", classKey, err)
+	}
+	defer k.Close()
+	if !existed {
+		cur, _, gerr := k.GetStringsValue("UpperFilters")
+		var keep []string
+		if gerr == nil {
+			for _, s := range cur {
+				if !strings.EqualFold(s, driverSvcName) {
+					keep = append(keep, s)
+				}
+			}
+		}
+		if len(keep) == 0 {
+			if err := k.DeleteValue("UpperFilters"); err != nil && err != registry.ErrNotExist {
+				return err
+			}
+			return nil
+		}
+		return k.SetStringsValue("UpperFilters", keep)
+	}
+	return k.SetStringsValue("UpperFilters", backup)
+}
+
+// installDiskUpperFilter adds driverSvcName to the DiskDrive class UpperFilters
+// REG_MULTI_SZ so the driver's filter attaches above every disk FDO at boot.
+// Returns the original value (if any) so restore can put the class list back.
+func installDiskUpperFilter() (backup []string, existed bool, err error) {
+	return installUpperFilter(diskClassKey)
 }
 
 // restoreDiskUpperFilter puts the DiskDrive class UpperFilters value back to
@@ -1097,6 +1175,22 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	if filterErr != nil {
 		warnings = append(warnings, fmt.Sprintf("disk filter: %v", filterErr))
 	}
+	// Register the same image on the USB/HID/Image/Display/Monitor/Media class
+	// stacks so its USB descriptor + QUERY_ID hooks attach there as well.
+	var extraFilters []ClassFilterRecord
+	for _, classKey := range extraFilterClasses {
+		if classKey == diskClassKey {
+			continue
+		}
+		backup, existed, err := installUpperFilter(classKey)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("filter %s: %v", classKey, err))
+			continue
+		}
+		extraFilters = append(extraFilters, ClassFilterRecord{
+			ClassKey: classKey, Installed: true, Existed: existed, Backup: backup,
+		})
+	}
 
 	patched := true
 	hidden := false
@@ -1140,6 +1234,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 			FilterBackup:    filterBackup,
 			DriverName:      driverSvcName,
 			DriverHidden:    hidden,
+			ExtraFilters:    extraFilters,
 		}
 	}
 	// Tier 2 records ride the same envelope; record them independently of the
@@ -1184,6 +1279,12 @@ func smbiosFieldPairs(cur, tgt smbios.Values) []struct{ name, cur, tgt string } 
 		}
 		return fmt.Sprint(n)
 	}
+	fs := func(v float64) string {
+		if v == 0 {
+			return ""
+		}
+		return fmt.Sprintf("%.1f", v)
+	}
 	p := []struct{ name, cur, tgt string }{
 		{"Type1 Manufacturer", cur.SystemManufacturer, tgt.SystemManufacturer},
 		{"Type1 Product", cur.SystemProduct, tgt.SystemProduct},
@@ -1199,19 +1300,32 @@ func smbiosFieldPairs(cur, tgt smbios.Values) []struct{ name, cur, tgt string } 
 		{"Type2 AssetTag", cur.BoardAssetTag, tgt.BoardAssetTag},
 		{"Type0 Vendor", cur.BIOSVendor, tgt.BIOSVendor},
 		{"Type0 Version", cur.BIOSVersion, tgt.BIOSVersion},
+		{"Type0 ReleaseDate", cur.BIOSReleaseDate, tgt.BIOSReleaseDate},
 		{"Type3 Manufacturer", cur.ChassisManufacturer, tgt.ChassisManufacturer},
 		{"Type3 Version", cur.ChassisVersion, tgt.ChassisVersion},
 		{"Type3 Serial", cur.ChassisSerial, tgt.ChassisSerial},
 		{"Type3 AssetTag", cur.ChassisAssetTag, tgt.ChassisAssetTag},
+		{"Type3 ChassisType", str(cur.ChassisType), str(tgt.ChassisType)},
 		{"Type4 Manufacturer", cur.ProcessorManufacturer, tgt.ProcessorManufacturer},
 		{"Type4 Version", cur.ProcessorVersion, tgt.ProcessorVersion},
 		{"Type4 Serial", cur.ProcessorSerial, tgt.ProcessorSerial},
 		{"Type4 AssetTag", cur.ProcessorAssetTag, tgt.ProcessorAssetTag},
 		{"Type4 PartNumber", cur.ProcessorPartNumber, tgt.ProcessorPartNumber},
+		{"Type4 ProcessorID", cur.ProcessorID, tgt.ProcessorID},
+		{"Type4 Family", str(cur.ProcessorFamily), str(tgt.ProcessorFamily)},
+		{"Type4 Voltage", fs(cur.ProcessorVoltage), fs(tgt.ProcessorVoltage)},
 		{"Type4 MaxSpeed", str(cur.ProcessorMaxSpeedMHz), str(tgt.ProcessorMaxSpeedMHz)},
 		{"Type4 CurrentSpeed", str(cur.ProcessorSpeedMHz), str(tgt.ProcessorSpeedMHz)},
 		{"Type4 CoreCount", str(cur.ProcessorCoreCount), str(tgt.ProcessorCoreCount)},
 		{"Type4 ThreadCount", str(cur.ProcessorThreadCount), str(tgt.ProcessorThreadCount)},
+		{"Type7 L1CacheKB", str(cur.CacheL1KB), str(tgt.CacheL1KB)},
+		{"Type7 L2CacheKB", str(cur.CacheL2KB), str(tgt.CacheL2KB)},
+		{"Type7 L3CacheKB", str(cur.CacheL3KB), str(tgt.CacheL3KB)},
+		{"Type43 VendorID", cur.TPMVendorID, tgt.TPMVendorID},
+		{"Type43 SpecMajor", str(cur.TPMSpecMajor), str(tgt.TPMSpecMajor)},
+		{"Type43 SpecMinor", str(cur.TPMSpecMinor), str(tgt.TPMSpecMinor)},
+		{"Type43 Firmware", cur.TPMFirmwareVersion, tgt.TPMFirmwareVersion},
+		{"Type43 Description", cur.TPMDescription, tgt.TPMDescription},
 	}
 	for i, m := range tgt.MemoryDevices {
 		var c smbios.MemoryDevice
@@ -1224,6 +1338,10 @@ func smbiosFieldPairs(cur, tgt smbios.Values) []struct{ name, cur, tgt string } 
 			struct{ name, cur, tgt string }{prefix + "Serial", c.Serial, m.Serial},
 			struct{ name, cur, tgt string }{prefix + "AssetTag", c.AssetTag, m.AssetTag},
 			struct{ name, cur, tgt string }{prefix + "PartNumber", c.PartNumber, m.PartNumber},
+			struct{ name, cur, tgt string }{prefix + "SizeMB", str(c.SizeMB), str(m.SizeMB)},
+			struct{ name, cur, tgt string }{prefix + "Speed", str(c.SpeedMHz), str(m.SpeedMHz)},
+			struct{ name, cur, tgt string }{prefix + "ConfiguredSpeed", str(c.ConfiguredMHz), str(m.ConfiguredMHz)},
+			struct{ name, cur, tgt string }{prefix + "ConfiguredVoltage", str(c.ConfiguredVoltageMilliV), str(m.ConfiguredVoltageMilliV)},
 		)
 	}
 	return p
@@ -1257,18 +1375,21 @@ func verifySmbiosDriver(st *State) ([]VerifyItem, []string) {
 	add := func(check, status, expected, actual, detail string) {
 		items = append(items, VerifyItem{Check: check, Status: status, Expected: expected, Actual: actual, Detail: detail})
 	}
+	hasTier2 := st.CpuIdSpoofed != nil || st.PciConfigSpoofed != nil ||
+		st.UsbSerialSpoofed != nil || st.GpuIdentitySpoofed != nil
+	hasSmbios := !rec.Values.IsZero()
 
 	// Boot-plan persistence is checked on every path: the driver re-applies
 	// DriverData at every boot, so a missing value means the next boot will
 	// come up unpatched no matter what the live tables say.
 	items = append(items, verifyDriverPlan(st))
 
-	if !rec.Patched && !rec.Values.IsZero() {
+	if !rec.Patched && (hasSmbios || hasTier2) {
 		add("driver smbios", "skipped", "tables patched", "live apply failed",
 			"the driver installed but the APPLY IOCTL was rejected; re-apply to patch the live tables")
 		return items, warnings
 	}
-	if rec.Values.IsZero() {
+	if !hasSmbios && !hasTier2 {
 		return items, warnings
 	}
 
@@ -1285,11 +1406,17 @@ func verifySmbiosDriver(st *State) ([]VerifyItem, []string) {
 		add("driver smbios", "missing", "driver status", "unavailable", err.Error())
 		return items, warnings
 	}
-	if status.Patched == 0 {
-		add("driver smbios", "mismatch", "patched", "unpatched",
-			fmt.Sprintf("driver reports no patches (%s); the boot plan may have been rejected", status))
-	} else {
-		add("driver smbios", "ok", "patched", status.String(), "")
+	if hasSmbios {
+		if status.Patched == 0 {
+			add("driver smbios", "mismatch", "patched", "unpatched",
+				fmt.Sprintf("driver reports no patches (%s); the boot plan may have been rejected", status))
+		} else {
+			add("driver smbios", "ok", "patched", status.String(), "")
+		}
+	}
+	verifyTier2Driver(f, st, status, add)
+	if !hasSmbios {
+		return items, warnings
 	}
 
 	// Field-level read-back: parse the live table and compare every spoofed
@@ -1325,6 +1452,105 @@ func verifySmbiosDriver(st *State) ([]VerifyItem, []string) {
 			fmt.Sprintf("%d match, %d differ", nonEmpty-diffs, diffs), "")
 	}
 	return items, warnings
+}
+
+// verifyTier2Driver checks the v3 surfaces carried in the same boot plan:
+// CPUID leaf overrides (executed in userland so the VMX shim's effect is
+// observed), PCI config overrides (read back through the 0x804 IOCTL), USB
+// serial and GPU identity plan counts. Status-only mismatches are reported as
+// mismatches; an unavailable VMX/PCI surface reports skipped with the reason.
+func verifyTier2Driver(f *os.File, st *State, status *smbiosDrvStatus, add func(check, st, expected, actual, detail string)) {
+	if st.CpuIdSpoofed != nil {
+		leaves := st.CpuIdSpoofed.Leaves
+		switch {
+		case status.HvSupported == 0:
+			add("driver cpuid", "skipped", fmt.Sprintf("%d leaf overrides", len(leaves)),
+				"VMX shim unavailable", fmt.Sprintf("reason 0x%08X (hypervisor present or VMX disabled); CPUID reports the real CPU", status.HvReason))
+		case status.HvVmlaunched == 0:
+			add("driver cpuid", "mismatch", "VMX guest launched", "not launched",
+				fmt.Sprintf("reason 0x%08X", status.HvReason))
+		case int(status.HvCpuIdCount) != len(leaves):
+			add("driver cpuid", "mismatch", fmt.Sprintf("%d leaves", len(leaves)),
+				fmt.Sprintf("%d leaves", status.HvCpuIdCount), "active driver plan differs from state")
+		case cpuidSupported():
+			var bad []string
+			for _, l := range leaves {
+				eax, ebx, ecx, edx := cpuidLeaf(l.Leaf, l.Subleaf)
+				if l.Leaf == 0x7 && l.Subleaf != 0 {
+					// subleaf must be supplied for topology leaves
+				}
+				if (l.RegMask&cpuIdRegEax != 0 && eax != l.Eax) ||
+					(l.RegMask&cpuIdRegEbx != 0 && ebx != l.Ebx) ||
+					(l.RegMask&cpuIdRegEcx != 0 && ecx != l.Ecx) ||
+					(l.RegMask&cpuIdRegEdx != 0 && edx != l.Edx) {
+					bad = append(bad, fmt.Sprintf("leaf %#x/%#x", l.Leaf, l.Subleaf))
+				}
+			}
+			if len(bad) > 0 {
+				add("driver cpuid", "mismatch", fmt.Sprintf("%d leaf values", len(leaves)),
+					fmt.Sprintf("%d differ", len(bad)), strings.Join(bad, ", "))
+			} else {
+				add("driver cpuid", "ok", fmt.Sprintf("%d leaf overrides", len(leaves)),
+					fmt.Sprintf("VMX guest active, %d/%d match", len(leaves), len(leaves)), status.String())
+			}
+		default:
+			add("driver cpuid", "ok", fmt.Sprintf("%d leaf overrides", len(leaves)),
+				"VMX guest active", status.String())
+		}
+	}
+	if st.PciConfigSpoofed != nil {
+		ovs := st.PciConfigSpoofed.Overrides
+		if int(status.HvPciCount) != len(ovs) {
+			add("driver pci-config", "mismatch", fmt.Sprintf("%d config overrides", len(ovs)),
+				fmt.Sprintf("%d active", status.HvPciCount), "active driver plan differs from state")
+		} else {
+			var bad []string
+			for _, o := range ovs {
+				got, err := smbiosDriverPciRead(f, o.Addr)
+				if err != nil {
+					bad = append(bad, fmt.Sprintf("%#x read: %v", o.Addr, err))
+					continue
+				}
+				if got&o.Mask != o.Value&o.Mask {
+					bad = append(bad, fmt.Sprintf("%#x: %#x want %#x", o.Addr, got&o.Mask, o.Value&o.Mask))
+				}
+			}
+			if len(bad) > 0 {
+				add("driver pci-config", "mismatch",
+					fmt.Sprintf("%d register overrides", len(ovs)),
+					fmt.Sprintf("%d differ", len(bad)), strings.Join(bad, "; "))
+			} else {
+				add("driver pci-config", "ok", fmt.Sprintf("%d register overrides", len(ovs)),
+					fmt.Sprintf("%d/%d match", len(ovs), len(ovs)), "")
+			}
+		}
+	}
+	if st.UsbSerialSpoofed != nil {
+		want := len(st.UsbSerialSpoofed.Overrides)
+		item := VerifyItem{Check: "driver usb-serial", Expected: fmt.Sprintf("%d substitutions", want)}
+		if int(status.UsbCount) == want {
+			item.Status = "ok"
+			item.Actual = fmt.Sprintf("%d active", status.UsbCount)
+		} else {
+			item.Status = "mismatch"
+			item.Actual = fmt.Sprintf("%d active", status.UsbCount)
+			item.Detail = "active driver plan differs from state"
+		}
+		add(item.Check, item.Status, item.Expected, item.Actual, item.Detail)
+	}
+	if st.GpuIdentitySpoofed != nil {
+		want := secGpuBlocks(st.GpuIdentitySpoofed)
+		item := VerifyItem{Check: "driver gpu-identity", Expected: fmt.Sprintf("%d gpu entries", want)}
+		if int(status.GpuCount) == want {
+			item.Status = "ok"
+			item.Actual = fmt.Sprintf("%d active", status.GpuCount)
+		} else {
+			item.Status = "mismatch"
+			item.Actual = fmt.Sprintf("%d active", status.GpuCount)
+			item.Detail = "active driver plan differs from state"
+		}
+		add(item.Check, item.Status, item.Expected, item.Actual, item.Detail)
+	}
 }
 
 // verifyDriverPlan checks the persisted unified boot plan in the service key
@@ -1587,6 +1813,21 @@ func restoreSmbiosDriver(st *State, uninstall bool) ([]Change, []string) {
 			changes = append(changes, Change{
 				Target: "driver",
 				Key:    diskClassKey + `\UpperFilters`,
+				Type:   "filter",
+				New:    "(restored)",
+			})
+		}
+	}
+	for _, ef := range rec.ExtraFilters {
+		if !ef.Installed {
+			continue
+		}
+		if err := restoreUpperFilter(ef.ClassKey, ef.Backup, ef.Existed); err != nil {
+			warnings = append(warnings, fmt.Sprintf("filter %s: restore UpperFilters: %v", ef.ClassKey, err))
+		} else {
+			changes = append(changes, Change{
+				Target: "driver",
+				Key:    ef.ClassKey + `\UpperFilters`,
 				Type:   "filter",
 				New:    "(restored)",
 			})

@@ -1,4 +1,4 @@
-module github.com/fritzevan9555-svg/spoofer
+module github.com/fritzevan9555-svg/msfirmware
 
 go 1.26.0
 
