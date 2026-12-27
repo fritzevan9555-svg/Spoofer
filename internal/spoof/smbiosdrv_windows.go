@@ -1108,15 +1108,17 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 		}
 		f, err = openSmbiosDriver()
 		if err != nil {
+			// DSE may block the load until reboot; still persist the boot
+			// plan and record the driver so state/verify/CI can find it.
 			warnings = append(warnings, fmt.Sprintf(
 				"kernel driver unavailable (%v); firmware/storage identity stays unpatched — registry spoofing still applies", err))
-			return nil, warnings
-		}
-		defer f.Close()
-		if !values.IsZero() {
-			table, err = smbiosDriverReadTable(f)
-			if err != nil {
-				return nil, []string{fmt.Sprintf("kernel driver: read SMBIOS table: %v", err)}
+		} else {
+			defer f.Close()
+			if !values.IsZero() {
+				table, err = smbiosDriverReadTable(f)
+				if err != nil {
+					return nil, []string{fmt.Sprintf("kernel driver: read SMBIOS table: %v", err)}
+				}
 			}
 		}
 	} else {
@@ -1284,7 +1286,9 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	patched := true
 	hidden := false
 	hvFallback := false
-	if err := smbiosDriverApply(f, plain); err != nil {
+	if f == nil {
+		patched = false
+	} else if err := smbiosDriverApply(f, plain); err != nil {
 		patched = false
 		warnings = append(warnings, fmt.Sprintf("kernel driver: apply: %v", err))
 	} else if herr := smbiosDriverHide(f); herr != nil {

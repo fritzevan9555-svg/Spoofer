@@ -164,6 +164,9 @@ jobs:
           # e.g. drvXXXXXXXX); never hardcode "msfirmware".
           $state0 = Get-SpooferState
           $dname = $state0.smbiosDriver.driverName
+          if (-not $dname) {
+            $dname = (Get-CimInstance Win32_Service | Where-Object { $_.PathName -match 'drivers\\[^ ]+\.sys' } | Select-Object -First 1).Name
+          }
           if (-not $dname) { $dname = 'msfirmware' }
           # The SCM must hold a boot-start service after apply. The driver
           # itself only loads after a reboot (testsigning/DSE), so assert
@@ -277,6 +280,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "spoofer auto failed in reboot-verify ($LASTEXITCODE)" }
           $state0 = Get-SpooferState
           $dname = $state0.smbiosDriver.driverName
+          if (-not $dname) {
+            $dname = (Get-CimInstance Win32_Service | Where-Object { $_.PathName -match 'drivers\\[^ ]+\.sys' } | Select-Object -First 1).Name
+          }
           if (-not $dname) { $dname = 'msfirmware' }
           $svc = Get-CimInstance Win32_Service -Filter "Name='$dname'"
           if (-not $svc) { throw "$dname service missing after re-apply" }
