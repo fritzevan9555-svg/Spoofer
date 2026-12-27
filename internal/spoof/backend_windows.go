@@ -170,6 +170,8 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	// the prefetcher from recreating them on the next run.
 	warnings = append(warnings, purgePrefetch()...)
 	warnings = append(warnings, purgeAppCompatCache()...)
+	warnings = append(warnings, purgeUserAssist()...)
+	warnings = append(warnings, purgeSRUDB()...)
 	warnings = append(warnings, purgeSetupAPILogs()...)
 	broadcastEnvChange()
 	return changes, warnings, nil
@@ -1442,7 +1444,24 @@ func setRegistryChange(c Change, st *State) error {
 			}
 		}
 	}
-	return writeTypedValue(k, valueName, c.Type, c.New)
+	if err := writeTypedValue(k, valueName, c.Type, c.New); err != nil {
+		return err
+	}
+	// Vanguard reads ControlSet001 too; mirror every CurrentControlSet
+	// write there (best-effort: the backup set may not exist).
+	if m, ok := controlSet001Path(c.Key); ok {
+		_ = writeRegistryValue(m, c.Type, c.New)
+	}
+	return nil
+}
+
+// controlSet001Path maps a HKLM\SYSTEM\CurrentControlSet\... path to its
+// ControlSet001 twin. Returns ok=false for paths outside CurrentControlSet.
+func controlSet001Path(full string) (string, bool) {
+	if !strings.Contains(full, `\CurrentControlSet\`) {
+		return "", false
+	}
+	return strings.Replace(full, `\CurrentControlSet\`, `\ControlSet001\`, 1), true
 }
 
 // patchRegistryBinary reads the BINARY value at fullPath, transforms it with
@@ -1541,7 +1560,13 @@ func writeRegistryValue(fullPath, kind, value string) error {
 		return err
 	}
 	defer k.Close()
-	return writeTypedValue(k, valueName, kind, value)
+	if err := writeTypedValue(k, valueName, kind, value); err != nil {
+		return err
+	}
+	if m, ok := controlSet001Path(fullPath); ok {
+		_ = writeRegistryValue(m, kind, value)
+	}
+	return nil
 }
 
 func splitBackup(s string) (string, string) {
@@ -1610,6 +1635,9 @@ func deleteRegistryValue(fullPath string) error {
 	defer k.Close()
 	if err := k.DeleteValue(valueName); err != nil && err != registry.ErrNotExist {
 		return err
+	}
+	if m, ok := controlSet001Path(fullPath); ok {
+		_ = deleteRegistryValue(m)
 	}
 	return nil
 }

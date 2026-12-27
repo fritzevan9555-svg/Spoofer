@@ -548,7 +548,7 @@ func planPhysArray(st *Structure, maxMB uint32, plan *Plan) []Patch {
 // planIPMI patches the Type 38 I2C slave address and interface type.
 func planIPMI(st *Structure, addr, iface int, plan *Plan) []Patch {
 	var out []Patch
-	if 6 > len(st.Formatted) {
+	if len(st.Formatted) < 6 {
 		return out
 	}
 	if addr > 0 && st.Formatted[4] != byte(addr) {
