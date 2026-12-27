@@ -925,8 +925,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     DriverObject->DriverUnload = SmbiosUnload;
 
     DrvExt = (PDRIVER_EXTENSION_X64)DriverObject->DriverExtension;
-    /* BISECT: AddDevice off. */
-    /* if (DrvExt) DrvExt->AddDevice = SpoofFilterAddDevice; */
+    if (DrvExt) DrvExt->AddDevice = SpoofFilterAddDevice;
 
     Status = IoCreateSymbolicLink(&g_LinkName, &g_DeviceName);
     if (Status != STATUS_SUCCESS) {
@@ -936,8 +935,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     g_DeviceObject = DeviceObject;
 
     {
-        /* BISECT: ScanSmbios off. */
-        NTSTATUS ScanStatus = STATUS_SUCCESS; /* ScanSmbios(Ext); */
+        NTSTATUS ScanStatus = ScanSmbios(Ext);
         if (ScanStatus != STATUS_SUCCESS) {
             DbgPrintEx(78, 0, "drv: no SMBIOS table (0x%08X)\n", (unsigned int)ScanStatus);
         }
@@ -951,18 +949,15 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
         {
             WCHAR PlanNameBuf[64];
             PWSTR PlanName = SPOOF_PLAN_VALUE;
-            /* BISECT: registry read off. */
-            /* if (ReadPlanName(RegistryPath, PlanNameBuf, 64) == STATUS_SUCCESS) PlanName = PlanNameBuf; */
-            Status = STATUS_OBJECT_NAME_NOT_FOUND; /* ReadRegistryBinary(RegistryPath, PlanName, &RawBuf, &RawData, &RawSize); */
+            if (ReadPlanName(RegistryPath, PlanNameBuf, 64) == STATUS_SUCCESS) PlanName = PlanNameBuf;
+            Status = ReadRegistryBinary(RegistryPath, PlanName, &RawBuf, &RawData, &RawSize);
         }
         if (Status == STATUS_SUCCESS) {
             ULONG k;
             for (k = 0; k < RawSize; k++) {
                 RawData[k] ^= (UCHAR)(0x5A + (UCHAR)(k * 13));
             }
-            /* BISECT: ApplyUnifiedPlan off. */
-            /* Status = ApplyUnifiedPlan(Ext, RawData, RawSize); */
-            Status = STATUS_SUCCESS;
+            Status = ApplyUnifiedPlan(Ext, RawData, RawSize);
             DbgPrintEx(78, 0, "drv: boot plan %s (smbios patches=%u)\n",
                 Status == STATUS_SUCCESS ? "applied" : "partial", (unsigned int)Ext->PatchCount);
             ExFreePoolWithTag(RawBuf, SPOOF_DRIVER_TAG);
@@ -973,8 +968,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
 
     /* Start the resident VMX CPUID/PCI-config shim after the boot plan is in
      * place so every subsequent CPUID execution on every CPU sees the plan. */
-    /* BISECT: HvInit only. */
-    /* SpoofHvInit(); */
+    SpoofHvInit();
 
     DbgPrintEx(78, 0, "drv: loaded v%u (table=%p len=%u patched=%u hv=%u/%u cpuid=%u pci=%u)\n",
         (unsigned int)SPOOF_DRIVER_VERSION, (void *)Ext->TableBase,
