@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +46,8 @@ var (
 	driverSvcKey    = `SYSTEM\CurrentControlSet\Services\msfirmware`
 	driverSysRel    = `System32\drivers\msfirmware.sys`
 	driverImagePath = `\SystemRoot\` + driverSysRel
+	// driverTag is randomized per install in setDriverName (Tag=1 is a tell).
+	driverTag = 1
 )
 
 // setDriverName installs a per-install driver identity (service name,
@@ -59,13 +62,16 @@ func setDriverName(name string) {
 	driverSysRel = `System32\drivers\` + name + `.sys`
 	driverImagePath = `\SystemRoot\` + driverSysRel
 	driverPlanVal = planNameForDriverName(name)
+	// Randomize the SCM Tag (1-250) per install: Tag=1 is a tell.
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("spoofer-tag\x00" + name))
+	driverTag = int(h.Sum64()%250) + 1
 }
 
 const (
 	// driverGroup/Tag place the driver early in boot so its SMBIOS patch and
 	// filter attachment are in place before late-starting anti-cheat drivers.
 	driverGroup = "Boot Bus Extender"
-	driverTag   = 1
 	// driverCertSubject is deliberately boring (no "Spoofer") so a signature
 	// glance does not advertise the tool.
 	driverCertSubject = "Microsoft Windows Hardware Compatibility Publisher"
@@ -437,7 +443,7 @@ func writeServiceKey() error {
 		{name: "Type", kind: registry.DWORD, dword: 1}, // SERVICE_KERNEL_DRIVER
 		{name: "ErrorControl", kind: registry.DWORD, dword: 1},
 		{name: "Start", kind: registry.DWORD, dword: 0}, // SERVICE_BOOT_START
-		{name: "Tag", kind: registry.DWORD, dword: driverTag},
+		{name: "Tag", kind: registry.DWORD, dword: uint32(driverTag)},
 		// Boring Microsoft-style strings: the service key is enumerated at
 		// boot, and anything with "Spoofer" in it would advertise the whole
 		// operation in one glance.

@@ -62,9 +62,10 @@ type Values struct {
 	BoardSerial       string
 	BoardAssetTag     string
 	// Type 0 (BIOS)
-	BIOSVendor      string
-	BIOSVersion     string
-	BIOSReleaseDate string
+	BIOSVendor       string
+	BIOSVersion      string
+	BIOSReleaseDate  string
+	BIOSROMSizeUnits int // Type 0 byte 5, 64 KiB units; 0 leaves untouched
 	// Type 3 (Chassis)
 	ChassisManufacturer string
 	ChassisVersion      string
@@ -112,7 +113,7 @@ func (v Values) IsZero() bool {
 		v.SystemVersion == "" && v.SystemSerial == "" && v.SystemSKU == "" &&
 		v.SystemFamily == "" && v.BoardManufacturer == "" && v.BoardProduct == "" &&
 		v.BoardVersion == "" && v.BoardSerial == "" && v.BoardAssetTag == "" &&
-		v.BIOSVendor == "" && v.BIOSVersion == "" && v.BIOSReleaseDate == "" &&
+		v.BIOSVendor == "" && v.BIOSVersion == "" && v.BIOSReleaseDate == "" && v.BIOSROMSizeUnits == 0 &&
 		v.ChassisManufacturer == "" && v.ChassisVersion == "" &&
 		v.ChassisSerial == "" && v.ChassisAssetTag == "" && v.ChassisType == 0 &&
 		v.ProcessorManufacturer == "" && v.ProcessorVersion == "" &&
@@ -357,6 +358,14 @@ func planBIOS(st *Structure, v Values, plan *Plan) []Patch {
 	addStr(&out, st, biosVendor, v.BIOSVendor, "Type0 Vendor", plan)
 	addStr(&out, st, biosVersion, v.BIOSVersion, "Type0 Version", plan)
 	addStr(&out, st, biosReleaseDate, v.BIOSReleaseDate, "Type0 ReleaseDate", plan)
+	if v.BIOSROMSizeUnits > 0 && 5 < len(st.Formatted) && st.Formatted[5] != byte(v.BIOSROMSizeUnits) {
+		out = append(out, Patch{
+			Offset:      st.Offset + 5,
+			OldBytes:    []byte{st.Formatted[5]},
+			NewBytes:    []byte{byte(v.BIOSROMSizeUnits)},
+			Description: "Type0 ROMSize",
+		})
+	}
 	return out
 }
 

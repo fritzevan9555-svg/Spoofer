@@ -165,9 +165,10 @@ func smbiosValues(r *model.Report) smbios.Values {
 		BoardSerial:       r.Motherboard.Serial,
 		BoardAssetTag:     r.Motherboard.AssetTag,
 		// Type 0 (BIOS)
-		BIOSVendor:      r.BIOS.Vendor,
-		BIOSVersion:     r.BIOS.Version,
-		BIOSReleaseDate: r.BIOS.Date,
+		BIOSVendor:       r.BIOS.Vendor,
+		BIOSVersion:      r.BIOS.Version,
+		BIOSReleaseDate:  r.BIOS.Date,
+		BIOSROMSizeUnits: 16, // 1 MiB ROM, a common real value
 		// Type 3 (Chassis): the enclosure shares the board identity in
 		// OEM machines; its serial tracks the system serial (Type 1) as
 		// Win32_SystemEnclosure.SerialNumber expects.
