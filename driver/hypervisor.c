@@ -234,19 +234,23 @@ static FORCE_INLINE USHORT HvReadSeg(ULONG Which) {
     return v;
 }
 
+/* VMX instructions set CF=1 on failure and do NOT modify ZF, so the
+ * result must be captured with setc (CF only). setna also tests ZF, which
+ * is stale, making every helper a coin flip (a bad HvVmRead returns 0 and
+ * the exit loop never advances RIP -> boot hang). */
 static FORCE_INLINE UCHAR HvVmxOn(ULONG64 Phys) {
     UCHAR fail;
-    __asm__ volatile("vmxon %1\n\t" "setna %0" : "=qm"(fail) : "m"(Phys) : "cc", "memory");
+    __asm__ volatile("vmxon %1\n\t" "setc %0" : "=qm"(fail) : "m"(Phys) : "cc", "memory");
     return fail;
 }
 static FORCE_INLINE UCHAR HvVmClear(ULONG64 Phys) {
     UCHAR fail;
-    __asm__ volatile("vmclear %1\n\t" "setna %0" : "=qm"(fail) : "m"(Phys) : "cc", "memory");
+    __asm__ volatile("vmclear %1\n\t" "setc %0" : "=qm"(fail) : "m"(Phys) : "cc", "memory");
     return fail;
 }
 static FORCE_INLINE UCHAR HvVmPtrLd(ULONG64 Phys) {
     UCHAR fail;
-    __asm__ volatile("vmptrld %1\n\t" "setna %0" : "=qm"(fail) : "m"(Phys) : "cc", "memory");
+    __asm__ volatile("vmptrld %1\n\t" "setc %0" : "=qm"(fail) : "m"(Phys) : "cc", "memory");
     return fail;
 }
 static FORCE_INLINE VOID HvVmxOff(VOID) {
@@ -254,14 +258,14 @@ static FORCE_INLINE VOID HvVmxOff(VOID) {
 }
 static FORCE_INLINE UCHAR HvVmWrite(ULONG Field, ULONG64 Val) {
     UCHAR fail;
-    __asm__ volatile("vmwrite %2, %1\n\t" "setna %0"
+    __asm__ volatile("vmwrite %2, %1\n\t" "setc %0"
         : "=qm"(fail) : "r"((ULONG64)Field), "r"(Val) : "cc", "memory");
     return fail;
 }
 static FORCE_INLINE ULONG64 HvVmRead(ULONG Field) {
     ULONG64 val = 0;
     UCHAR fail = 1;
-    __asm__ volatile("vmread %2, %1\n\t" "setna %0"
+    __asm__ volatile("vmread %2, %1\n\t" "setc %0"
         : "=qm"(fail), "=r"(val) : "r"((ULONG64)Field) : "cc", "memory");
     return fail ? 0 : val;
 }
