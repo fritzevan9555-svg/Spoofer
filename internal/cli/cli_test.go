@@ -28,7 +28,7 @@ func TestNoArgsShowsUsage(t *testing.T) {
 
 func TestVersion(t *testing.T) {
 	code, out, _ := runCLI(t, "version")
-	if code != 0 || !strings.Contains(out, "Spoofer") {
+	if code != 0 || !strings.Contains(out, "msfirmware") {
 		t.Errorf("version failed: code=%d out=%q", code, out)
 	}
 }
