@@ -193,6 +193,8 @@ func smbiosValues(r *model.Report) smbios.Values {
 		CacheL2KB:             int(r.CPU.L2CacheKB + 0.5),
 		CacheL3KB:             int(r.CPU.L3CacheKB + 0.5),
 	}
+	// Type 32: report a normal boot status.
+	v.BootStatus = 1
 	// Type 9 (System Slot): generate up to 8 generic designations; the
 	// planner consumes them in table order and ignores extras.
 	v.SystemSlotDesignations = make([]string, 8)

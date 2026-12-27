@@ -94,6 +94,9 @@ type Values struct {
 	// order. Designations are firmware-chosen labels ("PCIEX16_1") that
 	// anti-cheat can fingerprint against the board.
 	SystemSlotDesignations []string
+	// Type 32 (System Boot Information): boot status byte (offset 4).
+	// 0 = leave untouched; 1 = normal boot (most common real value).
+	BootStatus int
 	// Type 43 (TPM Device)
 	TPMVendorID        string // up to 4 ASCII characters, NUL padded on write
 	TPMSpecMajor       int
@@ -120,7 +123,7 @@ func (v Values) IsZero() bool {
 		v.ProcessorSpeedMHz == 0 && v.ProcessorCoreCount == 0 &&
 		v.ProcessorThreadCount == 0 && v.CacheL1KB == 0 && v.CacheL2KB == 0 &&
 		v.CacheL3KB == 0 && len(v.MemoryDevices) == 0 &&
-		len(v.SystemSlotDesignations) == 0 &&
+		len(v.SystemSlotDesignations) == 0 && v.BootStatus == 0 &&
 		v.TPMVendorID == "" && v.TPMSpecMajor == 0 && v.TPMSpecMinor == 0 &&
 		v.TPMFirmwareVersion == "" && v.TPMDescription == ""
 }
@@ -173,6 +176,8 @@ func PlanPatches(table []byte, v Values) (*Plan, error) {
 			deltas = planProcessor(st, v, plan)
 		case TypeCache:
 			deltas = planCache(st, v, plan)
+		case TypeBootInfo:
+			deltas = planBootInfo(st, v.BootStatus, plan)
 		case TypeSystemSlot:
 			if slotIdx < len(v.SystemSlotDesignations) {
 				deltas = planSystemSlot(st, v.SystemSlotDesignations[slotIdx], slotIdx, plan)
@@ -475,6 +480,25 @@ func planProcessor(st *Structure, v Values, plan *Plan) []Patch {
 func planSystemSlot(st *Structure, designation string, idx int, plan *Plan) []Patch {
 	var out []Patch
 	addStr(&out, st, 4, designation, fmt.Sprintf("Type9[%d] Designation", idx), plan)
+	return out
+}
+
+// planBootInfo patches the Type 32 boot status byte (offset 4) to a normal
+// boot, hiding firmware/ACPI debug boot markers left by anti-cheat tools.
+func planBootInfo(st *Structure, status int, plan *Plan) []Patch {
+	var out []Patch
+	if status <= 0 || 4 >= len(st.Formatted) {
+		return out
+	}
+	if st.Formatted[4] == byte(status) {
+		return out
+	}
+	out = append(out, Patch{
+		Offset:      st.Offset + 4,
+		OldBytes:    []byte{st.Formatted[4]},
+		NewBytes:    []byte{byte(status)},
+		Description: "Type32 BootStatus",
+	})
 	return out
 }
 

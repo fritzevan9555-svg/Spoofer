@@ -28,6 +28,7 @@ const (
 	TypeChassis      = 3   // Chassis / enclosure
 	TypeProcessor    = 4   // Processor Information
 	TypeSystemSlot   = 9   // System Slot (designation strings)
+	TypeBootInfo     = 32  // System Boot Information (boot status byte)
 	TypeCache        = 7   // Cache Information
 	TypeMemoryDevice = 17  // Memory Device (one structure per DIMM)
 	TypeTPMDevice    = 43  // TPM Device
