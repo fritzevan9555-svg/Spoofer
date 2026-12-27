@@ -951,8 +951,9 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
         {
             WCHAR PlanNameBuf[64];
             PWSTR PlanName = SPOOF_PLAN_VALUE;
-            if (ReadPlanName(RegistryPath, PlanNameBuf, 64) == STATUS_SUCCESS) PlanName = PlanNameBuf;
-            Status = ReadRegistryBinary(RegistryPath, PlanName, &RawBuf, &RawData, &RawSize);
+            /* BISECT: registry read off. */
+            /* if (ReadPlanName(RegistryPath, PlanNameBuf, 64) == STATUS_SUCCESS) PlanName = PlanNameBuf; */
+            Status = STATUS_OBJECT_NAME_NOT_FOUND; /* ReadRegistryBinary(RegistryPath, PlanName, &RawBuf, &RawData, &RawSize); */
         }
         if (Status == STATUS_SUCCESS) {
             ULONG k;
