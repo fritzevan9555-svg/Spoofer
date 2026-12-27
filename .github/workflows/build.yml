@@ -229,6 +229,7 @@ jobs:
             Write-Host "$dname.sys scheduled for deletion at next reboot"
           }
           Write-Host "production driver end-to-end: PASS"
+          exit 0
       - name: Re-apply and reboot (boot-plan proof)
         shell: pwsh
         run: |
@@ -299,6 +300,7 @@ jobs:
           $plan = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$dname" -Name $planName -ErrorAction SilentlyContinue
           if (-not $plan.$planName) { throw "boot plan ($planName) missing after re-apply" }
           Write-Host "reboot-verify: PASS (registration + DriverData)"
+          exit 0
 
   build:
     needs: [test-ubuntu, test-windows, test-macos, reboot-verify]
