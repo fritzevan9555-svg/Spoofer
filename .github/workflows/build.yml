@@ -120,7 +120,13 @@ jobs:
         shell: pwsh
         run: |
           go build -o out/drvtest.exe ./cmd/drvtest
-          ./out/drvtest.exe -sys out/spoofdrv-test.sys
+          $p = Start-Process -FilePath ./out/drvtest.exe -ArgumentList @("-sys", "out/spoofdrv-test.sys") -PassThru -NoNewWindow -RedirectStandardOutput out/drvtest.out -RedirectStandardError out/drvtest.err
+          $deadline = (Get-Date).AddMinutes(5)
+          while (-not $p.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 5; Write-Host "... drvtest running" }
+          if (-not $p.HasExited) { $p.Kill(); Get-Content out/drvtest.out, out/drvtest.err; throw "drvtest timed out after 5 min" }
+          Get-Content out/drvtest.out, out/drvtest.err
+          if ($p.ExitCode -ne 0) { throw "drvtest failed ($($p.ExitCode))" }
+          exit 0
 
       # ---- Production msfirmware driver: the exact image the exe embeds ----
       # Same zig pipeline as scripts/builddrv.sh (stub ntoskrnl.dll is already
@@ -154,6 +160,27 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           go build -o out/spoofer.exe .
+          # Timeout-guarded exe invocation: a hung exe (e.g. driver load) must
+          # fail this step with its stdout/stderr visible, not hang the job
+          # until the 15-min timeout loses the log blob.
+          function Invoke-Exe {
+            param([string]$Label, [string[]]$ArgList, [int]$TimeoutSec = 180)
+            Write-Host ">>> $Label start $(Get-Date -Format o)"
+            $p = Start-Process -FilePath ./out/spoofer.exe -ArgumentList $ArgList -PassThru -NoNewWindow -RedirectStandardOutput "out/$Label.out" -RedirectStandardError "out/$Label.err"
+            $deadline = (Get-Date).AddSeconds($TimeoutSec)
+            while (-not $p.HasExited -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Seconds 5
+              Write-Host "... $Label running"
+            }
+            if (-not $p.HasExited) {
+              $p.Kill()
+              Get-Content "out/$Label.out", "out/$Label.err" -ErrorAction SilentlyContinue
+              throw "$Label timed out after ${TimeoutSec}s"
+            }
+            Get-Content "out/$Label.out", "out/$Label.err" -ErrorAction SilentlyContinue
+            if ($p.ExitCode -ne 0) { throw "$Label failed ($($p.ExitCode))" }
+            Write-Host "<<< $Label PASS exit $($p.ExitCode)"
+          }
           function Get-SpooferState {
             # state.json is XOR-obfuscated (byte i ^ (0x5A + i*13)) in ~/.msfirmware.
             $raw = [IO.File]::ReadAllBytes("$env:USERPROFILE\.msfirmware\state.json")
@@ -161,8 +188,7 @@ jobs:
             for ($i = 0; $i -lt $raw.Length; $i++) { $bytes[$i] = [byte]((0x5A + ($i * 13)) % 256 -bxor $raw[$i]) }
             return ([Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json)
           }
-          ./out/spoofer.exe auto --seed 424242
-          if ($LASTEXITCODE -ne 0) { throw "spoofer auto failed ($LASTEXITCODE)" }
+          Invoke-Exe -Label auto -ArgList @("auto", "--seed", "424242")
           # Driver identity is per-install (state.smbiosDriver.driverName,
           # e.g. drvXXXXXXXX); never hardcode "msfirmware".
           $state0 = Get-SpooferState
@@ -182,8 +208,7 @@ jobs:
           if ($startVal -ne 0) { throw "$dname Start registry value after apply: $startVal (want 0 = Boot)" }
           # The exe's own verify pass reads the patched tables back through
           # the driver (status + boot plan + field-level read-back).
-          ./out/spoofer.exe verify
-          if ($LASTEXITCODE -ne 0) { throw "spoofer verify failed ($LASTEXITCODE)" }
+          Invoke-Exe -Label verify -ArgList @("verify")
           # The unified boot plan and the DiskDrive upper-filter registration
           # must exist after apply (storage identity attaches at next boot).
           # Boot plan value name is randomized per driver (PlanName -> value).
@@ -216,8 +241,7 @@ jobs:
             Write-Warning "WMI serial pre-reboot is real hardware (driver not loaded yet): want '$wantSerial', got '$got'"
           }
           # Restore must leave no driver artifact behind.
-          ./out/spoofer.exe restore
-          if ($LASTEXITCODE -ne 0) { throw "spoofer restore failed ($LASTEXITCODE)" }
+          Invoke-Exe -Label restore -ArgList @("restore")
           & sc.exe query $dname *> $null
           if ($LASTEXITCODE -eq 0) { throw "$dname service still present after restore" }
           $uf = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}' -Name UpperFilters).UpperFilters)
@@ -237,12 +261,22 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          ./out/spoofer.exe auto --seed 424242
-          if ($LASTEXITCODE -ne 0) { throw "spoofer auto (reboot leg) failed ($LASTEXITCODE)" }
+          Write-Host ">>> reboot-leg auto start $(Get-Date -Format o)"
+          $p = Start-Process -FilePath ./out/spoofer.exe -ArgumentList @("auto", "--seed", "424242") -PassThru -NoNewWindow -RedirectStandardOutput out/auto-reboot.out -RedirectStandardError out/auto-reboot.err
+          $deadline = (Get-Date).AddSeconds(180)
+          while (-not $p.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 5; Write-Host "... reboot-leg auto running" }
+          if (-not $p.HasExited) { $p.Kill(); Get-Content out/auto-reboot.out, out/auto-reboot.err; throw "reboot-leg auto timed out after 180s" }
+          Get-Content out/auto-reboot.out, out/auto-reboot.err
+          if ($p.ExitCode -ne 0) { throw "spoofer auto (reboot leg) failed ($($p.ExitCode))" }
           # The boot-start driver must re-apply DriverData, attach the
           # UpperFilters and launch the VMX shim after this restart. The
           # reboot-verify job below proves it on the restarted runner.
-          Restart-Computer -Force
+          # shutdown /r /t 0 returns immediately (unlike Restart-Computer,
+          # which waits for the boot and hangs the step if boot stalls).
+          Write-Host ">>> shutdown /r /t 0 $(Get-Date -Format o)"
+          shutdown.exe /r /t 0 /f
+          Start-Sleep -Seconds 15
+          exit 0
       # Keep the exact binaries the loader saw: when a stage fails on the
       # runner, the artifact is the only way to disassemble what actually ran.
       - name: Upload driver artifacts
