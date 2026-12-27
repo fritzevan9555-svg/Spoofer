@@ -139,6 +139,14 @@ func nvRewriteBytes(orig []byte, rng *rand.Rand) []byte {
 }
 
 // TPMNVPlan is the decided set of NV rewrites for one apply.
+// TPMPCRRecord persists one PCR extend: the original digest and the digest
+// extended for the spoofed identity.
+type TPMPCRRecord struct {
+	Index        uint32 `json:"index"`
+	OrigHex      string `json:"origHex"`
+	NewDigestHex string `json:"newDigestHex"`
+}
+
 type TPMNVPlan struct {
 	// Rewrites is the ordered list of indices to rewrite.
 	Rewrites []TPMNVRewrite

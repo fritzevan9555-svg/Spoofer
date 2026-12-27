@@ -27,6 +27,8 @@ const (
 	ccClear               = 0x00000126
 	ccSelfTest            = 0x00000143
 	ccReadPublic          = 0x00000173
+	ccPCRRead             = 0x0000017E
+	ccPCRExtend           = 0x0000017F
 	ccGetRandom           = 0x0000017B
 	ccCreatePrimary       = 0x00000131
 	ccCertify             = 0x00000148
@@ -86,6 +88,7 @@ const (
 const (
 	RhOwner    = 0x40000001
 	RhPlatform = 0x4000000C // TPM_RH_PLATFORM
+	RhEK       = 0x40000006 // TPM_RH_ENDORSEMENT
 	rhEK       = 0x40000006
 	rhNull     = 0x40000007
 	rsPW       = 0x40000009 // password session handle
@@ -507,4 +510,148 @@ func FirmwareVersion(props []TaggedProperty) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("%d.%d.%d.%d", major, minor, build, revision), true
+}
+
+// BuildReadPublic constructs TPM2_ReadPublic(handle) with no sessions.
+func BuildReadPublic(handle uint32) []byte {
+	b := buildHeader(ccReadPublic)
+	b = binary.BigEndian.AppendUint32(b, handle)
+	return finish(b)
+}
+
+// ParsePublicUnique extracts the unique buffer (the public key material for
+// the endorsement key) from a TPM2B_PUBLIC body. The parameters union is
+// walked for RSA (symmetric TPM2B, scheme TPM2B, keyBits u16, exponent u32)
+// and ECC (scheme TPM2B, curveID u16, kdf TPM2B) keys; anything else fails.
+func ParsePublicUnique(body []byte) ([]byte, error) {
+	if len(body) < 2 {
+		return nil, &Error{Msg: "public blob truncated"}
+	}
+	size := int(binary.BigEndian.Uint16(body[0:2]))
+	if size < 10 || 2+size > len(body) {
+		return nil, &Error{Msg: "public size out of range"}
+	}
+	b := body[2 : 2+size]
+	// type(2) nameAlg(2) objectAttributes(4) authPolicy TPM2B
+	if len(b) < 10 {
+		return nil, &Error{Msg: "public header truncated"}
+	}
+	typ := binary.BigEndian.Uint16(b[0:2])
+	off := 8
+	if off+2 > len(b) {
+		return nil, &Error{Msg: "authPolicy truncated"}
+	}
+	off += 2 + int(binary.BigEndian.Uint16(b[off:off+2]))
+	if off >= len(b) {
+		return nil, &Error{Msg: "parameters missing"}
+	}
+	readTPM2B := func() ([]byte, error) {
+		if off+2 > len(b) {
+			return nil, &Error{Msg: "parameter TPM2B truncated"}
+		}
+		n := int(binary.BigEndian.Uint16(b[off : off+2]))
+		if off+2+n > len(b) {
+			return nil, &Error{Msg: "parameter TPM2B out of range"}
+		}
+		v := b[off+2 : off+2+n]
+		off += 2 + n
+		return v, nil
+	}
+	switch typ {
+	case 0x0001: // TPM_ALG_RSA
+		if _, err := readTPM2B(); err != nil {
+			return nil, err
+		} // symmetric
+		if _, err := readTPM2B(); err != nil {
+			return nil, err
+		} // scheme
+		if off+6 > len(b) {
+			return nil, &Error{Msg: "RSA keyBits/exponent truncated"}
+		}
+		off += 6 // keyBits(2) + exponent(4)
+	case 0x0023: // TPM_ALG_ECC
+		if _, err := readTPM2B(); err != nil {
+			return nil, err
+		} // scheme
+		if off+2 > len(b) {
+			return nil, &Error{Msg: "ECC curveID truncated"}
+		}
+		off += 2
+		if _, err := readTPM2B(); err != nil {
+			return nil, err
+		} // kdf
+	default:
+		return nil, &Error{Msg: fmt.Sprintf("unsupported public type 0x%04X", typ)}
+	}
+	if off+2 > len(b) {
+		return nil, &Error{Msg: "unique TPM2B truncated"}
+	}
+	n := int(binary.BigEndian.Uint16(b[off : off+2]))
+	if off+2+n > len(b) {
+		return nil, &Error{Msg: "unique TPM2B out of range"}
+	}
+	out := make([]byte, n)
+	copy(out, b[off+2:off+2+n])
+	return out, nil
+}
+
+// pcrSelection marshals one PCR selection for hash algorithm alg.
+func pcrSelection(alg uint16, index uint32) []byte {
+	b := make([]byte, 0, 8)
+	b = binary.BigEndian.AppendUint32(b, 1) // count
+	b = binary.BigEndian.AppendUint16(b, alg)
+	b = binary.BigEndian.AppendUint16(b, uint16((index>>3)+1)) // size
+	for i := uint32(0); i <= index>>3; i++ {
+		if i == index>>3 {
+			b = append(b, byte(1<<(index%8)))
+		} else {
+			b = append(b, 0)
+		}
+	}
+	return b
+}
+
+// BuildPCRRead constructs TPM2_PCR_Read(selection) for one PCR.
+func BuildPCRRead(index uint32) []byte {
+	b := buildHeader(ccPCRRead)
+	b = append(b, pcrSelection(AlgSHA256, index)...)
+	return finish(b)
+}
+
+// BuildPCRExtend constructs TPM2_PCR_Extend(selection, digest) for one PCR.
+func BuildPCRExtend(index uint32, digest []byte) []byte {
+	b := buildHeader(ccPCRExtend)
+	b = append(b, pcrSelection(AlgSHA256, index)...)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(digest)))
+	b = append(b, digest...)
+	return finish(b)
+}
+
+// ParsePCRRead decodes the PCR_Read response body: TPMS_PCR_SELECTION
+// followed by TPML_DIGEST_VALUES. Returns the first digest.
+func ParsePCRRead(body []byte) ([]byte, error) {
+	if len(body) < 8 {
+		return nil, &Error{Msg: "PCR read truncated"}
+	}
+	off := 4 // count
+	if off+4 > len(body) {
+		return nil, &Error{Msg: "PCR selection truncated"}
+	}
+	selSize := int(binary.BigEndian.Uint16(body[off+2 : off+4]))
+	off += 4 + selSize
+	if off+4 > len(body) {
+		return nil, &Error{Msg: "digest list truncated"}
+	}
+	cnt := int(binary.BigEndian.Uint32(body[off : off+4]))
+	off += 4
+	if cnt < 1 || off+2 > len(body) {
+		return nil, &Error{Msg: "digest list empty"}
+	}
+	n := int(binary.BigEndian.Uint16(body[off : off+2]))
+	if off+2+n > len(body) {
+		return nil, &Error{Msg: "digest out of range"}
+	}
+	out := make([]byte, n)
+	copy(out, body[off+2:off+2+n])
+	return out, nil
 }

@@ -37,7 +37,7 @@ func ensureSystemEnvironmentPrivilege() {
 	}
 	var old uint32
 	_, _, _ = procRtlAdjustPrivilege.Call(
-		uintptr(seSystemEnvironmentPrivilege), 1 /* enable */, 0 /* current thread/process token */,
+		uintptr(seSystemEnvironmentPrivilege), 1 /* enable */, 0, /* current thread/process token */
 		uintptr(unsafe.Pointer(&old)),
 	)
 }
@@ -311,4 +311,103 @@ func verifySecureBootVar(st *State) []VerifyItem {
 	}
 	items = append(items, item)
 	return items
+}
+
+// applyUEFIDbDbx rewrites the hash entries of the db and dbx UEFI variables
+// with random digests, so direct firmware reads (Confirm-SecureBootUEFI and
+// Vanguard's own UEFI reads) see a different allowed/blocked set. Skipped
+// under BitLocker (PCR7) like the SecureBoot variable.
+func applyUEFIDbDbx(r *model.Report, st *State) ([]Change, []string) {
+	var changes []Change
+	var warnings []string
+	if !isUEFIFirmware(r) {
+		return changes, warnings
+	}
+	if len(bitLockerProtectedVolumes()) > 0 {
+		warnings = append(warnings, "BitLocker active: skipped UEFI db/dbx hash rewrites (PCR7)")
+		return changes, warnings
+	}
+	for _, name := range []string{"db", "dbx"} {
+		old, attrs, present, err := readUEFIVariable(name)
+		if err != nil || !present {
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("UEFI variable %s: %v", name, err))
+			}
+			continue
+		}
+		want := planUEFIDbDbx(name, old, r.Identifiers.MachineGUID)
+		if want == nil || equalBytes(want, old) {
+			continue
+		}
+		if err := writeUEFIVariable(name, want, attrs); err != nil {
+			warnings = append(warnings, fmt.Sprintf("UEFI variable %s: %v", name, err))
+			continue
+		}
+		st.UEFIVars = append(st.UEFIVars, UEFIVarRecord{
+			Name: name, OldHex: hex.EncodeToString(old), OldAttrs: attrs,
+			Present: true, NewHex: hex.EncodeToString(want),
+		})
+		changes = append(changes, Change{Target: "uefi", Key: name, Type: "BINARY",
+			Old: fmt.Sprintf("%d bytes", len(old)), New: fmt.Sprintf("%d bytes (hashes rewritten)", len(want))})
+	}
+	return changes, warnings
+}
+
+func dryRunUEFIDbDbx(r *model.Report) ([]Change, []string) {
+	var changes []Change
+	var warnings []string
+	if !isUEFIFirmware(r) || len(bitLockerProtectedVolumes()) > 0 {
+		return changes, warnings
+	}
+	for _, name := range []string{"db", "dbx"} {
+		old, _, present, err := readUEFIVariable(name)
+		if err != nil || !present {
+			continue
+		}
+		if want := planUEFIDbDbx(name, old, r.Identifiers.MachineGUID); want != nil && !equalBytes(want, old) {
+			changes = append(changes, Change{Target: "uefi", Key: name, Type: "BINARY",
+				Old: fmt.Sprintf("%d bytes", len(old)), New: fmt.Sprintf("%d bytes (hashes rewritten)", len(want))})
+		}
+	}
+	return changes, warnings
+}
+
+func restoreUEFIDbDbx(st *State) ([]Change, []string) {
+	var changes []Change
+	var warnings []string
+	for _, rec := range st.UEFIVars {
+		old, derr := hex.DecodeString(rec.OldHex)
+		if derr != nil {
+			warnings = append(warnings, fmt.Sprintf("UEFI %s: bad stored hex", rec.Name))
+			continue
+		}
+		if err := writeUEFIVariable(rec.Name, old, rec.OldAttrs); err != nil {
+			warnings = append(warnings, fmt.Sprintf("UEFI %s restore: %v", rec.Name, err))
+			continue
+		}
+		changes = append(changes, Change{Target: "uefi", Key: rec.Name, New: "(restored)"})
+	}
+	return changes, warnings
+}
+
+func verifyUEFIDbDbx(st *State) ([]VerifyItem, []string) {
+	var items []VerifyItem
+	for _, rec := range st.UEFIVars {
+		item := VerifyItem{Check: "uefi " + rec.Name, Expected: rec.NewHex}
+		got, _, found, err := readUEFIVariable(rec.Name)
+		want, werr := hex.DecodeString(rec.NewHex)
+		switch {
+		case err != nil || werr != nil:
+			item.Status = "skipped"
+		case !found:
+			item.Status = "mismatch"
+			item.Actual = "(absent)"
+		case !equalBytes(got, want):
+			item.Status = "mismatch"
+		default:
+			item.Status = "ok"
+		}
+		items = append(items, item)
+	}
+	return items, nil
 }

@@ -99,6 +99,25 @@ func driverNameForSeed(seed string) string {
 	return b.String()
 }
 
+// smbiosOEMStrings derives generic OEM strings from the machine GUID for
+// Types 11/35/41 and OEM-defined structures. Short enough to fit most slots.
+func smbiosOEMStrings(r *model.Report) []string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("msfirmware-oem-v1\x00" + r.Identifiers.MachineGUID))
+	v := h.Sum64()
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	out := make([]string, 4)
+	for i := range out {
+		s := "OEM-"
+		for j := 0; j < 6; j++ {
+			s += string(alphabet[v%36])
+			v /= 36
+		}
+		out[i] = s
+	}
+	return out
+}
+
 // planNameForDriverName derives the service-key value name that holds the
 // XOR-obfuscated boot plan, so "DriverData" never appears in the registry.
 // Deterministic from the driver identity; the driver reads the name from a
@@ -220,6 +239,9 @@ func smbiosValues(r *model.Report) smbios.Values {
 			v.TPMDescription = "TPM 1.2"
 		}
 	}
+	// Types 11/35/41 + OEM-defined: generic spoofed OEM strings derived
+	// from the machine GUID so re-apply is stable.
+	v.OEMStrings = smbiosOEMStrings(r)
 	// Type 38: common IPMI I2C address + I2C interface type.
 	v.IPMIAddr = 0x20
 	v.IPMIInterface = 1

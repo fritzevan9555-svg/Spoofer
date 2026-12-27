@@ -33,6 +33,9 @@ const (
 	TypeIPMI         = 38  // IPMI Device Information (I2C addr / interface)
 	TypeCache        = 7   // Cache Information
 	TypeMemoryDevice = 17  // Memory Device (one structure per DIMM)
+	TypeOEMStrings   = 11  // OEM Strings (free-form board strings)
+	TypeMgmtDevice   = 35  // Management Device (strings)
+	TypeOnboardExt   = 41  // Onboard Devices Extended (strings)
 	TypeTPMDevice    = 43  // TPM Device
 	TypeEndOfTable   = 127 // End-of-Table (SMBIOS 3.x)
 )

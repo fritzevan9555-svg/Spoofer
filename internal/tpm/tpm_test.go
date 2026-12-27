@@ -385,3 +385,116 @@ func TestCapabilityHandlesRoundTrip(t *testing.T) {
 		t.Fatal("truncated response should error")
 	}
 }
+
+func TestBuildReadPublic(t *testing.T) {
+	cmd := BuildReadPublic(RhEK)
+	if len(cmd) != 14 || binary.BigEndian.Uint32(cmd[2:6]) != 14 {
+		t.Fatalf("len=%d size=%d, want 14", len(cmd), binary.BigEndian.Uint32(cmd[2:6]))
+	}
+	if got := binary.BigEndian.Uint32(cmd[10:14]); got != RhEK {
+		t.Fatalf("handle %#x, want %#x", got, RhEK)
+	}
+}
+
+func TestBuildPCRReadLayout(t *testing.T) {
+	cmd := BuildPCRRead(7)
+	// header 10 + selection: count 4 + alg 2 + size 2 + 1 byte = 9 -> 19
+	if len(cmd) != 19 || binary.BigEndian.Uint32(cmd[2:6]) != 19 {
+		t.Fatalf("len=%d size=%d, want 19", len(cmd), binary.BigEndian.Uint32(cmd[2:6]))
+	}
+	if got := binary.BigEndian.Uint32(cmd[10:14]); got != 1 {
+		t.Fatalf("selection count %d, want 1", got)
+	}
+	if got := binary.BigEndian.Uint16(cmd[14:16]); got != AlgSHA256 {
+		t.Fatalf("alg %#x, want SHA-256", got)
+	}
+	if cmd[18] != 0x80 {
+		t.Fatalf("pcr 7 mask byte %#x, want 0x80", cmd[18])
+	}
+	// PCR 0 mask is 0x01, PCR 8 needs a second mask byte.
+	if cmd8 := BuildPCRRead(8); len(cmd8) != 20 || cmd8[19] != 0x01 || cmd8[18] != 0x00 {
+		t.Fatalf("pcr 8 layout %v", cmd8)
+	}
+}
+
+func TestBuildPCRExtendLayout(t *testing.T) {
+	digest := make([]byte, 32)
+	for i := range digest {
+		digest[i] = byte(i)
+	}
+	cmd := BuildPCRExtend(0, digest)
+	if len(cmd) != 10+9+2+32 {
+		t.Fatalf("len=%d, want 53", len(cmd))
+	}
+	if got := binary.BigEndian.Uint16(cmd[19:21]); got != 32 {
+		t.Fatalf("digest size %d, want 32", got)
+	}
+	if binary.BigEndian.Uint32(cmd[2:6]) != uint32(len(cmd)) {
+		t.Fatalf("size field mismatch")
+	}
+}
+
+func TestParsePCRRead(t *testing.T) {
+	digest := make([]byte, 32)
+	for i := range digest {
+		digest[i] = 0xAB
+	}
+	var body []byte
+	body = binary.BigEndian.AppendUint32(body, 1) // selection count
+	body = binary.BigEndian.AppendUint16(body, AlgSHA256)
+	body = binary.BigEndian.AppendUint16(body, 1) // size
+	body = append(body, 0x01)
+	body = binary.BigEndian.AppendUint32(body, 1) // digest count
+	body = binary.BigEndian.AppendUint16(body, 32)
+	body = append(body, digest...)
+	got, err := ParsePCRRead(body)
+	if err != nil || len(got) != 32 || got[0] != 0xAB {
+		t.Fatalf("got %v err=%v", got, err)
+	}
+}
+
+func TestParsePublicUniqueRSA(t *testing.T) {
+	// TPM2B_PUBLIC body (after the outer size): type RSA, nameAlg SHA256,
+	// attrs, authPolicy TPM2B(0), symmetric TPM2B(0), scheme TPM2B(0),
+	// keyBits 2048, exponent 0, unique TPM2B(4) = DE AD BE EF.
+	var b []byte
+	b = binary.BigEndian.AppendUint16(b, 0x0001) // TPM_ALG_RSA
+	b = binary.BigEndian.AppendUint16(b, AlgSHA256)
+	b = binary.BigEndian.AppendUint32(b, 0) // objectAttributes
+	b = binary.BigEndian.AppendUint16(b, 0) // authPolicy
+	b = binary.BigEndian.AppendUint16(b, 0) // symmetric
+	b = binary.BigEndian.AppendUint16(b, 0) // scheme
+	b = binary.BigEndian.AppendUint16(b, 2048)
+	b = binary.BigEndian.AppendUint32(b, 0) // exponent
+	b = binary.BigEndian.AppendUint16(b, 4)
+	b = append(b, 0xDE, 0xAD, 0xBE, 0xEF)
+	var body []byte
+	body = binary.BigEndian.AppendUint16(body, uint16(len(b)))
+	body = append(body, b...)
+	got, err := ParsePublicUnique(body)
+	if err != nil || len(got) != 4 || got[0] != 0xDE || got[3] != 0xEF {
+		t.Fatalf("got %v err=%v", got, err)
+	}
+}
+
+func TestParsePublicUniqueECC(t *testing.T) {
+	// ECC: type, nameAlg, attrs, authPolicy(0), scheme(0), curveID, kdf(0),
+	// unique TPM2B(2) = 01 02.
+	var b []byte
+	b = binary.BigEndian.AppendUint16(b, 0x0023) // TPM_ALG_ECC
+	b = binary.BigEndian.AppendUint16(b, AlgSHA256)
+	b = binary.BigEndian.AppendUint32(b, 0)
+	b = binary.BigEndian.AppendUint16(b, 0)      // authPolicy
+	b = binary.BigEndian.AppendUint16(b, 0)      // scheme
+	b = binary.BigEndian.AppendUint16(b, 0x0003) // curveID
+	b = binary.BigEndian.AppendUint16(b, 0)      // kdf
+	b = binary.BigEndian.AppendUint16(b, 2)
+	b = append(b, 0x01, 0x02)
+	var body []byte
+	body = binary.BigEndian.AppendUint16(body, uint16(len(b)))
+	body = append(body, b...)
+	got, err := ParsePublicUnique(body)
+	if err != nil || len(got) != 2 || got[0] != 0x01 || got[1] != 0x02 {
+		t.Fatalf("got %v err=%v", got, err)
+	}
+}

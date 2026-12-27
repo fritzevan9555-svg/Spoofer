@@ -132,6 +132,17 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	changes = append(changes, tpmChangesList...)
 	warnings = append(warnings, tpmWarnings...)
 
+	// TPM endorsement key + PCRs 0/2/4/7: read the EK public key and extend
+	// the firmware/SecureBoot measurement PCRs with random digests.
+	ekChangesList, ekWarnings := applyTPMIdentity(report, st)
+	changes = append(changes, ekChangesList...)
+	warnings = append(warnings, ekWarnings...)
+
+	// UEFI db/dbx: rewrite each signature hash with a random digest.
+	dbChangesList, dbWarnings := applyUEFIDbDbx(report, st)
+	changes = append(changes, dbChangesList...)
+	warnings = append(warnings, dbWarnings...)
+
 	// MountedDevices holds the mount manager's volume database: volume-GUID
 	// symbolic links and per-volume unique-id blobs (MBR disk signature +
 	// partition offset, or GPT partition GUID). Boot-time anti-cheat and disk
@@ -283,6 +294,14 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 	tpmDryChanges, tpmDryWarnings := dryRunTPMNV(report)
 	changes = append(changes, tpmDryChanges...)
 	warnings = append(warnings, tpmDryWarnings...)
+
+	ekDryChanges, ekDryWarnings := dryRunTPMIdentity(report)
+	changes = append(changes, ekDryChanges...)
+	warnings = append(warnings, ekDryWarnings...)
+
+	dbDryChanges, dbDryWarnings := dryRunUEFIDbDbx(report)
+	changes = append(changes, dbDryChanges...)
+	warnings = append(warnings, dbDryWarnings...)
 
 	// MountedDevices: the planner is pure, so running it against the current
 	// enumeration reproduces apply's plan exactly. The value names contain
@@ -438,6 +457,12 @@ func (b *windowsBackend) Restore(st *State) ([]Change, []string, error) {
 	tpmChangesList, tpmWarnings := restoreTPMNVSpoof(st)
 	changes = append(changes, tpmChangesList...)
 	warnings = append(warnings, tpmWarnings...)
+	pcrChangesList, pcrWarnings := restoreTPMPCRs(st)
+	changes = append(changes, pcrChangesList...)
+	warnings = append(warnings, pcrWarnings...)
+	dbChangesList, dbWarnings := restoreUEFIDbDbx(st)
+	changes = append(changes, dbChangesList...)
+	warnings = append(warnings, dbWarnings...)
 	broadcastEnvChange()
 	return changes, warnings, nil
 }
@@ -634,6 +659,12 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 	tpmItems, tpmWarnings := verifyTPMNVSpoof(st)
 	items = append(items, tpmItems...)
 	warnings = append(warnings, tpmWarnings...)
+	pcrItems, pcrWarnings := verifyTPMIdentity(st)
+	items = append(items, pcrItems...)
+	warnings = append(warnings, pcrWarnings...)
+	dbItems, dbWarnings := verifyUEFIDbDbx(st)
+	items = append(items, dbItems...)
+	warnings = append(warnings, dbWarnings...)
 
 	// Disk identity rewrites (storage filter): ok after the filter attaches at
 	// boot, skipped (reboot required) before it.

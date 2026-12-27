@@ -84,6 +84,13 @@ type State struct {
 	// before TPM NV spoofing existed, on machines without a TPM 2.0, and when
 	// no NV index passed the spoofability filters.
 	TPMNVSpoofed []TPMNVRewriteRecord `json:"tpmNVSpoofed,omitempty"`
+	// TPMEKHex records the endorsement key public unique buffer (read-only:
+	// the EK is immutable without a platform reset).
+	TPMEKHex string `json:"tpmEKHex,omitempty"`
+	// TPMPCRs records PCR extends (original + extend digest per PCR).
+	TPMPCRs []TPMPCRRecord `json:"tpmPCRs,omitempty"`
+	// UEFIVars records extra UEFI variable writes (db/dbx hash rewrites).
+	UEFIVars []UEFIVarRecord `json:"uefiVars,omitempty"`
 	// CpuIdSpoofed records the CPUID leaf override plan applied through the
 	// hypervisor shim (msfirmware.sys), so verify can read the patched leaves
 	// back and restore can remove the plan. Nil when CPUID spoofing was not

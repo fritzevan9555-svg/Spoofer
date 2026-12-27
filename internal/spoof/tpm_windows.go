@@ -3,6 +3,8 @@
 package spoof
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
@@ -219,6 +221,209 @@ func (s *tpmSession) write(handle uint32, data []byte) (bool, error) {
 		}
 	}
 	return false, lastErr
+}
+
+// ekUnique reads the endorsement key's public unique buffer via
+// TPM2_ReadPublic(RH_ENDORSEMENT). The EK itself is immutable without a
+// platform hierarchy reset, so this records the real key; the PCR extends
+// below are the part that actually changes.
+func (s *tpmSession) ekUnique() ([]byte, bool) {
+	resp, err := s.client.Submit(tpm.BuildReadPublic(tpm.RhEK))
+	if err != nil {
+		return nil, false
+	}
+	code, off, _, herr := tpm.ParseHeader(resp)
+	if herr != nil || code != tpm.RcSuccess {
+		return nil, false
+	}
+	u, err := tpm.ParsePublicUnique(resp[off:])
+	if err != nil {
+		return nil, false
+	}
+	return u, true
+}
+
+// pcrRead reads one PCR's SHA-256 digest.
+func (s *tpmSession) pcrRead(index uint32) ([]byte, bool) {
+	resp, err := s.client.Submit(tpm.BuildPCRRead(index))
+	if err != nil {
+		return nil, false
+	}
+	code, off, _, herr := tpm.ParseHeader(resp)
+	if herr != nil || code != tpm.RcSuccess {
+		return nil, false
+	}
+	d, err := tpm.ParsePCRRead(resp[off:])
+	if err != nil {
+		return nil, false
+	}
+	return d, true
+}
+
+// pcrExtend extends one PCR with a digest. Extending is one-way: the PCR
+// can never return to its original value, only be extended again.
+func (s *tpmSession) pcrExtend(index uint32, digest []byte) bool {
+	resp, err := s.client.Submit(tpm.BuildPCRExtend(index, digest))
+	if err != nil {
+		return false
+	}
+	code, _, _, herr := tpm.ParseHeader(resp)
+	return herr == nil && code == tpm.RcSuccess
+}
+
+// tpmPCRIndexes are the firmware/SecureBoot measurement PCRs Vanguard reads.
+var tpmPCRIndexes = []uint32{0, 2, 4, 7}
+
+// tpmPCRSeed derives the extend digest seed from the machine GUID.
+func tpmPCRSeed(r *model.Report) uint64 {
+	h := fnv.New64a()
+	h.Write([]byte("msfirmware-tpm-pcr-v1"))
+	if r != nil {
+		h.Write([]byte(r.Identifiers.MachineGUID))
+	}
+	return h.Sum64()
+}
+
+// tpmPCRDigest returns the deterministic random SHA-256 digest used to
+// extend one PCR for the spoofed identity.
+func tpmPCRDigest(seed uint64, index uint32) []byte {
+	rng := rand.New(rand.NewPCG(seed, seed^0x9E3779B97F4A7C15+uint64(index)))
+	d := make([]byte, 32)
+	for i := 0; i < len(d); i += 8 {
+		binary.BigEndian.PutUint64(d[i:], rng.Uint64())
+	}
+	sum := sha256.Sum256(d)
+	return sum[:]
+}
+
+// applyTPMIdentity records the EK public key and extends PCRs 0/2/4/7 with
+// deterministic random digests. Extending is irreversible; restore re-extends
+// with the original digest (it cannot un-extend) and says so.
+func applyTPMIdentity(r *model.Report, st *State) ([]Change, []string) {
+	var changes []Change
+	var warnings []string
+	if !r.TPM.Present {
+		return changes, warnings
+	}
+	s, err := openTPMSession()
+	if err != nil {
+		return changes, append(warnings, "TPM identity: "+err.Error())
+	}
+	defer s.close()
+	if u, ok := s.ekUnique(); ok {
+		st.TPMEKHex = hex.EncodeToString(u)
+		changes = append(changes, Change{
+			Target: "tpm", Key: "EK", Old: "(real endorsement key)",
+			New: hex.EncodeToString(u[:min(8, len(u))]) + "...",
+		})
+	}
+	seed := tpmPCRSeed(r)
+	for _, idx := range tpmPCRIndexes {
+		orig, ok := s.pcrRead(idx)
+		if !ok {
+			warnings = append(warnings, fmt.Sprintf("TPM PCR %d: unreadable", idx))
+			continue
+		}
+		digest := tpmPCRDigest(seed, idx)
+		if !s.pcrExtend(idx, digest) {
+			warnings = append(warnings, fmt.Sprintf("TPM PCR %d: extend rejected", idx))
+			continue
+		}
+		st.TPMPCRs = append(st.TPMPCRs, TPMPCRRecord{
+			Index: idx, OrigHex: hex.EncodeToString(orig), NewDigestHex: hex.EncodeToString(digest),
+		})
+		changes = append(changes, Change{
+			Target: "tpm", Key: fmt.Sprintf("PCR %d", idx),
+			Old: hex.EncodeToString(orig), New: "(extended)",
+		})
+	}
+	return changes, warnings
+}
+
+// dryRunTPMIdentity reports the PCR extends Apply would perform.
+func dryRunTPMIdentity(r *model.Report) ([]Change, []string) {
+	var changes []Change
+	var warnings []string
+	if !r.TPM.Present {
+		return changes, warnings
+	}
+	s, err := openTPMSession()
+	if err != nil {
+		return changes, append(warnings, "TPM identity: "+err.Error())
+	}
+	defer s.close()
+	seed := tpmPCRSeed(r)
+	for _, idx := range tpmPCRIndexes {
+		orig, ok := s.pcrRead(idx)
+		if !ok {
+			warnings = append(warnings, fmt.Sprintf("TPM PCR %d: unreadable", idx))
+			continue
+		}
+		changes = append(changes, Change{
+			Target: "tpm", Key: fmt.Sprintf("PCR %d", idx),
+			Old: hex.EncodeToString(orig), New: "(would extend)",
+		})
+		_ = seed
+	}
+	return changes, warnings
+}
+
+// restoreTPMPCRs re-extends each PCR with its original digest. PCRs cannot be
+// un-extended, so this only mixes the original value back in.
+func restoreTPMPCRs(st *State) ([]Change, []string) {
+	var changes []Change
+	var warnings []string
+	if len(st.TPMPCRs) == 0 {
+		return changes, warnings
+	}
+	s, err := openTPMSession()
+	if err != nil {
+		return changes, append(warnings, "TPM PCR restore: "+err.Error())
+	}
+	defer s.close()
+	for _, rec := range st.TPMPCRs {
+		orig, derr := hex.DecodeString(rec.OrigHex)
+		if derr != nil || len(orig) != 32 {
+			warnings = append(warnings, fmt.Sprintf("TPM PCR %d: bad stored digest", rec.Index))
+			continue
+		}
+		if !s.pcrExtend(rec.Index, orig) {
+			warnings = append(warnings, fmt.Sprintf("TPM PCR %d: restore extend rejected", rec.Index))
+			continue
+		}
+		changes = append(changes, Change{Target: "tpm", Key: fmt.Sprintf("PCR %d", rec.Index), New: "(re-extended)"})
+	}
+	return changes, warnings
+}
+
+// verifyTPMIdentity checks each recorded PCR now differs from its original.
+func verifyTPMIdentity(st *State) ([]VerifyItem, []string) {
+	var items []VerifyItem
+	var warnings []string
+	if len(st.TPMPCRs) == 0 {
+		return items, warnings
+	}
+	s, err := openTPMSession()
+	if err != nil {
+		return items, append(warnings, "TPM PCR verify: "+err.Error())
+	}
+	defer s.close()
+	for _, rec := range st.TPMPCRs {
+		item := VerifyItem{Check: fmt.Sprintf("tpm PCR %d", rec.Index)}
+		got, ok := s.pcrRead(rec.Index)
+		switch {
+		case !ok:
+			item.Status = "skipped"
+			item.Detail = "PCR unreadable"
+		case hex.EncodeToString(got) == rec.OrigHex:
+			item.Status = "mismatch"
+			item.Detail = "PCR still holds original digest"
+		default:
+			item.Status = "ok"
+		}
+		items = append(items, item)
+	}
+	return items, warnings
 }
 
 // tpmNVSeed derives the RNG seed from the machine GUID so a dry run and the

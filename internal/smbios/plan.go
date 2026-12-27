@@ -105,6 +105,9 @@ type Values struct {
 	// interface type @5 (1 = I2C). 0 leaves each untouched.
 	IPMIAddr      int
 	IPMIInterface int
+	// Types 11/35/41 and OEM-defined (128-254): every string is replaced
+	// with the next entry of OEMStrings, cycling. Empty leaves untouched.
+	OEMStrings []string
 	// Type 43 (TPM Device)
 	TPMVendorID        string // up to 4 ASCII characters, NUL padded on write
 	TPMSpecMajor       int
@@ -134,7 +137,7 @@ func (v Values) IsZero() bool {
 		len(v.SystemSlotDesignations) == 0 && v.BootStatus == 0 && v.PhysicalArrayMaxMB == 0 &&
 		v.IPMIAddr == 0 && v.IPMIInterface == 0 &&
 		v.TPMVendorID == "" && v.TPMSpecMajor == 0 && v.TPMSpecMinor == 0 &&
-		v.TPMFirmwareVersion == "" && v.TPMDescription == ""
+		v.TPMFirmwareVersion == "" && v.TPMDescription == "" && len(v.OEMStrings) == 0
 }
 
 // stringEdit is one planned string-slot replacement, remembered per structure
@@ -205,8 +208,14 @@ func PlanPatches(table []byte, v Values) (*Plan, error) {
 			}
 		case TypeTPMDevice:
 			deltas = planTPMDevice(st, v, plan)
+		case TypeOEMStrings, TypeMgmtDevice, TypeOnboardExt:
+			deltas = planOEMStrings(st, v, plan)
 		default:
-			continue
+			if st.Type >= 128 && st.Type <= 254 {
+				deltas = planOEMStrings(st, v, plan)
+			} else {
+				continue
+			}
 		}
 		if len(plan.overflows[st.Offset]) > 0 {
 			if area, ok := rebuildStringArea(st, plan.strEdits[st.Offset]); ok {
@@ -892,6 +901,27 @@ func addCount(out *[]Patch, st *Structure, off, extOff, val int, desc string, pl
 // area's string-index byte at offset fOff to value. A replacement that does
 // not fit the existing slot (string + NUL) is reported on plan.Skipped rather
 // than clobbering the next string.
+// planOEMStrings replaces every string in OEM-string / management-device /
+// onboard-device / OEM-defined structures with a spoofed string, cycling
+// through v.OEMStrings. These structures carry no other identity fields of
+// consequence; the strings alone fingerprint the board.
+func planOEMStrings(st *Structure, v Values, plan *Plan) []Patch {
+	var out []Patch
+	if len(v.OEMStrings) == 0 || len(st.StringArea) == 0 {
+		return out
+	}
+	n := 1
+	for {
+		if _, ok := st.String(n); !ok {
+			break
+		}
+		addStrNum(&out, st, n, v.OEMStrings[(n-1)%len(v.OEMStrings)],
+			fmt.Sprintf("Type%d string %d", st.Type, n), plan)
+		n++
+	}
+	return out
+}
+
 func addStr(out *[]Patch, st *Structure, fOff int, value, desc string, plan *Plan) {
 	if value == "" {
 		return
@@ -903,6 +933,14 @@ func addStr(out *[]Patch, st *Structure, fOff int, value, desc string, plan *Pla
 	// the field is not present in this structure.
 	strNum := int(st.Formatted[fOff])
 	if strNum == 0 {
+		return
+	}
+	addStrNum(out, st, strNum, value, desc, plan)
+}
+
+// addStrNum is addStr for a string addressed by its 1-based number directly.
+func addStrNum(out *[]Patch, st *Structure, strNum int, value, desc string, plan *Plan) {
+	if value == "" || strNum <= 0 {
 		return
 	}
 	_, ok := st.String(strNum)
