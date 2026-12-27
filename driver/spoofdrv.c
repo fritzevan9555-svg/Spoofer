@@ -957,7 +957,9 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
             for (k = 0; k < RawSize; k++) {
                 RawData[k] ^= (UCHAR)(0x5A + (UCHAR)(k * 13));
             }
-            Status = ApplyUnifiedPlan(Ext, RawData, RawSize);
+            /* BISECT: ApplyUnifiedPlan off. */
+            /* Status = ApplyUnifiedPlan(Ext, RawData, RawSize); */
+            Status = STATUS_SUCCESS;
             DbgPrintEx(78, 0, "drv: boot plan %s (smbios patches=%u)\n",
                 Status == STATUS_SUCCESS ? "applied" : "partial", (unsigned int)Ext->PatchCount);
             ExFreePoolWithTag(RawBuf, SPOOF_DRIVER_TAG);
