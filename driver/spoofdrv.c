@@ -968,7 +968,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
 
     /* Start the resident VMX CPUID/PCI-config shim after the boot plan is in
      * place so every subsequent CPUID execution on every CPU sees the plan. */
-    SpoofHvInit();
+    /* BISECT: HvInit only. */
+    /* SpoofHvInit(); */
 
     DbgPrintEx(78, 0, "drv: loaded v%u (table=%p len=%u patched=%u hv=%u/%u cpuid=%u pci=%u)\n",
         (unsigned int)SPOOF_DRIVER_VERSION, (void *)Ext->TableBase,
