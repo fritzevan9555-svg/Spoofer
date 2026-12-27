@@ -899,8 +899,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     g_CpuPlanLen = 0;
     g_CpuApplied = FALSE;
 
-    /* BISECT (v1.33.22): DriverBaseName disabled. */
-    /* DriverBaseName(DriverObject); */
+    DriverBaseName(DriverObject);
 
     Status = IoCreateDevice(DriverObject, sizeof(SPOOF_SMBIOS_EXTENSION),
         &g_DeviceName, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN,
