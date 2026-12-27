@@ -899,7 +899,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     g_CpuPlanLen = 0;
     g_CpuApplied = FALSE;
 
-    DriverBaseName(DriverObject);
+    /* BISECT (v1.33.22): DriverBaseName disabled. */
+    /* DriverBaseName(DriverObject); */
 
     Status = IoCreateDevice(DriverObject, sizeof(SPOOF_SMBIOS_EXTENSION),
         &g_DeviceName, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN,
@@ -935,7 +936,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     g_DeviceObject = DeviceObject;
 
     {
-        NTSTATUS ScanStatus = ScanSmbios(Ext);
+        /* BISECT (v1.33.22): ScanSmbios disabled. */
+        NTSTATUS ScanStatus = STATUS_SUCCESS; /* ScanSmbios(Ext); */
         if (ScanStatus != STATUS_SUCCESS) {
             DbgPrintEx(78, 0, "drv: no SMBIOS table (0x%08X)\n", (unsigned int)ScanStatus);
         }
