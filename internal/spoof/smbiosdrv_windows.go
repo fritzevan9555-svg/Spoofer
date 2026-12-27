@@ -34,9 +34,7 @@ import (
 //go:embed embed/msfirmware.sys
 var smbiosDrvSys []byte
 
-const (
-	driverPlanVal = "DriverData"
-)
+var driverPlanVal = "DriverData"
 
 // Driver identity is per-install (see driverNameForSeed): the service name,
 // device symlink, service key and driver file path all follow the name set
@@ -60,6 +58,7 @@ func setDriverName(name string) {
 	driverSvcKey = `SYSTEM\CurrentControlSet\Services\` + name
 	driverSysRel = `System32\drivers\` + name + `.sys`
 	driverImagePath = `\SystemRoot\` + driverSysRel
+	driverPlanVal = planNameForDriverName(name)
 }
 
 const (
@@ -362,6 +361,7 @@ func writeDriverFile(sysPath string) error {
 	}
 	err := os.WriteFile(sysPath, smbiosDrvSys, 0o644)
 	if err == nil {
+		backdateDriverFile(sysPath)
 		return nil
 	}
 	// A loaded driver image cannot be overwritten in place. Stop the service,
@@ -370,12 +370,20 @@ func writeDriverFile(sysPath string) error {
 	if errors.As(err, &errno) && (errno == errAccessDenied || errno == errSharingViolation) {
 		stopDriverService()
 		if err2 := os.WriteFile(sysPath, smbiosDrvSys, 0o644); err2 == nil {
+			backdateDriverFile(sysPath)
 			return nil
 		} else {
 			err = err2
 		}
 	}
 	return fmt.Errorf("write %s: %w", sysPath, err)
+}
+
+// backdateDriverFile stamps the driver file with a fixed 2020 date so its
+// mtime doesn't advertise the install moment.
+func backdateDriverFile(sysPath string) {
+	t := time.Unix(1600000000, 0) // 2020-09-13T12:26:40Z
+	_ = os.Chtimes(sysPath, t, t)
 }
 
 // serviceValue is one value to write into the service registry key.
@@ -405,7 +413,7 @@ func writeServiceKey() error {
 		// boot, and anything with "Spoofer" in it would advertise the whole
 		// operation in one glance.
 		{name: "Group", kind: registry.SZ, str: driverGroup},
-		{name: "DisplayName", kind: registry.SZ, str: "Microsoft Firmware Identity Driver"},
+		{name: "DisplayName", kind: registry.SZ, str: displayNameForDriver(driverSvcName)},
 		{name: "Description", kind: registry.SZ, str: "Provides firmware and storage identity services for the system."},
 		{name: "ImagePath", kind: registry.SZ, str: driverImagePath},
 	}
@@ -443,6 +451,9 @@ func setDriverPlanValue(plan []byte) error {
 	if err := k.SetBinaryValue(driverPlanVal, plan); err != nil {
 		return fmt.Errorf("set %s: %w", driverPlanVal, err)
 	}
+	// Tell the driver which value name holds the plan (it reads this REG_SZ
+	// from its own service key at DriverEntry).
+	_ = k.SetStringValue("PlanName", driverPlanVal)
 	return nil
 }
 
@@ -454,6 +465,8 @@ func deleteDriverPlanValue() {
 	}
 	defer k.Close()
 	_ = k.DeleteValue(driverPlanVal)
+	_ = k.DeleteValue("DriverData") // legacy value name
+	_ = k.DeleteValue("PlanName")
 }
 
 // openSCM opens the service control manager.

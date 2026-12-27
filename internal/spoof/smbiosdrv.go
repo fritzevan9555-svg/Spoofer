@@ -85,6 +85,37 @@ func driverNameForSeed(seed string) string {
 	return b.String()
 }
 
+// planNameForDriverName derives the service-key value name that holds the
+// XOR-obfuscated boot plan, so "DriverData" never appears in the registry.
+// Deterministic from the driver identity; the driver reads the name from a
+// REG_SZ "PlanName" value in its own service key.
+func planNameForDriverName(driverName string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("spoofer-plan-v1\x00" + driverName))
+	v := h.Sum64()
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	var b strings.Builder
+	for i := 0; i < 8; i++ {
+		b.WriteByte(alphabet[v%36])
+		v /= 36
+	}
+	return b.String()
+}
+
+// displayNameForDriver picks a boring Microsoft-style service DisplayName from
+// the driver identity, so installs don't all share one string.
+func displayNameForDriver(driverName string) string {
+	names := []string{
+		"Microsoft Firmware Identity Driver",
+		"Microsoft Hardware Identity Service",
+		"Microsoft System Firmware Driver",
+		"Microsoft Firmware Information Driver",
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("spoofer-display-v1\x00" + driverName))
+	return names[h.Sum64()%uint64(len(names))]
+}
+
 // smbiosValues maps a spoofed report onto the SMBIOS firmware identity. The
 // mapping mirrors how Windows itself derives the WMI classes, so every read
 // path agrees after the patch:

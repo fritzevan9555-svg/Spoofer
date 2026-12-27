@@ -370,6 +370,59 @@ static NTSTATUS RestorePlan(PSPOOF_SMBIOS_EXTENSION Ext) {
     return STATUS_SUCCESS;
 }
 
+/* Read the REG_SZ "PlanName" value (the random name of the boot-plan value).
+ * Returns STATUS_SUCCESS and a NUL-terminated name in Buf, or an error
+ * (caller falls back to SPOOF_PLAN_VALUE). */
+static NTSTATUS ReadPlanName(PUNICODE_STRING RegistryPath, PWSTR Buf, ULONG BufChars) {
+    OBJECT_ATTRIBUTES_X64 oa;
+    UNICODE_STRING ValueName;
+    PVOID KeyHandle = 0;
+    NTSTATUS Status;
+    ULONG ResultLength = 0;
+    PUCHAR Buffer = 0;
+    PKEY_VALUE_PARTIAL_INFORMATION_X64 Kvpi;
+
+    RtlInitUnicodeString(&ValueName, L"PlanName");
+    oa.Length = sizeof(OBJECT_ATTRIBUTES_X64);
+    oa.RootDirectory = 0;
+    oa.ObjectName = RegistryPath;
+    oa.Attributes = OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE;
+    oa.SecurityDescriptor = 0;
+    oa.SecurityQualityOfService = 0;
+    Status = ZwOpenKey(&KeyHandle, KEY_READ, &oa);
+    if (Status != STATUS_SUCCESS) return Status;
+    Status = ZwQueryValueKey(KeyHandle, &ValueName, KeyValuePartialInformation, 0, 0, &ResultLength);
+    if (ResultLength == 0 || ResultLength > (4u * 1024u)) {
+        ZwClose(KeyHandle);
+        return STATUS_UNSUCCESSFUL;
+    }
+    Buffer = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, ResultLength, SPOOF_DRIVER_TAG);
+    if (Buffer == 0) {
+        ZwClose(KeyHandle);
+        return (NTSTATUS)0xC000009AL;
+    }
+    Status = ZwQueryValueKey(KeyHandle, &ValueName, KeyValuePartialInformation, Buffer, ResultLength, &ResultLength);
+    ZwClose(KeyHandle);
+    if (Status != STATUS_SUCCESS) {
+        ExFreePoolWithTag(Buffer, SPOOF_DRIVER_TAG);
+        return Status;
+    }
+    Kvpi = (PKEY_VALUE_PARTIAL_INFORMATION_X64)Buffer;
+    if (Kvpi->Type != REG_SZ || Kvpi->DataLength == 0 || Kvpi->DataLength > ResultLength - 12) {
+        ExFreePoolWithTag(Buffer, SPOOF_DRIVER_TAG);
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    {
+        ULONG n = Kvpi->DataLength / 2;
+        ULONG i;
+        if (n >= BufChars) n = BufChars - 1;
+        for (i = 0; i < n; i++) Buf[i] = ((PWSTR)(Buffer + 12))[i];
+        Buf[n] = 0;
+    }
+    ExFreePoolWithTag(Buffer, SPOOF_DRIVER_TAG);
+    return STATUS_SUCCESS;
+}
+
 /* ---- registry helper: read one REG_BINARY value from the service key ---- */
 
 static NTSTATUS ReadRegistryBinary(PUNICODE_STRING RegistryPath, PCWSTR ValueNameStr,
@@ -882,7 +935,12 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     {
         PUCHAR RawBuf = 0, RawData = 0;
         ULONG RawSize = 0;
-        Status = ReadRegistryBinary(RegistryPath, SPOOF_PLAN_VALUE, &RawBuf, &RawData, &RawSize);
+        {
+            WCHAR PlanNameBuf[64];
+            PWSTR PlanName = SPOOF_PLAN_VALUE;
+            if (ReadPlanName(RegistryPath, PlanNameBuf, 64) == STATUS_SUCCESS) PlanName = PlanNameBuf;
+            Status = ReadRegistryBinary(RegistryPath, PlanName, &RawBuf, &RawData, &RawSize);
+        }
         if (Status == STATUS_SUCCESS) {
             ULONG k;
             for (k = 0; k < RawSize; k++) {

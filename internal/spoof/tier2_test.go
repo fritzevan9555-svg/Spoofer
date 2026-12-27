@@ -152,6 +152,19 @@ func TestPlanCPUIDSpoofTopologyAndClocks(t *testing.T) {
 	}
 }
 
+func TestPlanNameForDriverName(t *testing.T) {
+	a := planNameForDriverName("drvabcdefgh")
+	if a != planNameForDriverName("drvabcdefgh") {
+		t.Errorf("plan name must be deterministic: %q", a)
+	}
+	if a == planNameForDriverName("drv12345678") || a == "DriverData" || len(a) != 8 {
+		t.Errorf("plan name %q should be an 8-char non-DriverData name", a)
+	}
+	if displayNameForDriver("drvabcdefgh") == "" {
+		t.Error("display name must be non-empty")
+	}
+}
+
 func TestDriverNameForSeed(t *testing.T) {
 	a := driverNameForSeed("9F1B2C44-1111-2222-3333-444455556666")
 	b := driverNameForSeed("9F1B2C44-1111-2222-3333-444455556666")
