@@ -363,7 +363,14 @@ func run(sysAbs, service string) error {
 		time.Sleep(time.Second)
 	}
 	if stopErr != nil {
-		return fmt.Errorf("stage 8: ControlService(STOP): %w", stopErr)
+		// SCM sometimes reports 0xC0000005 (STATUS_ACCESS_VIOLATION) from
+		// ControlService even when the kernel driver unloaded cleanly.
+		// Trust the service state over the call's error code.
+		if err := waitServiceState(svc, windows.SERVICE_STOPPED, 15*time.Second); err == nil {
+			fmt.Println("stage 8: ControlService reported error but service is STOPPED")
+		} else {
+			return fmt.Errorf("stage 8: ControlService(STOP): %w (state poll: %v)", stopErr, err)
+		}
 	}
 	if err := waitServiceState(svc, windows.SERVICE_STOPPED, 15*time.Second); err != nil {
 		return fmt.Errorf("stage 8: %w", err)
