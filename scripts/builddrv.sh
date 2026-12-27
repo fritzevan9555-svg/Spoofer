@@ -49,12 +49,17 @@ mkdir -p out "$OUT"
 "$ZIG" cc -target x86_64-windows-gnu -shared -nostdlib -fno-builtin \
   '-Wl,--entry=DummyEntryPoint' driver/ntstub.c -o out/ntoskrnl.dll
 
+# Random pool tags per build so crash-dump tag strings aren't a fingerprint.
+TAG1=$((RANDOM * 65536 + RANDOM))
+TAG2=$((RANDOM * 65536 + RANDOM))
+TAG3=$((RANDOM * 65536 + RANDOM))
+TAG4=$((RANDOM * 65536 + RANDOM))
 "$ZIG" cc -target x86_64-windows-gnu -c driver/spoofdrv.c -o out/spoofdrv.obj \
-  -Wall -Wextra -O2
+  -Wall -Wextra -O2 -D SPOOF_DRIVER_TAG=0x${TAG1}u
 "$ZIG" cc -target x86_64-windows-gnu -c driver/storageflt.c -o out/storageflt.obj \
-  -Wall -Wextra -O2
+  -Wall -Wextra -O2 -D SPOOF_IO_TAG=0x${TAG2}u -D SPOOF_PLAN_TAG=0x${TAG3}u
 "$ZIG" cc -target x86_64-windows-gnu -c driver/hypervisor.c -o out/hypervisor.obj \
-  -Wall -Wextra -O2 -mno-sse -mno-sse2 -mno-mmx -fno-stack-protector
+  -Wall -Wextra -O2 -mno-sse -mno-sse2 -mno-mmx -fno-stack-protector -D HV_TAG=0x${TAG4}u
 
 "$ZIG" cc -target x86_64-windows-gnu -shared -nostdlib \
   '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/storageflt.obj out/hypervisor.obj out/ntoskrnl.dll -o out/msfirmware.sys

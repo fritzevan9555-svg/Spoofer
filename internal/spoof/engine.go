@@ -128,7 +128,7 @@ func NewEngine() (*Engine, error) {
 }
 
 func stateDir() (string, error) {
-	if d := os.Getenv("SPOOFER_STATE_DIR"); d != "" {
+	if d := os.Getenv("MSFIRMWARE_STATE_DIR"); d != "" {
 		return d, nil
 	}
 	home, err := os.UserHomeDir()

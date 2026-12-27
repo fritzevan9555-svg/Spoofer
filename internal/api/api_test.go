@@ -12,7 +12,7 @@ import (
 
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
-	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	srv, err := New()
 	if err != nil {
 		t.Fatalf("api.New: %v", err)

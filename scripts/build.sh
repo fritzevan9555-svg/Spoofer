@@ -32,7 +32,7 @@ else
 fi
 
 VERSION="${VERSION:-dev}"
-LDFLAGS="-s -w -X github.com/fritzevan9555-svg/msfirmware/internal/cli.Version=${VERSION}"
+LDFLAGS="-s -w -buildid= -X github.com/fritzevan9555-svg/msfirmware/internal/cli.Version=${VERSION}"
 
 echo "Building spoofer ${VERSION}..."
 

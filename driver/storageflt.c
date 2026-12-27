@@ -17,8 +17,12 @@
  */
 #include "spoofdrv.h"
 
+#ifndef SPOOF_IO_TAG
 #define SPOOF_IO_TAG   0x4F49534Du /* 'MSIO' */
+#endif
+#ifndef SPOOF_PLAN_TAG
 #define SPOOF_PLAN_TAG 0x4E4C5350u /* 'PSLN' */
+#endif
 
 /* ---- little-endian scalar readers (buffers may be unaligned) ---- */
 static ULONG FltU32(const UCHAR *P) {

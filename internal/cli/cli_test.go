@@ -10,7 +10,7 @@ import (
 
 func runCLI(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
-	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	code := Run(append([]string{"spoofer"}, args...), &out, &errBuf)
 	return code, out.String(), errBuf.String()
@@ -81,7 +81,7 @@ func TestSpoofRandomPreview(t *testing.T) {
 
 func TestSpoofDryRun(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("SPOOFER_STATE_DIR", dir)
+	t.Setenv("MSFIRMWARE_STATE_DIR", dir)
 	code, out, errOut := runCLI(t, "spoof", "--random", "--seed", "9", "--dry-run")
 	if code != 0 {
 		t.Fatalf("spoof --dry-run failed: %s", errOut)
@@ -174,7 +174,7 @@ func TestVerifyWithNoSpoof(t *testing.T) {
 }
 
 func TestVerifyAfterApply(t *testing.T) {
-	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	if code := Run([]string{"spoofer", "spoof", "--random", "--seed", "7", "--apply"}, &out, &errBuf); code != 0 {
 		t.Fatalf("spoof --apply failed: %s", errBuf.String())
@@ -199,7 +199,7 @@ func TestVerifyAfterApply(t *testing.T) {
 }
 
 func TestReapplyOverwritesPreviousSpoof(t *testing.T) {
-	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	// First spoof.
 	if code := Run([]string{"spoofer", "spoof", "--random", "--seed", "7", "--apply"}, &out, &errBuf); code != 0 {
@@ -240,7 +240,7 @@ func TestAutoCommand(t *testing.T) {
 }
 
 func TestAutoAfterApplyRestoresPrevious(t *testing.T) {
-	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	if code := Run([]string{"spoofer", "auto", "--seed", "1"}, &out, &errBuf); code != 0 {
 		t.Fatalf("first auto failed: %s", errBuf.String())
@@ -261,7 +261,7 @@ func TestAutoAfterApplyRestoresPrevious(t *testing.T) {
 // go test gives them /dev/null as stdin). The drained reader makes the
 // keep-the-window-open pause a no-op.
 func TestOneShotFirstRunSpoofs(t *testing.T) {
-	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	code := runOneShot(strings.NewReader(""), &out, &errBuf)
 	if code != 0 {
@@ -282,7 +282,7 @@ func TestOneShotFirstRunSpoofs(t *testing.T) {
 // TestOneShotSecondRunIsNoOp pins the "one time" semantics: once a spoof is
 // applied, re-running reports it and changes nothing.
 func TestOneShotSecondRunIsNoOp(t *testing.T) {
-	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	if code := runOneShot(strings.NewReader(""), &out, &errBuf); code != 0 {
 		t.Fatalf("first one-shot failed: %s", errBuf.String())
@@ -307,7 +307,7 @@ func TestOneShotSecondRunIsNoOp(t *testing.T) {
 // TestOneShotPauseEOF verifies the keep-the-window-open pause exits quietly
 // when stdin is drained or redirected (scripts, pipes, CI).
 func TestOneShotPauseEOF(t *testing.T) {
-	t.Setenv("SPOOFER_STATE_DIR", t.TempDir())
+	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	code := runOneShot(strings.NewReader(""), &out, &errBuf)
 	if code != 0 {
@@ -323,7 +323,7 @@ func TestOneShotPauseEOF(t *testing.T) {
 // closes before the user can read the error.
 func TestOneShotPausesOnFailure(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("SPOOFER_STATE_DIR", dir)
+	t.Setenv("MSFIRMWARE_STATE_DIR", dir)
 	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,7 @@ import (
 
 func TestEngineApplyRestoreRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("SPOOFER_STATE_DIR", dir)
+	t.Setenv("MSFIRMWARE_STATE_DIR", dir)
 
 	engine, err := NewEngine()
 	if err != nil {
@@ -75,7 +75,7 @@ func TestEngineApplyRestoreRoundTrip(t *testing.T) {
 
 func TestEngineApplyRejectsDisabledProfile(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("SPOOFER_STATE_DIR", dir)
+	t.Setenv("MSFIRMWARE_STATE_DIR", dir)
 	engine, err := NewEngine()
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)

@@ -104,7 +104,7 @@ Running `spoofer.exe` with **no arguments** spoofs the machine once, permanently
 - **macOS / Linux:** spoofed values are exported as `SPOOF_*` environment variables via `~/.spoofer/env.sh` (source it in your shell, or use `spoofer env`).
 - **Restore** replays the backups recorded in the state file, including deletions, and removes the driver's filter registration, service, certificate and boot plan.
 
-State directory: `~/.msfirmware` (override with `SPOOFER_STATE_DIR`).
+State directory: `~/.msfirmware` (override with `MSFIRMWARE_STATE_DIR`).
 
 Applies are **warning-tolerant**: a locked key or unreadable boot sector produces a warning, not an abort — everything else still applies and is listed at the end of the run.
 

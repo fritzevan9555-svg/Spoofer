@@ -14,7 +14,9 @@
  */
 #include "hypervisor.h"
 
+#ifndef HV_TAG
 #define HV_TAG 0x56534D53u /* 'SMSV' */
+#endif
 
 /* ---- MSRs ---- */
 #define MSR_IA32_FEATURE_CONTROL 0x03Au

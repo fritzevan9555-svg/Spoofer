@@ -51,7 +51,9 @@
 #define SPOOF_DRIVER_NAME        L"msfirmware"
 #define SPOOF_DRIVER_DEVICE_NAME L"\\Device\\msfirmware"
 #define SPOOF_DRIVER_LINK_NAME   L"\\DosDevices\\msfirmware"
+#ifndef SPOOF_DRIVER_TAG
 #define SPOOF_DRIVER_TAG 0x46525053u /* 'SPRF' */
+#endif
 #define SPOOF_SMBIOS_TAG 0x466f7053u /* 'SopF' */
 
 #define SPOOF_PLAN_VALUE L"DriverData"
