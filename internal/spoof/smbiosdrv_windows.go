@@ -105,6 +105,8 @@ const (
 // Service-control constants (winnt.h).
 const (
 	scManagerConnect       = 0x00000001
+	scManagerCreateService = 0x00000002
+	serviceAllAccess       = 0x000F01FF
 	serviceQueryStatus     = 0x00000004
 	serviceStart           = 0x00000010
 	serviceStop            = 0x00000020
@@ -124,6 +126,7 @@ var (
 	advapi32               = syscall.NewLazyDLL("advapi32.dll")
 	procOpenSCManagerW     = advapi32.NewProc("OpenSCManagerW")
 	procOpenServiceW       = advapi32.NewProc("OpenServiceW")
+	procCreateServiceW     = advapi32.NewProc("CreateServiceW")
 	procStartService       = advapi32.NewProc("StartServiceW")
 	procControlService     = advapi32.NewProc("ControlService")
 	procQueryServiceStatus = advapi32.NewProc("QueryServiceStatusEx")
@@ -364,6 +367,12 @@ func installSmbiosDriver() error {
 	if err := writeServiceKey(); err != nil {
 		return err
 	}
+	// Register with the SCM via CreateServiceW: a registry key alone is not
+	// visible to OpenService (ERROR_SERVICE_DOES_NOT_EXIST, 1060) until the
+	// SCM rescans, so StartService would fail on a fresh install.
+	if err := createDriverService(); err != nil {
+		return err
+	}
 
 	// 3. Signature. x64 kernel loaders reject unsigned drivers (DSE); a
 	//    self-signed cert trusted via the machine Root store loads without
@@ -489,6 +498,47 @@ func writeServiceKey() error {
 		}
 	}
 	return nil
+}
+
+// createDriverService registers the driver with the SCM via CreateServiceW
+// (idempotent: ERROR_SERVICE_EXISTS means the registry key already
+// registered it). The registry key written by writeServiceKey carries the
+// boot-start/Tag settings; CreateServiceW only makes OpenService work.
+func createDriverService() error {
+	scm, err := openSCMCreate()
+	if err != nil {
+		return err
+	}
+	defer procCloseServiceHandle.Call(uintptr(scm))
+	namePtr, _ := syscall.UTF16PtrFromString(driverSvcName)
+	dispPtr, _ := syscall.UTF16PtrFromString(displayNameForDriver(driverSvcName))
+	binPtr, _ := syscall.UTF16PtrFromString(driverImagePath)
+	grpPtr, _ := syscall.UTF16PtrFromString(driverGroup)
+	h, _, callErr := procCreateServiceW.Call(
+		uintptr(scm), uintptr(unsafe.Pointer(namePtr)),
+		uintptr(unsafe.Pointer(dispPtr)), uintptr(serviceAllAccess),
+		1, // SERVICE_KERNEL_DRIVER
+		0, // SERVICE_BOOT_START
+		1, // SERVICE_ERROR_NORMAL
+		uintptr(unsafe.Pointer(binPtr)), uintptr(unsafe.Pointer(grpPtr)),
+		0, 0, 0, 0)
+	if h == 0 {
+		var errno syscall.Errno
+		if errors.As(callErr, &errno) && errno == 1073 { // ERROR_SERVICE_EXISTS
+			return nil
+		}
+		return fmt.Errorf("CreateService(%s): %w", driverSvcName, callErr)
+	}
+	procCloseServiceHandle.Call(h)
+	return nil
+}
+
+func openSCMCreate() (syscall.Handle, error) {
+	h, _, err := procOpenSCManagerW.Call(0, 0, scManagerConnect|scManagerCreateService)
+	if h == 0 {
+		return 0, fmt.Errorf("OpenSCManager(create): %w", err)
+	}
+	return syscall.Handle(h), nil
 }
 
 // setDriverPlanValue stores the serialized, obfuscated boot plan in the
