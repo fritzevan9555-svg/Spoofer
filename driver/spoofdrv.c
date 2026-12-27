@@ -44,6 +44,8 @@
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_SPOOF_PCI_CONFIG \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x804, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_SPOOF_HIDE \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 #define SPOOF_DRIVER_VERSION 3u
 #define SPOOF_DRIVER_NAME        L"msfirmware"
@@ -137,6 +139,7 @@ static PDRIVER_OBJECT_X64 g_DriverObject = 0;
 static PDEVICE_OBJECT_X64 g_DeviceObject = 0;
 static UNICODE_STRING g_DeviceName;
 static UNICODE_STRING g_LinkName;
+static PSPOOF_LDR_ENTRY g_LdrEntry = 0;
 
 /* CPU registry boot plan (section 3), kept so a later AddDevice can retry if
  * HKLM\HARDWARE was not populated yet when DriverEntry ran. */
@@ -732,6 +735,22 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Ir
         Info = sizeof(SPOOF_PCI_CONFIG_REQ);
         break;
     }
+    case IOCTL_SPOOF_HIDE: {
+        /* Unlink this driver from PsLoadedModuleList so module enumeration
+         * (anti-cheat, Task Manager, sc) no longer sees it. Service stop /
+         * unload via the module list then fails — restore deletes the
+         * service key and schedules the file for reboot-time deletion. */
+        PSPOOF_LDR_ENTRY E = g_LdrEntry;
+        if (!E || E->Flink == (PVOID)E || E->Blink == (PVOID)E) {
+            Status = STATUS_NO_SUCH_DEVICE;
+            break;
+        }
+        ((PSPOOF_LDR_ENTRY)E->Flink)->Blink = E->Blink;
+        ((PSPOOF_LDR_ENTRY)E->Blink)->Flink = E->Flink;
+        g_LdrEntry = 0;
+        Info = 0;
+        break;
+    }
     default:
         Status = STATUS_INVALID_DEVICE_REQUEST;
         break;
@@ -776,6 +795,7 @@ static void DriverBaseName(PDRIVER_OBJECT_X64 DriverObject) {
     E = (PSPOOF_LDR_ENTRY)((PVOID *)PsLoadedModuleList)[0];
     for (; E && (PVOID)E != PsLoadedModuleList; E = (PSPOOF_LDR_ENTRY)E->Flink) {
         if (E->DllBase == (PVOID)DriverObject->DriverStart && E->BaseName.Length >= 8) {
+            g_LdrEntry = E;
             Head = E->BaseName.Buffer;
             n = (E->BaseName.Length / 2) - 4; /* strip ".sys" */
             if (n > 32) n = 32;

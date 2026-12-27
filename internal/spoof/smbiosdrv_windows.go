@@ -94,6 +94,7 @@ const (
 	ioctlSmbiosApply     = 0x00222008 // 0x802
 	ioctlSmbiosRestore   = 0x0022200C // 0x803
 	ioctlSmbiosPciConfig = 0x00222010 // 0x804
+	ioctlSmbiosHide      = 0x00222014 // 0x805
 )
 
 // Service-control constants (winnt.h).
@@ -247,6 +248,13 @@ func smbiosDriverReadTable(f *os.File) ([]byte, error) {
 // smbiosDriverApply sends a serialized plan to the driver.
 func smbiosDriverApply(f *os.File, plan []byte) error {
 	_, err := smbiosIoctl(f, ioctlSmbiosApply, plan, make([]byte, 16))
+	return err
+}
+
+// smbiosDriverHide unlinks the driver from PsLoadedModuleList so module
+// enumeration no longer sees it. Best-effort: hiding is stealth only.
+func smbiosDriverHide(f *os.File) error {
+	_, err := smbiosIoctl(f, ioctlSmbiosHide, nil, nil)
 	return err
 }
 
@@ -1078,9 +1086,14 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	}
 
 	patched := true
+	hidden := false
 	if err := smbiosDriverApply(f, plain); err != nil {
 		patched = false
 		warnings = append(warnings, fmt.Sprintf("kernel driver: apply: %v", err))
+	} else if herr := smbiosDriverHide(f); herr != nil {
+		warnings = append(warnings, fmt.Sprintf("kernel driver: hide: %v", herr))
+	} else {
+		hidden = true
 	}
 
 	// PnP disk instance keys whose names embed the real serial (USBSTOR, ...)
@@ -1113,6 +1126,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 			FilterExisted:   filterExisted,
 			FilterBackup:    filterBackup,
 			DriverName:      driverSvcName,
+			DriverHidden:    hidden,
 		}
 	}
 	// Tier 2 records ride the same envelope; record them independently of the

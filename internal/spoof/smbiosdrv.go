@@ -59,6 +59,9 @@ type SmbiosDriverRecord struct {
 	// Empty on state files written before random naming existed (restore
 	// falls back to "msfirmware").
 	DriverName string `json:"driverName,omitempty"`
+	// DriverHidden records that the driver unlinked itself from
+	// PsLoadedModuleList (IOCTL 0x805) after apply.
+	DriverHidden bool `json:"driverHidden,omitempty"`
 }
 
 // driverNameForSeed derives the per-install driver identity from a profile
