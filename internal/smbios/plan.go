@@ -98,6 +98,9 @@ type Values struct {
 	// Type 32 (System Boot Information): boot status byte (offset 4).
 	// 0 = leave untouched; 1 = normal boot (most common real value).
 	BootStatus int
+	// Type 16 (Physical Memory Array): max capacity in MB (u32 @7,
+	// SMBIOS >= 2.4 formatted areas only). 0 leaves untouched.
+	PhysicalArrayMaxMB uint32
 	// Type 43 (TPM Device)
 	TPMVendorID        string // up to 4 ASCII characters, NUL padded on write
 	TPMSpecMajor       int
@@ -124,7 +127,7 @@ func (v Values) IsZero() bool {
 		v.ProcessorSpeedMHz == 0 && v.ProcessorCoreCount == 0 &&
 		v.ProcessorThreadCount == 0 && v.CacheL1KB == 0 && v.CacheL2KB == 0 &&
 		v.CacheL3KB == 0 && len(v.MemoryDevices) == 0 &&
-		len(v.SystemSlotDesignations) == 0 && v.BootStatus == 0 &&
+		len(v.SystemSlotDesignations) == 0 && v.BootStatus == 0 && v.PhysicalArrayMaxMB == 0 &&
 		v.TPMVendorID == "" && v.TPMSpecMajor == 0 && v.TPMSpecMinor == 0 &&
 		v.TPMFirmwareVersion == "" && v.TPMDescription == ""
 }
@@ -177,6 +180,8 @@ func PlanPatches(table []byte, v Values) (*Plan, error) {
 			deltas = planProcessor(st, v, plan)
 		case TypeCache:
 			deltas = planCache(st, v, plan)
+		case TypePhysArray:
+			deltas = planPhysArray(st, v.PhysicalArrayMaxMB, plan)
 		case TypeBootInfo:
 			deltas = planBootInfo(st, v.BootStatus, plan)
 		case TypeSystemSlot:
@@ -507,6 +512,28 @@ func planBootInfo(st *Structure, status int, plan *Plan) []Patch {
 		OldBytes:    []byte{st.Formatted[4]},
 		NewBytes:    []byte{byte(status)},
 		Description: "Type32 BootStatus",
+	})
+	return out
+}
+
+// planPhysArray patches the Type 16 max-capacity u32 (offset 7, MB) when the
+// structure is a SMBIOS 2.4+ formatted area (length >= 11). Older short
+// structures carry no capacity field and are left alone.
+func planPhysArray(st *Structure, maxMB uint32, plan *Plan) []Patch {
+	var out []Patch
+	if maxMB == 0 || 11 > len(st.Formatted) {
+		return out
+	}
+	if binary.LittleEndian.Uint32(st.Formatted[7:11]) == maxMB {
+		return out
+	}
+	nb := make([]byte, 4)
+	binary.LittleEndian.PutUint32(nb, maxMB)
+	out = append(out, Patch{
+		Offset:      st.Offset + 7,
+		OldBytes:    clone(st.Formatted[7:11]),
+		NewBytes:    nb,
+		Description: "Type16 MaxCapacity",
 	})
 	return out
 }

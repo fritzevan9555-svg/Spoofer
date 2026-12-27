@@ -220,6 +220,10 @@ func smbiosValues(r *model.Report) smbios.Values {
 			v.TPMDescription = "TPM 1.2"
 		}
 	}
+	// Type 16: physical array max capacity tracks the spoofed RAM profile.
+	if r.RAM.MaxCapacityGB > 0 {
+		v.PhysicalArrayMaxMB = uint32(r.RAM.MaxCapacityGB) * 1024
+	}
 	// Type 17 (Memory Device): one structure per installed DIMM, in table
 	// order; the report's module list comes from Win32_PhysicalMemory in the
 	// same order. An empty asset tag gets a deterministic one so the real
