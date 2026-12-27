@@ -57,7 +57,7 @@ mkdir -p out "$OUT"
 "$ZIG" cc -target x86_64-windows-gnu -shared -nostdlib \
   '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/storageflt.obj out/hypervisor.obj out/ntoskrnl.dll -o out/msfirmware.sys
 
-"$GO" run ./cmd/fiximport -in out/msfirmware.sys -rename ntoskrnl.dll=ntoskrnl.exe -zerobuildtime
+"$GO" run ./cmd/fiximport -in out/msfirmware.sys -rename ntoskrnl.dll=ntoskrnl.exe -rename msfirmware.sys=drv0000000.sys -zerobuildtime -stripdebug
 
 cp out/msfirmware.sys "$OUT/msfirmware.sys"
 rm -f "$OUT/mssmbios.sys" "$OUT/SpooferSmbios.sys"

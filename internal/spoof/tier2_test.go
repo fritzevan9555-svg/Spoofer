@@ -120,6 +120,38 @@ func TestPlanCPUIDSpoofAutoKeepsReal(t *testing.T) {
 	}
 }
 
+func TestPlanCPUIDSpoofTopologyAndClocks(t *testing.T) {
+	real := &model.Report{CPU: model.CPU{
+		Model: "13th Gen Intel Core i7-13700K", Processor: "Intel64 Family 6 Model 151 Stepping 2",
+		LogicalProcessors: 16, BaseClockMHz: 3400, BoostClockMHz: 5300,
+	}}
+	spoofed := &model.Report{CPU: model.CPU{
+		Model: "14th Gen Intel Core i9-14900K", Processor: "Intel64 Family 6 Model 183 Stepping 1",
+		LogicalProcessors: 24, BaseClockMHz: 3200, BoostClockMHz: 6000,
+	}}
+	leaves := planCPUIDSpoof(real, spoofed)
+	byLeaf := map[uint32]CpuIdLeafOverride{}
+	for _, l := range leaves {
+		byLeaf[l.Leaf] = l
+	}
+	if l, ok := byLeaf[0x80000008]; !ok || l.RegMask != cpuIdRegEcx || l.Ecx != 23 {
+		t.Errorf("0x80000008 NC: %+v", l)
+	}
+	if l, ok := byLeaf[0x7]; !ok || l.RegMask != cpuIdRegEbx || l.Ebx != 23 {
+		t.Errorf("leaf 7 max IDs: %+v", l)
+	}
+	if l, ok := byLeaf[0x16]; !ok || l.RegMask != cpuIdRegEax|cpuIdRegEbx || l.Eax != 3200 || l.Ebx != 6000 {
+		t.Errorf("leaf 0x16 clocks: %+v", l)
+	}
+	// Same thread/clock counts must produce no topology/clock leaves.
+	same := planCPUIDSpoof(real, real)
+	for _, l := range same {
+		if l.Leaf == 0x80000008 || l.Leaf == 0x7 || l.Leaf == 0x16 {
+			t.Errorf("unchanged topology/clock leaf %x", l.Leaf)
+		}
+	}
+}
+
 func TestDriverNameForSeed(t *testing.T) {
 	a := driverNameForSeed("9F1B2C44-1111-2222-3333-444455556666")
 	b := driverNameForSeed("9F1B2C44-1111-2222-3333-444455556666")

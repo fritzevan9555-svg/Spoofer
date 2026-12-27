@@ -124,6 +124,7 @@ func main() {
 		in            = flag.String("in", "", "input/output PE file (patched in place)")
 		pairs         = multiFlag{}
 		zerobuildtime = flag.Bool("zerobuildtime", false, "zero all embedded timestamps for byte-reproducible output")
+		stripdebug    = flag.Bool("stripdebug", false, "zero debug-directory data (PDB path strings) and drop the directory entry")
 	)
 	flag.Var(&pairs, "rename", "from=to pair (same length required); repeatable")
 	flag.Parse()
@@ -152,6 +153,31 @@ func main() {
 	pe, err := openPE(*in)
 	if err != nil {
 		fatalf("%v", err)
+	}
+
+	if *stripdebug {
+		// Zero each debug record's raw data (PDB path) then drop the
+		// directory entry so the string is unfindable in the binary.
+		if dbgRVA, dbgSize := pe.dataDir(6); dbgRVA != 0 && dbgSize >= 28 {
+			if dbgOff, err := pe.rvaToOff(dbgRVA); err == nil {
+				end := dbgOff + (uint32(dbgSize)/28)*28
+				for off := dbgOff; off+28 <= end && off+28 <= uint32(len(pe.data)); off += 28 {
+					sizeOfData := binary.LittleEndian.Uint32(pe.data[off+16:])
+					rawPtr := binary.LittleEndian.Uint32(pe.data[off+24:])
+					if rawPtr != 0 && sizeOfData != 0 && int(rawPtr)+int(sizeOfData) <= len(pe.data) {
+						for i := uint32(0); i < sizeOfData; i++ {
+							pe.data[rawPtr+i] = 0
+						}
+					}
+				}
+			}
+		}
+		if nd := binary.LittleEndian.Uint32(pe.data[pe.opt+108:]); nd > 6 {
+			base := pe.opt + 112 + 6*8
+			binary.LittleEndian.PutUint32(pe.data[base:], 0)
+			binary.LittleEndian.PutUint32(pe.data[base+4:], 0)
+			fmt.Printf("fiximport: stripped debug directory in %s\n", *in)
+		}
 	}
 
 	if *zerobuildtime {
@@ -214,6 +240,19 @@ func main() {
 
 	if len(pairs) > 0 && patched == 0 {
 		fatalf("no import descriptors matched any -rename pattern")
+	}
+
+	// Rename every remaining raw occurrence (e.g. the export-directory
+	// module name) so no build-time file name leaks into the binary.
+	for from, to := range rename {
+		for start := 0; ; {
+			off := bytes.Index(pe.data[start:], []byte(from))
+			if off < 0 {
+				break
+			}
+			copy(pe.data[start+off:start+off+len(from)], []byte(to))
+			start += off + len(from)
+		}
 	}
 
 	if err := os.WriteFile(*in, pe.data, 0o644); err != nil {

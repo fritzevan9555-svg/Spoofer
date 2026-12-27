@@ -3,6 +3,7 @@ package spoof
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/fritzevan9555-svg/spoofer/internal/model"
@@ -161,6 +162,40 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 		Leaf:    0x40000000,
 		RegMask: cpuIdRegEbx | cpuIdRegEcx | cpuIdRegEdx,
 	})
+
+	// Topology: leaf 0x80000008 ECX (NC = logical processors - 1, low byte)
+	// and leaf 7 subleaf 0 EBX bits 15:0 (max addressable IDs). Patching only
+	// the count fields keeps every feature bit real.
+	if real.CPU.LogicalProcessors > 0 && spoofed.CPU.LogicalProcessors > 0 &&
+		spoofed.CPU.LogicalProcessors != real.CPU.LogicalProcessors {
+		threads := uint32(spoofed.CPU.LogicalProcessors - 1)
+		leaves = append(leaves, CpuIdLeafOverride{
+			Leaf: 0x80000008, RegMask: cpuIdRegEcx, Ecx: threads & 0xFF,
+		})
+		leaves = append(leaves, CpuIdLeafOverride{
+			Leaf: 0x7, RegMask: cpuIdRegEbx, Ebx: threads & 0xFFFF,
+		})
+	}
+
+	// Clocks: leaf 0x16 (base MHz in EAX, max MHz in EBX) when the profile
+	// changes the clocks. Bus MHz (ECX) stays real. One entry only: the
+	// hypervisor patches the first matching leaf and breaks.
+	{
+		clk := CpuIdLeafOverride{Leaf: 0x16}
+		if real.CPU.BaseClockMHz > 0 && spoofed.CPU.BaseClockMHz > 0 &&
+			spoofed.CPU.BaseClockMHz != real.CPU.BaseClockMHz {
+			clk.RegMask |= cpuIdRegEax
+			clk.Eax = uint32(math.Round(spoofed.CPU.BaseClockMHz))
+		}
+		if real.CPU.BoostClockMHz > 0 && spoofed.CPU.BoostClockMHz > 0 &&
+			spoofed.CPU.BoostClockMHz != real.CPU.BoostClockMHz {
+			clk.RegMask |= cpuIdRegEbx
+			clk.Ebx = uint32(math.Round(spoofed.CPU.BoostClockMHz))
+		}
+		if clk.RegMask != 0 {
+			leaves = append(leaves, clk)
+		}
+	}
 
 	captionChanged := !strings.EqualFold(strings.TrimSpace(real.CPU.Processor), strings.TrimSpace(spoofed.CPU.Processor))
 	brandChanged := real.CPU.Model != "" && spoofed.CPU.Model != "" &&
