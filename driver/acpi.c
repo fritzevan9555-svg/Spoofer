@@ -92,18 +92,23 @@ VOID SpoofApplyAcpiPlan(VOID) {
 
     if (!g_AcpiPlanLoaded) return;
 
-    /* Scan the first 1 MiB of physical memory (16-byte aligned) for the RSDP. */
-    for (i = 0; i < 0x100000UL; i += 16) {
-        UCHAR *P = (UCHAR *)MapPhys(i, 20);
-        if (!P) continue;
-        if (P[0] == 'R' && P[1] == 'S' && P[2] == 'D' && P[3] == ' ' &&
-            P[4] == ' ' && P[5] == 'P' && P[6] == 'T' && P[7] == 'R' && P[8] == ' ') {
-            ULONG sum = 0, k;
-            for (k = 0; k < 20; k++) sum += P[k];
-            if ((sum & 0xFFu) == 0) { rsdpPhys = i; }
+    /* Scan the first 1 MiB of physical memory (16-byte aligned) for the RSDP.
+     * Map the whole range once: 65k individual MmMapIoSpace calls during
+     * boot can stall DriverEntry for minutes. */
+    {
+        UCHAR *W = (UCHAR *)MapPhys(0, 0x100000);
+        if (W) {
+            for (i = 0; i + 20 <= 0x100000UL; i += 16) {
+                UCHAR *P = W + i;
+                if (P[0] == 'R' && P[1] == 'S' && P[2] == 'D' && P[3] == ' ' &&
+                    P[4] == ' ' && P[5] == 'P' && P[6] == 'T' && P[7] == 'R' && P[8] == ' ') {
+                    ULONG sum = 0, k;
+                    for (k = 0; k < 20; k++) sum += P[k];
+                    if ((sum & 0xFFu) == 0) { rsdpPhys = i; break; }
+                }
+            }
+            MmUnmapIoSpace(W, 0x100000);
         }
-        MmUnmapIoSpace(P, 20);
-        if (rsdpPhys) break;
     }
     if (rsdpPhys == 0) return;
 
