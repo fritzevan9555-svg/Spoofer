@@ -22,6 +22,13 @@ type Change struct {
 }
 
 // State is the on-disk record of an applied spoof.
+// NetMACRecord persists one Enum\PCI instance-key MAC rewrite.
+type NetMACRecord struct {
+	InstancePath string `json:"instancePath"` // HKLM\SYSTEM\CurrentControlSet\Enum\PCI\...
+	OldNetwork   string `json:"oldNetwork,omitempty"`
+	OldPermanent string `json:"oldPermanent,omitempty"`
+}
+
 type State struct {
 	AppliedAt     time.Time         `json:"appliedAt"`
 	ProfileName   string            `json:"profileName"`
@@ -91,6 +98,8 @@ type State struct {
 	TPMPCRs []TPMPCRRecord `json:"tpmPCRs,omitempty"`
 	// UEFIVars records extra UEFI variable writes (db/dbx hash rewrites).
 	UEFIVars []UEFIVarRecord `json:"uefiVars,omitempty"`
+	// NetMACs records Enum\PCI instance-key MAC rewrites (permanent MAC).
+	NetMACs []NetMACRecord `json:"netMACs,omitempty"`
 	// CpuIdSpoofed records the CPUID leaf override plan applied through the
 	// hypervisor shim (msfirmware.sys), so verify can read the patched leaves
 	// back and restore can remove the plan. Nil when CPUID spoofing was not

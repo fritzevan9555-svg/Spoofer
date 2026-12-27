@@ -63,6 +63,10 @@ type SmbiosDriverRecord struct {
 	// DriverHidden records that the driver unlinked itself from
 	// PsLoadedModuleList (IOCTL 0x805) after apply.
 	DriverHidden bool `json:"driverHidden,omitempty"`
+	// HvFallback records that the VMX shim could not launch (Hyper-V/VBS
+	// owns VMX), so CPUID reads native and only the SCPU registry plan
+	// carries the CPU identity.
+	HvFallback bool `json:"hvFallback,omitempty"`
 	// ExtraFilters records UpperFilters installs on non-disk classes (USB,
 	// HID, Image, Display, Monitor, Media) so the USB serial/descriptor
 	// filters attach to those device stacks too.

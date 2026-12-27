@@ -2,7 +2,11 @@
 
 package spoof
 
-import "github.com/StackExchange/wmi"
+import (
+	"os/exec"
+
+	"github.com/StackExchange/wmi"
+)
 
 // bitLockerProtectedVolumes returns the drive letters of volumes whose
 // BitLocker state would make an on-disk disk-signature / GPT-GUID rewrite
@@ -32,4 +36,22 @@ func bitLockerProtectedVolumes() []string {
 		}
 	}
 	return out
+}
+
+// suspendBitLocker suspends protection on every lettered volume via
+// manage-bde -protectors -disable (suspension lasts until next reboot).
+// Returns true only when every lettered volume suspended; "(unknown volume)"
+// entries are ignored. Rewrites done during suspension do not trip a
+// recovery prompt, so the caller can safely rewrite disk/partition GUIDs.
+func suspendBitLocker(vols []string) bool {
+	ok := true
+	for _, v := range vols {
+		if len(v) < 2 || v[1] != ':' {
+			continue
+		}
+		if err := exec.Command("manage-bde.exe", "-protectors", "-disable", v[:2]).Run(); err != nil {
+			ok = false
+		}
+	}
+	return ok && len(vols) > 0
 }

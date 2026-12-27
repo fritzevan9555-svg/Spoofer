@@ -421,6 +421,24 @@ func backdateDriverFile(sysPath string) {
 	_ = os.Chtimes(sysPath, t, t)
 }
 
+// maskDriverTraces removes the obvious self-detection fingerprints of the
+// driver after apply: an empty Description and a deleted Enum subkey on the
+// service key. The service key itself and UpperFilters must stay (the
+// driver loads and attaches through them), but they carry no name beyond the
+// random per-install driver name. Best-effort; warnings only.
+func maskDriverTraces() {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, driverSvcKey, registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	_ = k.DeleteValue("Description")
+	if ek, err := registry.OpenKey(k, "Enum", registry.SET_VALUE); err == nil {
+		ek.Close()
+		_ = registry.DeleteKey(registry.LOCAL_MACHINE, driverSvcKey+`\Enum`)
+	}
+}
+
 // serviceValue is one value to write into the service registry key.
 type serviceValue struct {
 	name  string
@@ -1200,6 +1218,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 
 	patched := true
 	hidden := false
+	hvFallback := false
 	if err := smbiosDriverApply(f, plain); err != nil {
 		patched = false
 		warnings = append(warnings, fmt.Sprintf("kernel driver: apply: %v", err))
@@ -1207,6 +1226,18 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 		warnings = append(warnings, fmt.Sprintf("kernel driver: hide: %v", herr))
 	} else {
 		hidden = true
+	}
+	if patched {
+		// VMX shim unavailable (Hyper-V/VBS already owns VMX, or VMX
+		// disabled): CPUID leaves read native. The SCPU registry plan is
+		// the fallback — the driver still rebuilds the CPU identity registry
+		// subtree from it at boot, so registry-based readers see the spoof.
+		if status, serr := smbiosDriverStatus(f); serr == nil && status.HvSupported == 0 {
+			hvFallback = true
+			warnings = append(warnings, fmt.Sprintf(
+				"VMX shim unavailable (reason 0x%08X): CPUID reads the real CPU; registry CPU identity fallback only",
+				status.HvReason))
+		}
 	}
 
 	// PnP disk instance keys whose names embed the real serial (USBSTOR, ...)
@@ -1228,6 +1259,9 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 			patchCount = len(plan.Patches)
 			skipped = plan.Skipped
 		}
+		if patched {
+			maskDriverTraces()
+		}
 		st.SmbiosDriver = &SmbiosDriverRecord{
 			Patched:         patched,
 			PatchCount:      patchCount,
@@ -1240,6 +1274,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 			FilterBackup:    filterBackup,
 			DriverName:      driverSvcName,
 			DriverHidden:    hidden,
+			HvFallback:      hvFallback,
 			ExtraFilters:    extraFilters,
 		}
 	}

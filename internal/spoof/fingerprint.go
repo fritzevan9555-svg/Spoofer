@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
@@ -24,6 +25,7 @@ const (
 	regHwProfile    = `HKLM\SYSTEM\CurrentControlSet\Control\IDConfigDB\Hardware Profiles\0001`
 	regNetworkClass = `HKLM\SYSTEM\CurrentControlSet\Control\Network\` + classNetGUID
 	regSecureBoot   = `HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State\UEFISecureBootEnabled`
+	regWinNTVersion = `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`
 )
 
 // FingerprintRegistryChanges returns the typed registry changes for the
@@ -80,6 +82,21 @@ func FingerprintRegistryChanges(r *model.Report) []Change {
 		add(regWuKey+`\PingId`, "SZ", strings.ToUpper(deterministicGUID("wu:"+r.Identifiers.MachineGUID)))
 		add(regWuKey+`\AccountDomainSid`, "SZ", accountDomainSID(r))
 		add(regHwProfile+`\HwProfileGuid`, "SZ", "{"+strings.ToUpper(deterministicGUID("hwprofile:"+r.Identifiers.MachineGUID))+"}")
+	}
+
+	// Windows install date: Win32_OperatingSystem.InstallDate is derived
+	// from the InstallDate DWORD (Unix seconds) under CurrentVersion.
+	// The profile's spoofed InstallationDate must be written here, not
+	// only consumed by the DUID/NetworkList signatures.
+	if d := strings.TrimSpace(r.Identifiers.InstallationDate); d != "" {
+		// Only write when the profile actually carries a date; installDateUnix
+		// falls back to a deterministic value for empty reports.
+		for _, layout := range []string{"2006-01-02", "01/02/2006", "2006.01.02"} {
+			if t, err := time.ParseInLocation(layout, d, time.UTC); err == nil {
+				add(regWinNTVersion+`\InstallDate`, "DWORD", fmt.Sprintf("%d", t.Unix()))
+				break
+			}
+		}
 	}
 
 	// Secure Boot registry mirror. Confirm-SecureBootUEFI reads the UEFI

@@ -143,6 +143,13 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	changes = append(changes, dbChangesList...)
 	warnings = append(warnings, dbWarnings...)
 
+	// NIC permanent MAC: write both MACs to each adapter's Enum\PCI
+	// instance key so the miniport reads the spoofed addresses from its own
+	// parameter key, not just the class key.
+	netChangesList, netWarnings := applyPermanentMACs(report, st)
+	changes = append(changes, netChangesList...)
+	warnings = append(warnings, netWarnings...)
+
 	// MountedDevices holds the mount manager's volume database: volume-GUID
 	// symbolic links and per-volume unique-id blobs (MBR disk signature +
 	// partition offset, or GPT partition GUID). Boot-time anti-cheat and disk
@@ -153,10 +160,16 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	// recovery prompt); volume-GUID link renames still apply.
 	skipDiskIDs := false
 	if len(bitLockerVols) > 0 {
-		skipDiskIDs = true
-		warnings = append(warnings, fmt.Sprintf(
-			"BitLocker active on %s: skipped on-disk disk-signature/GPT-GUID rewrites to avoid a recovery prompt",
-			strings.Join(bitLockerVols, ", ")))
+		if suspendBitLocker(bitLockerVols) {
+			warnings = append(warnings, fmt.Sprintf(
+				"BitLocker suspended on %s: on-disk disk-signature/GPT-GUID rewrites applied during suspension",
+				strings.Join(bitLockerVols, ", ")))
+		} else {
+			skipDiskIDs = true
+			warnings = append(warnings, fmt.Sprintf(
+				"BitLocker active on %s (suspend failed): skipped on-disk disk-signature/GPT-GUID rewrites to avoid a recovery prompt",
+				strings.Join(bitLockerVols, ", ")))
+		}
 	}
 	mountChangesList, mountWarnings := applyMountedDevicesSpoof(report, st, skipDiskIDs)
 	changes = append(changes, mountChangesList...)
@@ -181,6 +194,7 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	// the prefetcher from recreating them on the next run.
 	warnings = append(warnings, purgePrefetch()...)
 	warnings = append(warnings, purgeAppCompatCache()...)
+	warnings = append(warnings, purgeAmcacheFiles()...)
 	warnings = append(warnings, purgeUserAssist()...)
 	warnings = append(warnings, purgeSRUDB()...)
 	warnings = append(warnings, purgeSetupAPILogs()...)
@@ -302,6 +316,10 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 	dbDryChanges, dbDryWarnings := dryRunUEFIDbDbx(report)
 	changes = append(changes, dbDryChanges...)
 	warnings = append(warnings, dbDryWarnings...)
+
+	netDryChanges, netDryWarnings := dryRunPermanentMACs(report)
+	changes = append(changes, netDryChanges...)
+	warnings = append(warnings, netDryWarnings...)
 
 	// MountedDevices: the planner is pure, so running it against the current
 	// enumeration reproduces apply's plan exactly. The value names contain
@@ -463,6 +481,9 @@ func (b *windowsBackend) Restore(st *State) ([]Change, []string, error) {
 	dbChangesList, dbWarnings := restoreUEFIDbDbx(st)
 	changes = append(changes, dbChangesList...)
 	warnings = append(warnings, dbWarnings...)
+	netChangesList, netWarnings := restorePermanentMACs(st)
+	changes = append(changes, netChangesList...)
+	warnings = append(warnings, netWarnings...)
 	broadcastEnvChange()
 	return changes, warnings, nil
 }
@@ -665,6 +686,9 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 	dbItems, dbWarnings := verifyUEFIDbDbx(st)
 	items = append(items, dbItems...)
 	warnings = append(warnings, dbWarnings...)
+	netItems, netWarnings := verifyPermanentMACs(st)
+	items = append(items, netItems...)
+	warnings = append(warnings, netWarnings...)
 
 	// Disk identity rewrites (storage filter): ok after the filter attaches at
 	// boot, skipped (reboot required) before it.

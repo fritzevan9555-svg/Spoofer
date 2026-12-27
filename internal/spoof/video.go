@@ -1,6 +1,9 @@
 package spoof
 
 import (
+	"encoding/binary"
+	"encoding/hex"
+	"hash/fnv"
 	"sort"
 	"strings"
 
@@ -29,6 +32,19 @@ type VideoRecord struct {
 	DriverVersion string `json:"driverVersion,omitempty"`
 	DriverDate    string `json:"driverDate,omitempty"`
 	VideoBIOS     string `json:"videoBios,omitempty"`
+	// Luid is the dxgkrnl adapter LUID (8-byte little-endian, hex) persisted
+	// under the instance key; read directly by fingerprinters.
+	Luid string `json:"luid,omitempty"`
+}
+
+// spoofedVideoLuid derives a deterministic random adapter LUID from the
+// machine GUID, so re-applies of the same profile keep the same LUID.
+func spoofedVideoLuid(r *model.Report) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("msfirmware-video-luid-v1\x00" + r.Identifiers.MachineGUID))
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], h.Sum64())
+	return hex.EncodeToString(b[:])
 }
 
 // planVideoSpoof derives the Control\Video rewrite from the spoofed report.
@@ -63,6 +79,7 @@ func planVideoSpoof(instances []VideoInstanceInput, r *model.Report) []VideoReco
 			DriverVersion: strings.TrimSpace(r.GPU.DriverVersion),
 			DriverDate:    strings.TrimSpace(r.GPU.DriverDate),
 			VideoBIOS:     strings.TrimSpace(r.GPU.BIOSVersion),
+			Luid:          spoofedVideoLuid(r),
 		}
 		if rec.DriverDesc == "" && rec.DriverVersion == "" && rec.DriverDate == "" && rec.VideoBIOS == "" {
 			continue // the report carries no GPU identity to write
@@ -88,5 +105,8 @@ func videoChanges(rec VideoRecord) []Change {
 	add("DriverVersion", rec.DriverVersion)
 	add("DriverDate", rec.DriverDate)
 	add("VideoBIOS", rec.VideoBIOS)
+	if rec.Luid != "" {
+		changes = append(changes, Change{Target: "registry", Key: rec.KeyPath + `\Luid`, Type: "BINARY", New: rec.Luid})
+	}
 	return changes
 }

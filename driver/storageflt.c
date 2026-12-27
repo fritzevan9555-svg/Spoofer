@@ -1038,9 +1038,12 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
     if (code == SPOOF_IOCTL_STORAGE_PROTOCOL_COMMAND) {
         ULONG lim = FltMin(outLen, infoLen ? infoLen : outLen);
         if (lim >= 0x50) {
+            /* STORAGE_PROTOCOL_COMMAND: ProtocolType @0x08, DataSize @0x0C,
+             * DataOffset @0x10 (offset of the STORAGE_PROTOCOL_DATA_DESCRIPTOR
+             * from the start of this structure). */
             ULONG proto = FltU32(Sys + 0x08);
-            ULONG dataOff = FltU32(Sys + 0x34);
-            ULONG dataLen = FltU32(Sys + 0x24);
+            ULONG dataLen = FltU32(Sys + 0x0C);
+            ULONG dataOff = FltU32(Sys + 0x10);
             if (proto == 3 && dataLen >= 72 && dataOff < outLen && dataLen <= outLen - dataOff) {
                 RewriteNvmeBuffer(Sys + dataOff, dataLen);
             }
