@@ -135,7 +135,7 @@ func stateDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".spoofer"), nil
+	return filepath.Join(home, ".msfirmware"), nil
 }
 
 func (e *Engine) statePath() string { return filepath.Join(e.StateDir, "state.json") }
@@ -149,6 +149,7 @@ func (e *Engine) LoadState() (*State, error) {
 		}
 		return nil, err
 	}
+	data = unobfuscateState(data)
 	var st State
 	if err := json.Unmarshal(data, &st); err != nil {
 		return nil, fmt.Errorf("parse state: %w", err)
@@ -164,7 +165,25 @@ func (e *Engine) saveState(st *State) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(e.statePath(), data, 0o644)
+	return os.WriteFile(e.statePath(), obfuscateState(data), 0o600)
+}
+
+// obfuscateState XOR-masks the state JSON (same mask family as the driver
+// plan) so a plain read of state.json shows no firmware values. Plain JSON
+// (legacy files) decodes unchanged.
+func obfuscateState(data []byte) []byte {
+	out := make([]byte, len(data))
+	for i, b := range data {
+		out[i] = b ^ byte(0x5A+i*13)
+	}
+	return out
+}
+
+func unobfuscateState(data []byte) []byte {
+	if len(data) > 0 && data[0] == '{' {
+		return data // legacy plain JSON
+	}
+	return obfuscateState(data) // XOR is its own inverse
 }
 
 // ApplyResult reports what an apply/restore did. Non-fatal problems (a key

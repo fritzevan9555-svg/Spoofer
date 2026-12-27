@@ -100,11 +100,11 @@ Running `spoofer.exe` with **no arguments** spoofs the machine once, permanently
 
 ## How it works
 
-- **Windows:** values are written to the registry (e.g. `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorNameString`, `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`, device-class keys) and `WM_SETTINGCHANGE` is broadcast so apps pick up changes. Every original value is backed up to `~/.spoofer/state.json` before being touched. On top of the registry, the boot-start **msfirmware** kernel driver patches the SMBIOS firmware tables in memory (Types 0/1/2/3/4/17), re-applies the CPU registry values at boot, and attaches as a DiskDrive class upper filter that rewrites the drive identity every storage read path returns (serial/model/firmware + PnP instance serial).
+- **Windows:** values are written to the registry (e.g. `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorNameString`, `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`, device-class keys) and `WM_SETTINGCHANGE` is broadcast so apps pick up changes. Every original value is backed up to `~/.msfirmware/state.json` (XOR-obfuscated) before being touched. On top of the registry, the boot-start **msfirmware** kernel driver patches the SMBIOS firmware tables in memory (Types 0/1/2/3/4/17), re-applies the CPU registry values at boot, and attaches as a DiskDrive class upper filter that rewrites the drive identity every storage read path returns (serial/model/firmware + PnP instance serial).
 - **macOS / Linux:** spoofed values are exported as `SPOOF_*` environment variables via `~/.spoofer/env.sh` (source it in your shell, or use `spoofer env`).
 - **Restore** replays the backups recorded in the state file, including deletions, and removes the driver's filter registration, service, certificate and boot plan.
 
-State directory: `~/.spoofer` (override with `SPOOFER_STATE_DIR`).
+State directory: `~/.msfirmware` (override with `SPOOFER_STATE_DIR`).
 
 Applies are **warning-tolerant**: a locked key or unreadable boot sector produces a warning, not an abort — everything else still applies and is listed at the end of the run.
 
