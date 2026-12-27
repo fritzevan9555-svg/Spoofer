@@ -925,8 +925,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     DriverObject->DriverUnload = SmbiosUnload;
 
     DrvExt = (PDRIVER_EXTENSION_X64)DriverObject->DriverExtension;
-    /* BISECT (v1.33.23): AddDevice disabled (no DiskDrive filter attach). */
-    /* if (DrvExt) DrvExt->AddDevice = SpoofFilterAddDevice; */
+    if (DrvExt) DrvExt->AddDevice = SpoofFilterAddDevice;
 
     Status = IoCreateSymbolicLink(&g_LinkName, &g_DeviceName);
     if (Status != STATUS_SUCCESS) {
@@ -936,8 +935,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     g_DeviceObject = DeviceObject;
 
     {
-        /* BISECT (v1.33.22): ScanSmbios disabled. */
-        NTSTATUS ScanStatus = STATUS_SUCCESS; /* ScanSmbios(Ext); */
+        NTSTATUS ScanStatus = ScanSmbios(Ext);
         if (ScanStatus != STATUS_SUCCESS) {
             DbgPrintEx(78, 0, "drv: no SMBIOS table (0x%08X)\n", (unsigned int)ScanStatus);
         }
@@ -959,9 +957,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
             for (k = 0; k < RawSize; k++) {
                 RawData[k] ^= (UCHAR)(0x5A + (UCHAR)(k * 13));
             }
-            /* BISECT (v1.33.21): boot plan apply disabled. */
-            /* Status = ApplyUnifiedPlan(Ext, RawData, RawSize); */
-            Status = STATUS_SUCCESS;
+            Status = ApplyUnifiedPlan(Ext, RawData, RawSize);
             DbgPrintEx(78, 0, "drv: boot plan %s (smbios patches=%u)\n",
                 Status == STATUS_SUCCESS ? "applied" : "partial", (unsigned int)Ext->PatchCount);
             ExFreePoolWithTag(RawBuf, SPOOF_DRIVER_TAG);
@@ -972,8 +968,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
 
     /* Start the resident VMX CPUID/PCI-config shim after the boot plan is in
      * place so every subsequent CPUID execution on every CPU sees the plan. */
-    /* BISECT (v1.33.20): VMX shim disabled to isolate the boot hang. */
-    /* SpoofHvInit(); */
+    SpoofHvInit();
 
     DbgPrintEx(78, 0, "drv: loaded v%u (table=%p len=%u patched=%u hv=%u/%u cpuid=%u pci=%u)\n",
         (unsigned int)SPOOF_DRIVER_VERSION, (void *)Ext->TableBase,
