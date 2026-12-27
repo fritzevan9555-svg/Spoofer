@@ -153,21 +153,26 @@ jobs:
           go build -o out/spoofer.exe .
           ./out/spoofer.exe auto --seed 424242
           if ($LASTEXITCODE -ne 0) { throw "spoofer auto failed ($LASTEXITCODE)" }
+          # Driver identity is per-install (state.smbiosDriver.driverName,
+          # e.g. drvXXXXXXXX); never hardcode "msfirmware".
+          $state0 = Get-Content "$env:USERPROFILE\.spoofer\state.json" -Raw | ConvertFrom-Json
+          $dname = $state0.smbiosDriver.driverName
+          if (-not $dname) { $dname = 'msfirmware' }
           # The SCM must hold a running boot-start service after apply.
-          $svc = Get-CimInstance Win32_Service -Filter "Name='msfirmware'"
-          if (-not $svc) { throw "msfirmware service missing after apply" }
-          if ($svc.State -ne "Running") { throw "msfirmware state after apply: $($svc.State)" }
-          if ($svc.StartMode -ne "Boot") { throw "msfirmware StartMode after apply: $($svc.StartMode)" }
+          $svc = Get-CimInstance Win32_Service -Filter "Name='$dname'"
+          if (-not $svc) { throw "$dname service missing after apply" }
+          if ($svc.State -ne "Running") { throw "$dname state after apply: $($svc.State)" }
+          if ($svc.StartMode -ne "Boot") { throw "$dname StartMode after apply: $($svc.StartMode)" }
           # The exe's own verify pass reads the patched tables back through
           # the driver (status + boot plan + field-level read-back).
           ./out/spoofer.exe verify
           if ($LASTEXITCODE -ne 0) { throw "spoofer verify failed ($LASTEXITCODE)" }
           # The unified boot plan and the DiskDrive upper-filter registration
           # must exist after apply (storage identity attaches at next boot).
-          $plan = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\msfirmware' -Name DriverData
+          $plan = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$dname" -Name DriverData
           if (-not $plan.DriverData) { throw "DriverData boot plan missing after apply" }
           $uf = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}' -Name UpperFilters).UpperFilters)
-          if ($uf -notcontains 'msfirmware') { throw "msfirmware missing from DiskDrive UpperFilters: $($uf -join ',')" }
+          if ($uf -notcontains $dname) { throw "$dname missing from DiskDrive UpperFilters: $($uf -join ',')" }
           # Independent reader: WMI reads the same in-memory SMBIOS tables the
           # driver patched, so a spoofed serial must show up here too (this is
           # the anti-cheat / control-panel view). Recycle Winmgmt first so no
@@ -190,18 +195,18 @@ jobs:
           # Restore must leave no driver artifact behind.
           ./out/spoofer.exe restore
           if ($LASTEXITCODE -ne 0) { throw "spoofer restore failed ($LASTEXITCODE)" }
-          $svc = Get-CimInstance Win32_Service -Filter "Name='msfirmware'" -ErrorAction SilentlyContinue
-          if ($svc) { throw "msfirmware service still present after restore (state $($svc.State))" }
+          $svc = Get-CimInstance Win32_Service -Filter "Name='$dname'" -ErrorAction SilentlyContinue
+          if ($svc) { throw "$dname service still present after restore (state $($svc.State))" }
           $uf = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}' -Name UpperFilters).UpperFilters)
-          if ($uf -contains 'msfirmware') { throw "msfirmware still in DiskDrive UpperFilters after restore" }
-          if (Test-Path "$env:SystemRoot\System32\drivers\msfirmware.sys") {
+          if ($uf -contains $dname) { throw "$dname still in DiskDrive UpperFilters after restore" }
+          if (Test-Path "$env:SystemRoot\System32\drivers\$dname.sys") {
             # The boot-start image cannot unload while attached as a disk
             # filter; restore schedules it for deletion on the next boot.
             $pfro = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations
             $scheduled = $false
-            if ($pfro) { foreach ($entry in $pfro) { if ($entry -like '*msfirmware.sys*') { $scheduled = $true } } }
+            if ($pfro) { foreach ($entry in $pfro) { if ($entry -like "*$dname.sys*") { $scheduled = $true } } }
             if (-not $scheduled) { throw "driver file still present after restore and not scheduled for deletion" }
-            Write-Host "msfirmware.sys scheduled for deletion at next reboot"
+            Write-Host "$dname.sys scheduled for deletion at next reboot"
           }
           Write-Host "production driver end-to-end: PASS"
       - name: Re-apply and reboot (boot-plan proof)
@@ -248,12 +253,15 @@ jobs:
           go build -o out/spoofer.exe .
           # The runner reconnects after the reboot; the boot-start service
           # must be running and verify must read the patched tables back.
-          $svc = Get-CimInstance Win32_Service -Filter "Name='msfirmware'"
-          if (-not $svc) { throw "msfirmware service missing after reboot" }
-          if ($svc.State -ne "Running") { throw "msfirmware state after reboot: $($svc.State)" }
+          $state0 = Get-Content "$env:USERPROFILE\.spoofer\state.json" -Raw | ConvertFrom-Json
+          $dname = $state0.smbiosDriver.driverName
+          if (-not $dname) { $dname = 'msfirmware' }
+          $svc = Get-CimInstance Win32_Service -Filter "Name='$dname'"
+          if (-not $svc) { throw "$dname service missing after reboot" }
+          if ($svc.State -ne "Running") { throw "$dname state after reboot: $($svc.State)" }
           ./out/spoofer.exe verify
           if ($LASTEXITCODE -ne 0) { throw "spoofer verify failed after reboot ($LASTEXITCODE)" }
-          $plan = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\msfirmware' -Name DriverData -ErrorAction SilentlyContinue
+          $plan = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$dname" -Name DriverData -ErrorAction SilentlyContinue
           if (-not $plan.DriverData) { throw "DriverData boot plan missing after reboot" }
           Write-Host "reboot-verify: PASS"
 
