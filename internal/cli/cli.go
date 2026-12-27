@@ -97,7 +97,7 @@ func runCommand(cmd string, stdout, stderr io.Writer) int {
 	case "env":
 		return cmdEnv(fs, stdout, stderr)
 	case "version":
-		fmt.Fprintf(stdout, "Spoofer %s\n", Version)
+		fmt.Fprintf(stdout, "msfirmware %s\n", Version)
 		return 0
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usageText)
