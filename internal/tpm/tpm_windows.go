@@ -67,10 +67,13 @@ type Client struct {
 // Open creates a TBS context and verifies a TPM 2.0 device backs it. On
 // systems without a TPM (or with only a 1.2 chip) it returns an error the
 // caller treats as "no spoofable TPM".
-func Open() (*Client, error) {
-	if _, err := tpmDLL.Handle(); err != nil {
-		return nil, fmt.Errorf("tpm: load tpm.dll: %w", err)
-	}
+func Open() (c *Client, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			c, err = nil, fmt.Errorf("tpm: load tpm.dll: %v", r)
+		}
+	}()
+	_ = tpmDLL.Handle() // panics when tpm.dll is absent; recovered above
 	// Prefer the version-two context (explicit TPM 2.0 selection); fall back
 	// to the version-one context on stacks that reject it.
 	for _, p := range []tbsContextParams{
