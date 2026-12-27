@@ -141,6 +141,11 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	changes = append(changes, ekChangesList...)
 	warnings = append(warnings, ekWarnings...)
 
+	// UEFI PK/KEK: replace the trust-root cert blobs with planned fakes.
+	pkChangesList, pkWarnings := applyUEFIPKKEK(report, st)
+	changes = append(changes, pkChangesList...)
+	warnings = append(warnings, pkWarnings...)
+
 	// UEFI db/dbx: rewrite each signature hash with a random digest.
 	dbChangesList, dbWarnings := applyUEFIDbDbx(report, st)
 	changes = append(changes, dbChangesList...)
@@ -689,6 +694,7 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 	dbItems, dbWarnings := verifyUEFIDbDbx(st)
 	items = append(items, dbItems...)
 	warnings = append(warnings, dbWarnings...)
+	items = append(items, verifyUEFIPKKEK(st)...)
 	netItems, netWarnings := verifyPermanentMACs(st)
 	items = append(items, netItems...)
 	warnings = append(warnings, netWarnings...)

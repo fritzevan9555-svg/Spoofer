@@ -190,10 +190,9 @@ static NTSTATUS TestDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp)
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG Info = 0;
 
-    Ext->IOCTLCount++;
-
     switch (IoControlCode) {
     case IOCTL_SPOOF_TEST_PING: {
+        Ext->IOCTLCount++;
         PSPOOF_TEST_PING Ping = (PSPOOF_TEST_PING)Irp->AssociatedIrp.SystemBuffer;
         if (InLen < sizeof(SPOOF_TEST_PING) || OutLen < sizeof(SPOOF_TEST_PING)) {
             Status = STATUS_BUFFER_TOO_SMALL;
@@ -209,6 +208,7 @@ static NTSTATUS TestDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp)
         break;
     }
     case IOCTL_SPOOF_TEST_ECHO: {
+        Ext->IOCTLCount++;
         PSPOOF_TEST_ECHO Echo = (PSPOOF_TEST_ECHO)Irp->AssociatedIrp.SystemBuffer;
         ULONG i;
         if (InLen < sizeof(SPOOF_TEST_ECHO) || OutLen < sizeof(SPOOF_TEST_ECHO)) {
