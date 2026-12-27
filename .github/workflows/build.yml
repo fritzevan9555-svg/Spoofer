@@ -203,6 +203,16 @@ jobs:
             Write-Host "msfirmware.sys scheduled for deletion at next reboot"
           }
           Write-Host "production driver end-to-end: PASS"
+      - name: Re-apply and reboot (boot-plan proof)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          ./out/spoofer.exe auto --seed 424242
+          if ($LASTEXITCODE -ne 0) { throw "spoofer auto (reboot leg) failed ($LASTEXITCODE)" }
+          # The boot-start driver must re-apply DriverData, attach the
+          # UpperFilters and launch the VMX shim after this restart. The
+          # reboot-verify job below proves it on the restarted runner.
+          Restart-Computer -Force
       # Keep the exact binaries the loader saw: when a stage fails on the
       # runner, the artifact is the only way to disassemble what actually ran.
       - name: Upload driver artifacts
@@ -220,8 +230,34 @@ jobs:
             out/drvtest.exe
             out/spoofer.exe
 
+  reboot-verify:
+    name: reboot-verify (windows-latest, after Restart-Computer)
+    needs: [driver-test]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          check-latest: false
+      - name: Verify spoof survived the reboot
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          go build -o out/spoofer.exe .
+          # The runner reconnects after the reboot; the boot-start service
+          # must be running and verify must read the patched tables back.
+          $svc = Get-CimInstance Win32_Service -Filter "Name='msfirmware'"
+          if (-not $svc) { throw "msfirmware service missing after reboot" }
+          if ($svc.State -ne "Running") { throw "msfirmware state after reboot: $($svc.State)" }
+          ./out/spoofer.exe verify
+          if ($LASTEXITCODE -ne 0) { throw "spoofer verify failed after reboot ($LASTEXITCODE)" }
+          $plan = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\msfirmware' -Name DriverData -ErrorAction SilentlyContinue
+          if (-not $plan.DriverData) { throw "DriverData boot plan missing after reboot" }
+          Write-Host "reboot-verify: PASS"
+
   build:
-    needs: [test-ubuntu, test-windows, test-macos]
+    needs: [test-ubuntu, test-windows, test-macos, reboot-verify]
     # Run the cross-builds even when the macOS leg was cancelled while queued;
     # only a real test failure on any platform should skip the binaries.
     if: ${{ !failure() }}
@@ -243,7 +279,7 @@ jobs:
   # macOS capacity flake can never turn a run red or skip the binaries again.
   gate:
     name: gate
-    needs: [test-ubuntu, test-windows, test-macos, build, driver-test]
+    needs: [test-ubuntu, test-windows, test-macos, build, driver-test, reboot-verify]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -254,12 +290,14 @@ jobs:
           MACOS: ${{ needs.test-macos.result }}
           BUILD: ${{ needs.build.result }}
           DRIVER: ${{ needs.driver-test.result }}
+          REBOOT: ${{ needs.reboot-verify.result }}
         run: |
           echo "test-ubuntu: $UBUNTU"
           echo "test-windows: $WINDOWS"
           echo "test-macos:   $MACOS"
           echo "build:        $BUILD"
           echo "driver-test:  $DRIVER"
+          echo "reboot:       $REBOOT"
           status=0
           # Required: ubuntu, windows, the binary build, and the driver test.
           if [ "$UBUNTU" != "success" ]; then
@@ -276,6 +314,10 @@ jobs:
           fi
           if [ "$DRIVER" != "success" ]; then
             echo "::error::driver (windows-latest) result: $DRIVER"
+            status=1
+          fi
+          if [ "$REBOOT" != "success" ]; then
+            echo "::error::reboot-verify result: $REBOOT"
             status=1
           fi
           # macOS: only a leg that actually ran and failed is blocking.

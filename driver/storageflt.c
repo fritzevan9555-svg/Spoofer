@@ -685,6 +685,37 @@ static void MakeSerialToken(WCHAR *Dst, ULONG DstCap, const char *Src) {
     Dst[n] = 0;
 }
 
+/* PnP VEN_/PROD_ token form: uppercase, spaces become underscores. */
+static void MakePnpToken(WCHAR *Dst, ULONG DstCap, const char *Src) {
+    ULONG i = 0, n = 0;
+    while (Src[i] && n + 1 < DstCap) {
+        char c = Src[i++];
+        if (c == ' ') c = '_';
+        if (c < 0x21 || c > 0x7E) continue;
+        Dst[n++] = (WCHAR)FltUpper(c);
+    }
+    Dst[n] = 0;
+}
+
+static int AddTokenPair(const char *Old, const char *New, SPOOF_TOKENPAIR *Pairs, ULONG MaxPairs, ULONG *Count) {
+    if (*Count >= MaxPairs) return 0;
+    MakePnpToken(Pairs[*Count].OldTok, 160, Old);
+    MakePnpToken(Pairs[*Count].NewTok, 160, New);
+    Pairs[*Count].OldLen = WideLen(Pairs[*Count].OldTok, 160);
+    Pairs[*Count].NewLen = WideLen(Pairs[*Count].NewTok, 160);
+    /* Short tokens match inside unrelated words (e.g. "SATA"); require >= 4. */
+    if (Pairs[*Count].OldLen >= 4 && Pairs[*Count].NewLen >= 4) { (*Count)++; return 1; }
+    return 0;
+}
+
+/* DeviceID / HardwareIDs pairs: vendor + model (the VEN_/PROD_ anchors). */
+static int BuildDeviceTokenPairs(const SPOOF_STORAGE_ENTRY *E, SPOOF_TOKENPAIR *Pairs, ULONG MaxPairs) {
+    ULONG n = 0;
+    if (E->OldVendor[0] && E->NewVendor[0]) AddTokenPair(E->OldVendor, E->NewVendor, Pairs, MaxPairs, &n);
+    if (E->OldModel[0] && E->NewModel[0]) AddTokenPair(E->OldModel, E->NewModel, Pairs, MaxPairs, &n);
+    return (int)n;
+}
+
 // BuildTokenPairs builds the upper-case serial replacement pair. PnP query-id
 // rewriting is deliberately limited to the serial-bearing ids (InstanceID,
 // DeviceSerialNumber): leaving DeviceID/HardwareIDs untouched keeps the
@@ -763,7 +794,7 @@ static ULONG WideScanReplace(const WCHAR *Src, ULONG SrcLen, const SPOOF_TOKENPA
  * owns buffers it is given; leaking one tiny block per boot is harmless). */
 #define SPOOF_MAX_TOKEN_PAIRS 32
 
-static WCHAR *RewriteQueryIdBuffer(PDEVICE_OBJECT_X64 Fdo, const WCHAR *Src, ULONG TotalChars) {
+static WCHAR *RewriteQueryIdBuffer(PDEVICE_OBJECT_X64 Fdo, const WCHAR *Src, ULONG TotalChars, int DeviceIds) {
     SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
     SPOOF_USB_PLAN *UsbPlan = g_UsbPlan;
     SPOOF_TOKENPAIR Pairs[SPOOF_MAX_TOKEN_PAIRS];
@@ -778,6 +809,10 @@ static WCHAR *RewriteQueryIdBuffer(PDEVICE_OBJECT_X64 Fdo, const WCHAR *Src, ULO
     if (Plan) {
         for (i = 0; i < Plan->Count && npairs < SPOOF_MAX_TOKEN_PAIRS; i++) {
             if (BuildTokenPairs(&Plan->Entries[i], &Pairs[npairs], 1) > 0) npairs++;
+            if (DeviceIds && npairs + 1 < SPOOF_MAX_TOKEN_PAIRS) {
+                ULONG added = (ULONG)BuildDeviceTokenPairs(&Plan->Entries[i], &Pairs[npairs], SPOOF_MAX_TOKEN_PAIRS - npairs);
+                npairs += added;
+            }
         }
     }
     if (UsbPlan) {
@@ -805,11 +840,13 @@ static void RewriteQueryId(PDEVICE_OBJECT_X64 Fdo, PIRP_X64 Irp) {
     WCHAR *NewBuf;
 
     if (!Buf) return;
-    if (idType != BUS_QUERY_INSTANCE_ID && idType != BUS_QUERY_DEVICE_SERIAL_NUMBER) return;
+    if (idType != BUS_QUERY_INSTANCE_ID && idType != BUS_QUERY_DEVICE_SERIAL_NUMBER &&
+        idType != BUS_QUERY_DEVICE_ID && idType != BUS_QUERY_HARDWARE_IDS) return;
     chars = WideLen(Buf, 8192);
     if (chars == 0) return;
     chars += 1; /* include NUL */
-    NewBuf = RewriteQueryIdBuffer(Fdo, Buf, chars);
+    NewBuf = RewriteQueryIdBuffer(Fdo, Buf, chars,
+        (idType == BUS_QUERY_DEVICE_ID || idType == BUS_QUERY_HARDWARE_IDS));
     if (NewBuf) {
         /* Remember which storage entry matched this device so capacity and
          * bus-type IOCTLs on the same device know which slot to use. */
@@ -998,6 +1035,29 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
                 if (blockLen == 0) blockLen = 512;
                 PutU64LE(Sys + 12, cap / blockLen);
                 PutU64LE(Sys + 20, cap);
+            }
+        }
+        return;
+    }
+
+    if (code == SPOOF_IOCTL_STORAGE_FIRMWARE_GET_INFO) {
+        /* STORAGE_FIRMWARE_GET_INFO: Version(1) Reserved[7] Size(4) then
+         * STORAGE_FIRMWARE_SLOT_DESCRIPTOR[1] (28 bytes: SlotNumber,
+         * ActivateStatus, SlotChangeCount, Reserved, FirmwareRevision[8],
+         * SlotName[16]). Rewrite every slot's firmware revision with the
+         * planned NewFirmware (NUL-padded to 8). */
+        ULONG lim = FltMin(outLen, infoLen ? infoLen : outLen);
+        ULONG size = (lim >= 12) ? FltU32(Sys + 8) : 0;
+        const SPOOF_STORAGE_ENTRY *E = PlanEntry(Ext ? Ext->StorageSlot : 0);
+        if (E && size >= 12 && size <= lim) {
+            ULONG n, slots = (size - 12) / 28;
+            for (n = 0; n < slots; n++) {
+                UCHAR *slot = Sys + 12 + n * 28;
+                ULONG k;
+                for (k = 0; k < 8; k++) {
+                    char c = E->NewFirmware[k];
+                    slot[4 + k] = (c != 0) ? (UCHAR)c : 0;
+                }
             }
         }
         return;

@@ -152,6 +152,7 @@ func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	seed := fs.Int64("seed", 0, "random seed (0 = random)")
 	name := fs.String("name", "", "override profile name")
 	noSmbios := fs.Bool("no-smbios", false, "skip the kernel-driver patches (registry-only mode)")
+	reboot := fs.Bool("reboot", false, "reboot 5s after apply so kernel drivers pick up the new identity")
 	fs.Parse(restArgs())
 
 	if !ensureAdminOrElevate(stdout, stderr) {
@@ -223,6 +224,11 @@ func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, "the kernel-level SMBIOS patches applied at boot.")
 	fmt.Fprintln(stdout, "Reboot now so kernel drivers pick up the new identity.")
 	fmt.Fprintln(stdout, "Check: msfirmware verify")
+	if *reboot {
+		if err := spoof.RebootNow(); err != nil {
+			fmt.Fprintf(stderr, "reboot: %v\n", err)
+		}
+	}
 	return 0
 }
 
@@ -278,6 +284,7 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	name := fs.String("name", "", "override profile name")
 	dryRun := fs.Bool("dry-run", false, "show changes without applying (implies no --apply)")
 	noSmbios := fs.Bool("no-smbios", false, "skip the kernel-driver patches (registry-only mode)")
+	reboot := fs.Bool("reboot", false, "reboot 5s after apply so kernel drivers pick up the new identity")
 	fs.Parse(restArgs())
 
 	// Privileged work happens only when actually applying (and never for a
@@ -399,6 +406,11 @@ func cmdSpoof(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "\nState saved to %s\n", engine.StateDir)
 	fmt.Fprintln(stdout, "NOTE: some values (WMI/SMBIOS-level) update immediately;")
 	fmt.Fprintln(stdout, "      registry and environment changes apply to NEW processes.")
+	if *reboot {
+		if err := spoof.RebootNow(); err != nil {
+			fmt.Fprintf(stderr, "reboot: %v\n", err)
+		}
+	}
 	return 0
 }
 

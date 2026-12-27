@@ -25,6 +25,8 @@ import (
 //	5 = PCI config overrides    (SCFG, pciconfig.go)
 //	6 = USB serial descriptors  (SUSB, usbserial.go)
 //	7 = GPU identity + EDID     (SGPU, gpuident.go)
+//	8 = ACPI OEM identity       (ACPI, acpiplan.go)
+//	9 = MSDM OEM key body       (MSDM, msdmplan.go)
 //
 // The stored value is XOR-obfuscated so the registry does not literally spell
 // out a patch plan; the driver decodes it with the same fixed byte mask.
@@ -41,6 +43,8 @@ const (
 	sectionPCI     = 5
 	sectionUSB     = 6
 	sectionGPU     = 7
+	sectionACPI    = 8
+	sectionMSDM    = 9
 
 	cpuPlanMagic   = "SCPU"
 	cpuPlanVersion = 1
@@ -50,7 +54,7 @@ const (
 
 // BuildDriverData assembles the SPD2 envelope from the section payloads.
 // Empty sections are skipped so a registry-only/SMBIOS-only plan stays small.
-func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan []byte) []byte {
+func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan []byte) []byte {
 	sections := []struct {
 		typ  uint32
 		data []byte
@@ -62,6 +66,8 @@ func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPl
 		{sectionPCI, pciPlan},
 		{sectionUSB, usbPlan},
 		{sectionGPU, gpuPlan},
+		{sectionACPI, acpiPlan},
+		{sectionMSDM, msdmPlan},
 	}
 	count := 0
 	for _, s := range sections {
@@ -69,7 +75,7 @@ func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPl
 			count++
 		}
 	}
-	total := len(smbiosPlan) + len(storagePlan) + len(cpuPlan) + len(cpuIDPlan) + len(pciPlan) + len(usbPlan) + len(gpuPlan)
+	total := len(smbiosPlan) + len(storagePlan) + len(cpuPlan) + len(cpuIDPlan) + len(pciPlan) + len(usbPlan) + len(gpuPlan) + len(acpiPlan) + len(msdmPlan)
 	out := make([]byte, 0, driverDataHeaderSize+count*driverSectionHeader+total)
 	hdr := make([]byte, driverDataHeaderSize)
 	copy(hdr[0:4], driverDataMagic)
@@ -98,6 +104,8 @@ type DriverDataSections struct {
 	PCI     []byte
 	USB     []byte
 	GPU     []byte
+	ACPI    []byte
+	MSDM    []byte
 }
 
 // ParseDriverData decodes an SPD2 envelope.
@@ -141,6 +149,10 @@ func ParseDriverData(data []byte) (DriverDataSections, error) {
 			out.USB = payload
 		case sectionGPU:
 			out.GPU = payload
+		case sectionACPI:
+			out.ACPI = payload
+		case sectionMSDM:
+			out.MSDM = payload
 		}
 	}
 	return out, nil

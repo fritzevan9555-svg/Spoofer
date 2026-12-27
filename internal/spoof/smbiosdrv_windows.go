@@ -1003,7 +1003,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	// GPU identity (subsystem IDs + cable EDID). All pure planners; the GPU
 	// section also needs the enumerated EDID registry values, which is why
 	// this lives in the Windows file.
-	var cpuIDPlan, pciPlan, usbPlan, gpuPlan []byte
+	var cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan []byte
 	var cpuIDRec *CpuIdSpoofRecord
 	var pciRec *PciConfigSpoofRecord
 	var usbRec *UsbSerialSpoofRecord
@@ -1025,9 +1025,14 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 			gpuPlan = GPUIdentitySpoofFor(g)
 			gpuRec = g
 		}
+		if spoofed.BIOS.Vendor != "" {
+			oemID, oemTableID := acpiOEMFor(spoofed.BIOS.Vendor)
+			acpiPlan = ACPIPlanFor(oemID, oemTableID)
+		}
+		msdmPlan = MsdmPlanFor(spoofed)
 	}
 	if values.IsZero() && len(storageEntries) == 0 && len(cpuPlan) <= 12 &&
-		cpuIDPlan == nil && pciPlan == nil && usbPlan == nil && gpuPlan == nil {
+		cpuIDPlan == nil && pciPlan == nil && usbPlan == nil && gpuPlan == nil && acpiPlan == nil && msdmPlan == nil {
 		return nil, nil // nothing driver-related to spoof
 	}
 
@@ -1041,6 +1046,12 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	)
 	if write {
 		cleanupLegacyDriver()
+		// Boot-time prerequisites first: test-signing + hypervisor off so
+		// the self-signed driver loads and the VMX shim can launch. Changes
+		// need a reboot; the warning says so instead of hiding it.
+		if pc, pw := prepareKernelLoad(preflight()); len(pc) > 0 || len(pw) > 0 {
+			warnings = append(warnings, pw...)
+		}
 		var err error
 		if ierr := installSmbiosDriver(); ierr != nil {
 			warnings = append(warnings, fmt.Sprintf("kernel driver: install: %v", ierr))
@@ -1057,7 +1068,10 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 				return nil, []string{fmt.Sprintf("kernel driver: read SMBIOS table: %v", err)}
 			}
 		}
-	} else if !values.IsZero() {
+	} else {
+		warnings = append(warnings, preflightWarnings()...)
+	}
+	if !write && !values.IsZero() {
 		var err error
 		table, err = smbiosFirmwareTable()
 		if err != nil {
@@ -1182,7 +1196,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	if len(storageEntries) > 0 {
 		storageBlob = EncodeStoragePlan(storageEntries)
 	}
-	plain := BuildDriverData(smbiosBlob, storageBlob, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan)
+	plain := BuildDriverData(smbiosBlob, storageBlob, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan)
 	stored := ObfuscateDriverData(plain)
 
 	// Persist the boot plan first: an APPLY failure still leaves a plan the
@@ -1456,6 +1470,7 @@ func verifySmbiosDriver(st *State) ([]VerifyItem, []string) {
 		}
 	}
 	verifyTier2Driver(f, st, status, add)
+	items = append(items, verifyDXGI(st)...)
 	if !hasSmbios {
 		return items, warnings
 	}

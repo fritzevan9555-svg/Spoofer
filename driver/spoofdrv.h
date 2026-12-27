@@ -79,6 +79,11 @@ typedef struct _SPOOF_PCI_CONFIG_REQ {
     ULONG Mask;
 } SPOOF_PCI_CONFIG_REQ, *PSPOOF_PCI_CONFIG_REQ;
 
+/* acpi.c exports */
+VOID SpoofLoadAcpiPlan(const UCHAR *Data, ULONG Length);
+VOID SpoofClearAcpiPlan(VOID);
+VOID SpoofLoadMsdmPlan(const UCHAR *Data, ULONG Length);
+
 /* hypervisor.c extra entry points used by spoofdrv.c */
 NTSTATUS SpoofHvLoadGpuPlan(const UCHAR *Data, ULONG Length);
 NTSTATUS SpoofHvWriteConfigAddr(ULONG Addr, ULONG Value);

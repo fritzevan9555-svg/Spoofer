@@ -351,7 +351,10 @@ static ULONG g_HvResolvedGpuFn = 0;
 static SPOOF_HV_PLAN * volatile g_HvPlan = 0;
 SPOOF_HV_STATE g_SpoofHvState;
 
-/* Per-CPU state indexed by initial APIC id (low 8 bits). */
+/* Per-CPU state indexed by the low 8 bits of the APIC id: the exit
+ * handler only knows the current CPU's APIC id, so per-CPU tables must be
+ * keyed by it. Distinct CPUs whose APIC ids share low 8 bits would alias;
+ * that needs >256 CPUs, above HV_MAX_CPUS. */
 static volatile ULONG g_HvConfigAddr[256];
 static volatile ULONG64 g_HvOrigCr0[256];
 static volatile ULONG64 g_HvOrigCr4[256];
@@ -390,6 +393,11 @@ static VOID HvZero(VOID *P, ULONG Len) {
 
 static FORCE_INLINE ULONG HvLapicId(VOID) {
     ULONG out[4];
+    /* x2APIC id (CPUID 0xB subleaf 1, ECX[31:8]) when available: the
+     * leaf-1 EBX[31:24] xAPIC id is only 8 bits and collides past 256 CPUs.
+     * Fall back to leaf 1 for xAPIC-only processors. */
+    HvCpuid(0xB, 1, out);
+    if (out[0] >= 1u) return (out[2] >> 8) & 0xFFFFFFu;
     HvCpuid(1, 0, out);
     return (out[1] >> 24) & 0xFFu;
 }
@@ -613,7 +621,7 @@ static VOID HvHandleIo(PHV_REGS Regs) {
     int isString = (int)((qual >> 4) & 1u);
     ULONG port = (ULONG)((qual >> 16) & 0xFFFFu);
     ULONG lapic = HvLapicId();
-    ULONG latch = g_HvConfigAddr[lapic];
+    ULONG latch = g_HvConfigAddr[lapic & 0xFFu];
 
     if (isString) return;
     if (size != 1u && size != 2u && size != 4u) return;
@@ -634,7 +642,7 @@ static VOID HvHandleIo(PHV_REGS Regs) {
                 ULONG mask = (size == 1) ? 0xFFu : 0xFFFFu;
                 latch = (latch & ~(mask << shift)) | ((val & mask) << shift);
             }
-            g_HvConfigAddr[lapic] = latch;
+            g_HvConfigAddr[lapic & 0xFFu] = latch;
         }
         return;
     }
@@ -731,8 +739,8 @@ volatile ULONG g_HvResumeFails = 0;
 VOID SpoofHvRestoreCpuRegsC(VOID) {
     ULONG lapic = HvLapicId();
     HvWriteCr3(g_HvUnloadCr3);
-    HvWriteCr4(g_HvOrigCr4[lapic]);
-    HvWriteCr0(g_HvOrigCr0[lapic]);
+    HvWriteCr4(g_HvOrigCr4[lapic & 0xFFu]);
+    HvWriteCr0(g_HvOrigCr0[lapic & 0xFFu]);
     HvWriteMsr(MSR_IA32_FS_BASE, g_HvUnloadFsBase);
     HvWriteMsr(MSR_IA32_GS_BASE, g_HvUnloadGsBase);
     HvWriteMsr(MSR_IA32_SYSENTER_CS, g_HvUnloadSysEnterCs);
@@ -910,9 +918,9 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     cr4 = (origCr4 & cr4Fixed1) | cr4Fixed0 | (1ULL << 13);
 
     lapic = HvLapicId();
-    g_HvOrigCr0[lapic] = origCr0;
-    g_HvOrigCr4[lapic] = origCr4;
-    g_HvConfigAddr[lapic] = 0;
+    g_HvOrigCr0[lapic & 0xFFu] = origCr0;
+    g_HvOrigCr4[lapic & 0xFFu] = origCr4;
+    g_HvConfigAddr[lapic & 0xFFu] = 0;
 
     HvWriteCr0(cr0);
     HvWriteCr4(cr4);
