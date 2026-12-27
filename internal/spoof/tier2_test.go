@@ -64,8 +64,8 @@ func TestPlanCPUIDSpoofBrandAndSignature(t *testing.T) {
 		Processor: "Intel64 Family 6 Model 183 Stepping 1",
 	}}
 	leaves := planCPUIDSpoof(real, spoofed)
-	if len(leaves) != 4 { // 3 brand leaves + 1 signature leaf
-		t.Fatalf("leaf count = %d, want 4", len(leaves))
+	if len(leaves) != 5 { // 3 brand leaves + 1 signature leaf + 1 hypervisor leaf
+		t.Fatalf("leaf count = %d, want 5", len(leaves))
 	}
 	// Brand leaves carry the spoofed model, NUL-padded to 48 bytes.
 	brand := padCPUIDBrand(spoofed.CPU.Model)
@@ -88,7 +88,7 @@ func TestPlanCPUIDSpoofBrandAndSignature(t *testing.T) {
 	// 0xB7 -> base 7, ext 0xB. stepping 1. family 6 -> base 6.
 	// EAX = stepping(1) | baseModel(7)<<4 | baseFamily(6)<<8 | extModel(0xB)<<16 | extFamily(0)<<20
 	//     = 0x000B0671
-	sig := leaves[3]
+	sig := leaves[4]
 	if sig.Leaf != 0x1 || sig.RegMask != cpuIdRegEax {
 		t.Fatalf("signature leaf = %+v", sig)
 	}
@@ -98,16 +98,43 @@ func TestPlanCPUIDSpoofBrandAndSignature(t *testing.T) {
 }
 
 func TestPlanCPUIDSpoofAutoKeepsReal(t *testing.T) {
-	// Identical reports (auto profile keeps the real CPU): nothing to patch.
+	// Identical reports (auto profile keeps the real CPU): only the
+	// hypervisor-signature leaf is patched (the shim hides itself).
 	r := &model.Report{CPU: model.CPU{
 		Model:     "13th Gen Intel Core i7-13700K",
 		Processor: "Intel64 Family 6 Model 151 Stepping 2",
 	}}
-	if leaves := planCPUIDSpoof(r, r); len(leaves) != 0 {
-		t.Errorf("auto profile should produce no leaves, got %d", len(leaves))
+	leaves := planCPUIDSpoof(r, r)
+	if len(leaves) != 1 {
+		t.Fatalf("auto profile should produce only the hypervisor leaf, got %d", len(leaves))
+	}
+	if leaves[0].Leaf != 0x40000000 {
+		t.Errorf("leaf = %#x, want 0x40000000", leaves[0].Leaf)
+	}
+	if leaves[0].RegMask != cpuIdRegEbx|cpuIdRegEcx|cpuIdRegEdx ||
+		leaves[0].Ebx != 0 || leaves[0].Ecx != 0 || leaves[0].Edx != 0 {
+		t.Errorf("hypervisor leaf should zero EBX/ECX/EDX only: %+v", leaves[0])
 	}
 	if leaves := planCPUIDSpoof(nil, r); len(leaves) != 0 {
 		t.Error("nil report should produce no leaves")
+	}
+}
+
+func TestDriverNameForSeed(t *testing.T) {
+	a := driverNameForSeed("9F1B2C44-1111-2222-3333-444455556666")
+	b := driverNameForSeed("9F1B2C44-1111-2222-3333-444455556666")
+	c := driverNameForSeed("AAAAAAAA-1111-2222-3333-444455556666")
+	if a != b {
+		t.Errorf("same seed must give same name: %q vs %q", a, b)
+	}
+	if a == c {
+		t.Errorf("different seeds must give different names: %q", a)
+	}
+	if len(a) != 11 || a[:3] != "drv" {
+		t.Errorf("name %q should be 'drv' + 8 chars", a)
+	}
+	if driverNameForSeed("") != "msfirmware" {
+		t.Error("empty seed should fall back to msfirmware")
 	}
 }
 

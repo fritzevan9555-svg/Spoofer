@@ -745,7 +745,7 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Ir
 
 static VOID SmbiosUnload(PDRIVER_OBJECT_X64 DriverObject) {
     PSPOOF_SMBIOS_EXTENSION Ext;
-    DbgPrintEx(78, 0, "msfirmware: unload\n");
+    DbgPrintEx(78, 0, "drv: unload\n");
     SpoofHvUninit();
     if (g_DeviceObject) {
         Ext = (PSPOOF_SMBIOS_EXTENSION)g_DeviceObject->DeviceExtension;
@@ -761,6 +761,47 @@ static VOID SmbiosUnload(PDRIVER_OBJECT_X64 DriverObject) {
     (void)DriverObject;
 }
 
+/* Derive the control device name from the loaded image's file name
+ * (basename minus .sys) via PsLoadedModuleList, so the driver follows the
+ * per-install random name Go chose (e.g. drvXXXXXXXX) instead of a fixed
+ * "msfirmware". Falls back to "msfirmware" when the module is not found. */
+static WCHAR g_DeviceBuf[64];
+static WCHAR g_LinkBuf[64];
+
+static void DriverBaseName(PDRIVER_OBJECT_X64 DriverObject) {
+    PSPOOF_LDR_ENTRY E;
+    PWSTR Head;
+    ULONG n;
+    if (!PsLoadedModuleList) goto Fallback;
+    E = (PSPOOF_LDR_ENTRY)((PVOID *)PsLoadedModuleList)[0];
+    for (; E && (PVOID)E != PsLoadedModuleList; E = (PSPOOF_LDR_ENTRY)E->Flink) {
+        if (E->DllBase == (PVOID)DriverObject->DriverStart && E->BaseName.Length >= 8) {
+            Head = E->BaseName.Buffer;
+            n = (E->BaseName.Length / 2) - 4; /* strip ".sys" */
+            if (n > 32) n = 32;
+            {
+                ULONG i;
+                for (i = 0; i < 8; i++) g_DeviceBuf[i] = L"\\Device\\"[i];
+                for (i = 0; i < n; i++) g_DeviceBuf[8 + i] = Head[i];
+                g_DeviceBuf[8 + n] = 0;
+                for (i = 0; i < 12; i++) g_LinkBuf[i] = L"\\DosDevices\\"[i];
+                for (i = 0; i < n; i++) g_LinkBuf[12 + i] = Head[i];
+                g_LinkBuf[12 + n] = 0;
+            }
+            g_DeviceName.Buffer = g_DeviceBuf;
+            g_DeviceName.MaximumLength = sizeof(g_DeviceBuf);
+            g_DeviceName.Length = (USHORT)((8 + n) * 2);
+            g_LinkName.Buffer = g_LinkBuf;
+            g_LinkName.MaximumLength = sizeof(g_LinkBuf);
+            g_LinkName.Length = (USHORT)((12 + n) * 2);
+            return;
+        }
+    }
+Fallback:
+    RtlInitUnicodeString(&g_DeviceName, SPOOF_DRIVER_DEVICE_NAME);
+    RtlInitUnicodeString(&g_LinkName, SPOOF_DRIVER_LINK_NAME);
+}
+
 __declspec(dllexport)
 NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPath) {
     NTSTATUS Status;
@@ -774,8 +815,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     g_CpuPlanLen = 0;
     g_CpuApplied = FALSE;
 
-    RtlInitUnicodeString(&g_DeviceName, SPOOF_DRIVER_DEVICE_NAME);
-    RtlInitUnicodeString(&g_LinkName, SPOOF_DRIVER_LINK_NAME);
+    DriverBaseName(DriverObject);
 
     Status = IoCreateDevice(DriverObject, sizeof(SPOOF_SMBIOS_EXTENSION),
         &g_DeviceName, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN,
@@ -813,7 +853,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     {
         NTSTATUS ScanStatus = ScanSmbios(Ext);
         if (ScanStatus != STATUS_SUCCESS) {
-            DbgPrintEx(78, 0, "msfirmware: no SMBIOS table (0x%08X)\n", (unsigned int)ScanStatus);
+            DbgPrintEx(78, 0, "drv: no SMBIOS table (0x%08X)\n", (unsigned int)ScanStatus);
         }
     }
 
@@ -829,11 +869,11 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
                 RawData[k] ^= (UCHAR)(0x5A + (UCHAR)(k * 13));
             }
             Status = ApplyUnifiedPlan(Ext, RawData, RawSize);
-            DbgPrintEx(78, 0, "msfirmware: boot plan %s (smbios patches=%u)\n",
+            DbgPrintEx(78, 0, "drv: boot plan %s (smbios patches=%u)\n",
                 Status == STATUS_SUCCESS ? "applied" : "partial", (unsigned int)Ext->PatchCount);
             ExFreePoolWithTag(RawBuf, SPOOF_DRIVER_TAG);
         } else if (Status != STATUS_OBJECT_NAME_NOT_FOUND) {
-            DbgPrintEx(78, 0, "msfirmware: plan read failed 0x%08X\n", (unsigned int)Status);
+            DbgPrintEx(78, 0, "drv: plan read failed 0x%08X\n", (unsigned int)Status);
         }
     }
 
@@ -841,7 +881,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
      * place so every subsequent CPUID execution on every CPU sees the plan. */
     SpoofHvInit();
 
-    DbgPrintEx(78, 0, "msfirmware: loaded v%u (table=%p len=%u patched=%u hv=%u/%u cpuid=%u pci=%u)\n",
+    DbgPrintEx(78, 0, "drv: loaded v%u (table=%p len=%u patched=%u hv=%u/%u cpuid=%u pci=%u)\n",
         (unsigned int)SPOOF_DRIVER_VERSION, (void *)Ext->TableBase,
         (unsigned int)Ext->TableLength, (unsigned int)Ext->Patched,
         (unsigned int)g_SpoofHvState.Supported, (unsigned int)g_SpoofHvState.Vmlaunched,

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash/fnv"
 	"strings"
 
 	"github.com/fritzevan9555-svg/spoofer/internal/model"
@@ -51,6 +52,34 @@ type SmbiosDriverRecord struct {
 	FilterInstalled bool     `json:"filterInstalled,omitempty"`
 	FilterExisted   bool     `json:"filterExisted,omitempty"`
 	FilterBackup    []string `json:"filterBackup,omitempty"`
+	// DriverName is the per-install driver identity (service name, device
+	// symlink, driver file name, UpperFilters entry). Derived from the
+	// profile's MachineGUID so every install looks like a different,
+	// boring Microsoft-style module instead of the fixed "msfirmware".
+	// Empty on state files written before random naming existed (restore
+	// falls back to "msfirmware").
+	DriverName string `json:"driverName,omitempty"`
+}
+
+// driverNameForSeed derives the per-install driver identity from a profile
+// seed (the spoofed MachineGUID). Deterministic, 8 base-36 characters after
+// a "drv" prefix: distinct installs get distinct names, re-applies of the
+// same profile keep the same name (so restore finds the service).
+func driverNameForSeed(seed string) string {
+	if seed == "" {
+		return "msfirmware"
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("spoofer-driver-v1\x00" + seed))
+	v := h.Sum64()
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	var b strings.Builder
+	b.WriteString("drv")
+	for i := 0; i < 8; i++ {
+		b.WriteByte(alphabet[v%36])
+		v /= 36
+	}
+	return b.String()
 }
 
 // smbiosValues maps a spoofed report onto the SMBIOS firmware identity. The

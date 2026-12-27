@@ -736,4 +736,16 @@ extern VOID KeRevertToUserAffinityThreadEx(VOID);
  * VMXON region and per-CPU VMCS into the physical addresses VMX requires. */
 extern PHYSICAL_ADDRESS MmGetPhysicalAddress(PVOID BaseAddress);
 
+/* Loaded-module list (ntoskrnl exports PsLoadedModuleList). Entry layout:
+ * InLoadOrderLinks @0x00, DllBase @0x18, FullImageName @0x28, BaseName @0x30. */
+extern PVOID PsLoadedModuleList;
+typedef struct _SPOOF_LDR_ENTRY {
+    VOID *Flink, *Blink; /* InLoadOrderLinks @0x00 */
+    UCHAR Pad0[0x10];
+    PVOID DllBase; /* @0x18 */
+    UCHAR Pad1[0x08];
+    UNICODE_STRING FullImageName; /* @0x28 */
+    UNICODE_STRING BaseName;      /* @0x30 */
+} SPOOF_LDR_ENTRY, *PSPOOF_LDR_ENTRY;
+
 #endif /* NTDDK_MIN_H */

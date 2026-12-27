@@ -35,12 +35,34 @@ import (
 var smbiosDrvSys []byte
 
 const (
+	driverPlanVal = "DriverData"
+)
+
+// Driver identity is per-install (see driverNameForSeed): the service name,
+// device symlink, service key and driver file path all follow the name set
+// by setDriverName. Defaults to "msfirmware" for legacy state files.
+var (
 	driverSvcName   = "msfirmware"
 	driverLink      = `\\.\msfirmware`
 	driverSvcKey    = `SYSTEM\CurrentControlSet\Services\msfirmware`
-	driverPlanVal   = "DriverData"
 	driverSysRel    = `System32\drivers\msfirmware.sys`
 	driverImagePath = `\SystemRoot\` + driverSysRel
+)
+
+// setDriverName installs a per-install driver identity (service name,
+// symlink, registry key, driver file). Empty restores the legacy default.
+func setDriverName(name string) {
+	if name == "" {
+		name = "msfirmware"
+	}
+	driverSvcName = name
+	driverLink = `\\.\` + name
+	driverSvcKey = `SYSTEM\CurrentControlSet\Services\` + name
+	driverSysRel = `System32\drivers\` + name + `.sys`
+	driverImagePath = `\SystemRoot\` + driverSysRel
+}
+
+const (
 	// driverGroup/Tag place the driver early in boot so its SMBIOS patch and
 	// filter attachment are in place before late-starting anti-cheat drivers.
 	driverGroup = "Boot Bus Extender"
@@ -845,6 +867,9 @@ exit 0
 // verify/restore. With write=false nothing is installed or written: the table
 // is read through the firmware-table API and the plan is reported read-only.
 func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, write bool) ([]Change, []string) {
+	if spoofed != nil {
+		setDriverName(driverNameForSeed(spoofed.Identifiers.MachineGUID))
+	}
 	values := smbiosValues(spoofed)
 	storageEntries := storagePlanEntries(real, spoofed)
 	var cpuPlan []byte
@@ -1087,6 +1112,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 			FilterInstalled: filterInstalled,
 			FilterExisted:   filterExisted,
 			FilterBackup:    filterBackup,
+			DriverName:      driverSvcName,
 		}
 	}
 	// Tier 2 records ride the same envelope; record them independently of the
@@ -1194,6 +1220,9 @@ func firmwareFieldsWithDiff(current, target smbios.Values) []firmwareField {
 func verifySmbiosDriver(st *State) ([]VerifyItem, []string) {
 	var items []VerifyItem
 	var warnings []string
+	if st.SmbiosDriver != nil {
+		setDriverName(st.SmbiosDriver.DriverName)
+	}
 	rec := st.SmbiosDriver
 	if rec == nil {
 		return items, warnings
@@ -1488,6 +1517,9 @@ func restoreSmbiosDriver(st *State, uninstall bool) ([]Change, []string) {
 	// Always sweep the previous release's mssmbios service/file/cert if it
 	// is still around, even when this state file predates the new driver.
 	cleanupLegacyDriver()
+	if st.SmbiosDriver != nil {
+		setDriverName(st.SmbiosDriver.DriverName)
+	}
 	rec := st.SmbiosDriver
 	if rec == nil {
 		return changes, warnings

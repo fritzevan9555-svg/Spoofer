@@ -152,8 +152,20 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 	// above fired or the caption itself changed; only include when the
 	// caption/revision strings parse into a coherent family/model/stepping
 	// (fail-safe skip otherwise).
+	// Leaf 0x40000000 (hypervisor signature): zero EBX/ECX/EDX so the shim
+	// itself reads as bare metal — anti-cheat hypervisor-presence checks
+	// (CPUID.40000000 signature != 0) see no hypervisor at all. Always
+	// appended, even for auto profiles, so the driver's VMX entry itself
+	// stays invisible.
+	leaves = append(leaves, CpuIdLeafOverride{
+		Leaf:    0x40000000,
+		RegMask: cpuIdRegEbx | cpuIdRegEcx | cpuIdRegEdx,
+	})
+
 	captionChanged := !strings.EqualFold(strings.TrimSpace(real.CPU.Processor), strings.TrimSpace(spoofed.CPU.Processor))
-	if len(leaves) > 0 || captionChanged {
+	brandChanged := real.CPU.Model != "" && spoofed.CPU.Model != "" &&
+		!strings.EqualFold(strings.TrimSpace(real.CPU.Model), strings.TrimSpace(spoofed.CPU.Model))
+	if brandChanged || captionChanged {
 		if sig, ok := cpuSignatureFromReport(spoofed.CPU); ok {
 			leaves = append(leaves, CpuIdLeafOverride{
 				Leaf:    0x1,

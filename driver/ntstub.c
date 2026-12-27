@@ -162,6 +162,7 @@ extern long __cdecl IoCallDriver(void *DeviceObject, void *Irp);
 long __cdecl IoCallDriver(void *DeviceObject, void *Irp) { return 0; }
 
 extern void *PsLoadedModuleList;
+void *PsLoadedModuleList = 0;
 extern void *MmSystemRangeStart;
 
 /* --- hypervisor shim (driver v3) --- */
