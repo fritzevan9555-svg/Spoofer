@@ -19,6 +19,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -352,25 +353,11 @@ func run(sysAbs, service string) error {
 	// an open handle races the delete and surfaces as 0xC0000005 from
 	// ControlService on some Windows builds.
 	windows.CloseHandle(h)
-	var stopErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if err := windows.ControlService(svc, windows.SERVICE_CONTROL_STOP, nil); err == nil {
-			stopErr = nil
-			break
-		} else {
-			stopErr = err
-		}
-		time.Sleep(time.Second)
-	}
-	if stopErr != nil {
-		// SCM sometimes reports 0xC0000005 (STATUS_ACCESS_VIOLATION) from
-		// ControlService even when the kernel driver unloaded cleanly.
-		// Trust the service state over the call's error code.
-		if err := waitServiceState(svc, windows.SERVICE_STOPPED, 15*time.Second); err == nil {
-			fmt.Println("stage 8: ControlService reported error but service is STOPPED")
-		} else {
-			return fmt.Errorf("stage 8: ControlService(STOP): %w (state poll: %v)", stopErr, err)
-		}
+	// Stop via sc.exe: ControlService(STOP) on a kernel driver returns
+	// 0xC0000005 and leaves the service RUNNING on these Windows builds,
+	// while sc.exe drives the same SCM stop path reliably.
+	if err := exec.Command("sc.exe", "stop", service).Run(); err != nil {
+		return fmt.Errorf("stage 8: sc.exe stop: %w", err)
 	}
 	if err := waitServiceState(svc, windows.SERVICE_STOPPED, 15*time.Second); err != nil {
 		return fmt.Errorf("stage 8: %w", err)
