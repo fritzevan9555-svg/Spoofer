@@ -12,7 +12,7 @@ func runCLI(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
-	code := Run(append([]string{"spoofer"}, args...), &out, &errBuf)
+	code := Run(append([]string{"msfirmware"}, args...), &out, &errBuf)
 	return code, out.String(), errBuf.String()
 }
 
@@ -176,13 +176,13 @@ func TestVerifyWithNoSpoof(t *testing.T) {
 func TestVerifyAfterApply(t *testing.T) {
 	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
-	if code := Run([]string{"spoofer", "spoof", "--random", "--seed", "7", "--apply"}, &out, &errBuf); code != 0 {
+	if code := Run([]string{"msfirmware", "spoof", "--random", "--seed", "7", "--apply"}, &out, &errBuf); code != 0 {
 		t.Fatalf("spoof --apply failed: %s", errBuf.String())
 	}
 	applyLog := out.String() // keep for failure diagnostics (warnings, skipped volumes)
 	out.Reset()
 	errBuf.Reset()
-	code := Run([]string{"spoofer", "verify"}, &out, &errBuf)
+	code := Run([]string{"msfirmware", "verify"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("verify after apply failed (code %d):\n--- apply output ---\n%s\n--- verify stderr ---\n%s\n--- verify output ---\n%s",
 			code, applyLog, errBuf.String(), out.String())
@@ -202,7 +202,7 @@ func TestReapplyOverwritesPreviousSpoof(t *testing.T) {
 	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	// First spoof.
-	if code := Run([]string{"spoofer", "spoof", "--random", "--seed", "7", "--apply"}, &out, &errBuf); code != 0 {
+	if code := Run([]string{"msfirmware", "spoof", "--random", "--seed", "7", "--apply"}, &out, &errBuf); code != 0 {
 		t.Fatalf("first apply failed: %s", errBuf.String())
 	}
 	// Second spoof over the first: the engine must restore the previous
@@ -210,12 +210,12 @@ func TestReapplyOverwritesPreviousSpoof(t *testing.T) {
 	// second profile's values with no leftovers.
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"spoofer", "spoof", "--random", "--seed", "13", "--apply"}, &out, &errBuf); code != 0 {
+	if code := Run([]string{"msfirmware", "spoof", "--random", "--seed", "13", "--apply"}, &out, &errBuf); code != 0 {
 		t.Fatalf("second apply failed: %s\n--- first-run output ---\n%s", errBuf.String(), out.String())
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"spoofer", "verify"}, &out, &errBuf); code != 0 {
+	if code := Run([]string{"msfirmware", "verify"}, &out, &errBuf); code != 0 {
 		t.Fatalf("verify after re-apply failed (code %d):\n%s\n%s", code, out.String(), errBuf.String())
 	}
 	if strings.Contains(out.String(), "mismatch") {
@@ -234,7 +234,7 @@ func TestAutoCommand(t *testing.T) {
 	if !strings.Contains(out, "changes applied") {
 		t.Error("auto output missing change summary")
 	}
-	if !strings.Contains(out, "spoofer verify") {
+	if !strings.Contains(out, "msfirmware verify") {
 		t.Error("auto output should point at the verify command")
 	}
 }
@@ -242,13 +242,13 @@ func TestAutoCommand(t *testing.T) {
 func TestAutoAfterApplyRestoresPrevious(t *testing.T) {
 	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
-	if code := Run([]string{"spoofer", "auto", "--seed", "1"}, &out, &errBuf); code != 0 {
+	if code := Run([]string{"msfirmware", "auto", "--seed", "1"}, &out, &errBuf); code != 0 {
 		t.Fatalf("first auto failed: %s", errBuf.String())
 	}
 	out.Reset()
 	errBuf.Reset()
 	// A second auto must transparently restore the first before applying.
-	if code := Run([]string{"spoofer", "auto", "--seed", "2"}, &out, &errBuf); code != 0 {
+	if code := Run([]string{"msfirmware", "auto", "--seed", "2"}, &out, &errBuf); code != 0 {
 		t.Fatalf("second auto failed: %s", errBuf.String())
 	}
 	if !strings.Contains(out.String(), "changes applied") {
@@ -299,7 +299,7 @@ func TestOneShotSecondRunIsNoOp(t *testing.T) {
 	if strings.Contains(s, "changes applied") {
 		t.Error("second run must not re-apply")
 	}
-	if !strings.Contains(s, "spoofer verify") {
+	if !strings.Contains(s, "msfirmware verify") {
 		t.Error("second run should point at verify")
 	}
 }

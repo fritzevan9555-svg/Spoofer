@@ -30,7 +30,7 @@ func cmdServe(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "listen %s: %v\n", *addr, err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Spoofer dashboard: http://%s/\n", ln.Addr())
+	fmt.Fprintf(stdout, "msfirmware dashboard: http://%s/\n", ln.Addr())
 	fmt.Fprintln(stdout, "Endpoints: /api/report  /api/real  /api/sensors  /api/status")
 	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintf(stderr, "serve: %v\n", err)

@@ -1,4 +1,4 @@
-// Package cli implements the Spoofer command-line interface.
+// Package cli implements the Msfirmware command-line interface.
 package cli
 
 import (
@@ -31,11 +31,11 @@ func restArgs() []string {
 	return currentArgs[2:]
 }
 
-const usageText = `Spoofer — universal hardware spoofer
+const usageText = `Msfirmware — universal hardware msfirmware
 
 Usage:
-  spoofer            Spoof this machine once, permanently (no arguments)
-  spoofer <command>  Run a specific command
+  msfirmware            Spoof this machine once, permanently (no arguments)
+  msfirmware <command>  Run a specific command
 
 Commands:
   auto       One-shot: scan, generate a random identity, apply it
@@ -50,9 +50,9 @@ Commands:
   restore    Revert all spoofing (only needed to change identity later)
   version    Print version information
 
-Running spoofer with no arguments (or double-clicking it) spoofs the machine
+Running msfirmware with no arguments (or double-clicking it) spoofs the machine
 once and is permanent: re-running just reports the applied profile. Run
-"spoofer <command> -h" for command-specific flags.
+"msfirmware <command> -h" for command-specific flags.
 `
 
 // Run executes the CLI and returns a process exit code.
@@ -140,7 +140,7 @@ func requireAdmin(stderr io.Writer) bool {
 	}
 	fmt.Fprintln(stderr, "This command needs administrator privileges.")
 	fmt.Fprintln(stderr, "")
-	fmt.Fprintln(stderr, "  Right-click spoofer.exe and choose \"Run as administrator\",")
+	fmt.Fprintln(stderr, "  Right-click msfirmware.exe and choose \"Run as administrator\",")
 	fmt.Fprintln(stderr, "  or open a terminal as Administrator and run it from there.")
 	fmt.Fprintln(stderr, "")
 	fmt.Fprintln(stderr, "scan, info, status, verify and spoof previews work without admin.")
@@ -222,7 +222,7 @@ func cmdAuto(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, "This spoof is permanent — it survives reboots, including")
 	fmt.Fprintln(stdout, "the kernel-level SMBIOS patches applied at boot.")
 	fmt.Fprintln(stdout, "Reboot now so kernel drivers pick up the new identity.")
-	fmt.Fprintln(stdout, "Check: spoofer verify")
+	fmt.Fprintln(stdout, "Check: msfirmware verify")
 	return 0
 }
 
@@ -478,7 +478,7 @@ func cmdStatus(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	}
 	if st == nil {
 		fmt.Fprintln(stdout, "No spoof profile is currently applied.")
-		fmt.Fprintln(stdout, "Use: spoofer spoof --random --apply")
+		fmt.Fprintln(stdout, "Use: msfirmware spoof --random --apply")
 		return 0
 	}
 	fmt.Fprintf(stdout, "Applied profile: %s\n", st.ProfileName)
@@ -505,7 +505,7 @@ func cmdVerify(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	}
 	if !res.Applied {
 		fmt.Fprintln(stdout, "No spoof is currently applied — nothing to verify.")
-		fmt.Fprintln(stdout, "Use: spoofer spoof --random --apply")
+		fmt.Fprintln(stdout, "Use: msfirmware spoof --random --apply")
 		return 0
 	}
 	fmt.Fprintf(stdout, "Verifying applied spoof %q\n\n", res.ProfileName)
@@ -534,7 +534,7 @@ func cmdVerify(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 		return 0
 	}
 	fmt.Fprintln(stdout, "\nSome values do not match the profile. Re-apply with:")
-	fmt.Fprintln(stdout, "  spoofer spoof --random --apply")
+	fmt.Fprintln(stdout, "  msfirmware spoof --random --apply")
 	return 1
 }
 
@@ -637,7 +637,7 @@ func cmdEnv(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		fmt.Fprintln(stdout, "No spoofed environment file found. Apply a spoof first:")
-		fmt.Fprintln(stdout, "  spoofer spoof --random --apply")
+		fmt.Fprintln(stdout, "  msfirmware spoof --random --apply")
 		return 0
 	}
 	stdout.Write(data)

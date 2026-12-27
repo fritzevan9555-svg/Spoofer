@@ -21,7 +21,7 @@ import (
 // in is only used for the final keep-the-window-open pause; tests pass a
 // drained reader so the pause returns immediately.
 func runOneShot(in io.Reader, stdout, stderr io.Writer) int {
-	currentArgs = []string{"spoofer"} // bare runs carry no extra arguments
+	currentArgs = []string{"msfirmware"} // bare runs carry no extra arguments
 	code := runOneShotApply(stdout, stderr)
 	// Pause on every non-delegated outcome — success, a declined UAC prompt
 	// (exit 3), or an engine/detect/apply error (exit 1) — so the
@@ -68,8 +68,8 @@ func printAlreadySpoofed(w io.Writer, st *spoof.State) {
 	fmt.Fprintf(w, "  Applied:  %s\n", st.AppliedAt.Format("2006-01-02 15:04"))
 	fmt.Fprintf(w, "  Backups:  %d original value(s) kept in state\n", len(st.Backups))
 	fmt.Fprintln(w, "\nThe spoof is permanent: it survives reboots and needs no")
-	fmt.Fprintln(w, "maintenance. Check it with: spoofer verify")
-	fmt.Fprintln(w, "A different identity? spoofer restore, then run this again.")
+	fmt.Fprintln(w, "maintenance. Check it with: msfirmware verify")
+	fmt.Fprintln(w, "A different identity? msfirmware restore, then run this again.")
 }
 
 // pauseForEnter keeps a double-clicked console window open after the work is
