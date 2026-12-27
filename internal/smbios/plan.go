@@ -101,6 +101,10 @@ type Values struct {
 	// Type 16 (Physical Memory Array): max capacity in MB (u32 @7,
 	// SMBIOS >= 2.4 formatted areas only). 0 leaves untouched.
 	PhysicalArrayMaxMB uint32
+	// Type 38 (IPMI Device Information): I2C slave address @4 and
+	// interface type @5 (1 = I2C). 0 leaves each untouched.
+	IPMIAddr      int
+	IPMIInterface int
 	// Type 43 (TPM Device)
 	TPMVendorID        string // up to 4 ASCII characters, NUL padded on write
 	TPMSpecMajor       int
@@ -128,6 +132,7 @@ func (v Values) IsZero() bool {
 		v.ProcessorThreadCount == 0 && v.CacheL1KB == 0 && v.CacheL2KB == 0 &&
 		v.CacheL3KB == 0 && len(v.MemoryDevices) == 0 &&
 		len(v.SystemSlotDesignations) == 0 && v.BootStatus == 0 && v.PhysicalArrayMaxMB == 0 &&
+		v.IPMIAddr == 0 && v.IPMIInterface == 0 &&
 		v.TPMVendorID == "" && v.TPMSpecMajor == 0 && v.TPMSpecMinor == 0 &&
 		v.TPMFirmwareVersion == "" && v.TPMDescription == ""
 }
@@ -180,6 +185,8 @@ func PlanPatches(table []byte, v Values) (*Plan, error) {
 			deltas = planProcessor(st, v, plan)
 		case TypeCache:
 			deltas = planCache(st, v, plan)
+		case TypeIPMI:
+			deltas = planIPMI(st, v.IPMIAddr, v.IPMIInterface, plan)
 		case TypePhysArray:
 			deltas = planPhysArray(st, v.PhysicalArrayMaxMB, plan)
 		case TypeBootInfo:
@@ -535,6 +542,31 @@ func planPhysArray(st *Structure, maxMB uint32, plan *Plan) []Patch {
 		NewBytes:    nb,
 		Description: "Type16 MaxCapacity",
 	})
+	return out
+}
+
+// planIPMI patches the Type 38 I2C slave address and interface type.
+func planIPMI(st *Structure, addr, iface int, plan *Plan) []Patch {
+	var out []Patch
+	if 6 > len(st.Formatted) {
+		return out
+	}
+	if addr > 0 && st.Formatted[4] != byte(addr) {
+		out = append(out, Patch{
+			Offset:      st.Offset + 4,
+			OldBytes:    []byte{st.Formatted[4]},
+			NewBytes:    []byte{byte(addr)},
+			Description: "Type38 I2CAddress",
+		})
+	}
+	if iface > 0 && st.Formatted[5] != byte(iface) {
+		out = append(out, Patch{
+			Offset:      st.Offset + 5,
+			OldBytes:    []byte{st.Formatted[5]},
+			NewBytes:    []byte{byte(iface)},
+			Description: "Type38 InterfaceType",
+		})
+	}
 	return out
 }
 

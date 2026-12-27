@@ -30,6 +30,7 @@ const (
 	TypeSystemSlot   = 9   // System Slot (designation strings)
 	TypeBootInfo     = 32  // System Boot Information (boot status byte)
 	TypePhysArray    = 16  // Physical Memory Array (max capacity)
+	TypeIPMI         = 38  // IPMI Device Information (I2C addr / interface)
 	TypeCache        = 7   // Cache Information
 	TypeMemoryDevice = 17  // Memory Device (one structure per DIMM)
 	TypeTPMDevice    = 43  // TPM Device

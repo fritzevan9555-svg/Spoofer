@@ -220,6 +220,9 @@ func smbiosValues(r *model.Report) smbios.Values {
 			v.TPMDescription = "TPM 1.2"
 		}
 	}
+	// Type 38: common IPMI I2C address + I2C interface type.
+	v.IPMIAddr = 0x20
+	v.IPMIInterface = 1
 	// Type 16: physical array max capacity tracks the spoofed RAM profile.
 	if r.RAM.MaxCapacityGB > 0 {
 		v.PhysicalArrayMaxMB = uint32(r.RAM.MaxCapacityGB) * 1024
