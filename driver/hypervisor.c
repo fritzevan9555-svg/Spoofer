@@ -36,6 +36,7 @@
 #define MSR_IA32_SYSENTER_EIP    0x176u
 #define MSR_IA32_FS_BASE         0xC0000100u
 #define MSR_IA32_GS_BASE         0xC0000101u
+#define MSR_IA32_EFER            0xC0000080u
 
 /* ---- VM-execution control bits ---- */
 #define CPU_BASED_USE_IO_BITMAPS   0x02000000u
@@ -129,6 +130,8 @@
 #define VMCS_GUEST_SYSENTER_ESP 0x6824u
 #define VMCS_GUEST_SYSENTER_EIP 0x6826u
 #define VMCS_GUEST_DEBUGCTL     0x2802u
+#define VMCS_GUEST_EFER         0xC0E0u
+#define VMCS_HOST_EFER          0x8200u
 
 #define VMCS_HOST_CR0           0x6C00u
 #define VMCS_HOST_CR3           0x6C02u
@@ -602,8 +605,9 @@ static VOID HvHandleCrAccess(PHV_REGS Regs) {
     ULONG64 qual = HvVmRead(VMCS_EXIT_QUAL);
     ULONG cr = (ULONG)(qual & 0xFu);
     ULONG reg = (ULONG)((qual >> 8) & 0xFu);
-    ULONG dir = (ULONG)((qual >> 4) & 0x3u);
-    if (cr == 4u && dir == 0u) {
+    /* SDM CR-access qual: bits 3:0 CR, bit 4 direction (1 = MOV to CR). */
+    ULONG dir = (ULONG)((qual >> 4) & 1u);
+    if (cr == 4u && dir == 1u) {
         ULONG64 val = *HvRegPtr(Regs, reg);
         ULONG64 cur = HvReadCr4();
         ULONG64 actual = (val & ~(1ULL << 13)) | (cur & (1ULL << 13));
@@ -617,8 +621,9 @@ static VOID HvHandleIo(PHV_REGS Regs) {
     ULONG64 qual = HvVmRead(VMCS_EXIT_QUAL);
     ULONG sizeCode = (ULONG)(qual & 0x7u);
     ULONG size = sizeCode + 1u;
-    int isIn = (int)((qual >> 3) & 1u);
-    int isString = (int)((qual >> 4) & 1u);
+    /* SDM IO exit qual: bits 2:0 size, bit 3 string, bit 4 direction (1=IN). */
+    int isIn = (int)((qual >> 4) & 1u);
+    int isString = (int)((qual >> 3) & 1u);
     ULONG port = (ULONG)((qual >> 16) & 0xFFFFu);
     ULONG lapic = HvLapicId();
     ULONG latch = g_HvConfigAddr[lapic & 0xFFu];
@@ -878,7 +883,7 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     ULONG64 pinDesired = 0, procDesired, exitDesired, entryDesired, secDesired = 0;
     ULONG64 procCtls, exitCtls, entryCtls;
     ULONG64 cr0Fixed0, cr0Fixed1, cr4Fixed0, cr4Fixed1;
-    ULONG64 cr3, fsBase, gsBase, sysCs, sysEsp, sysEip, dr7, debugCtl;
+    ULONG64 cr3, fsBase, gsBase, sysCs, sysEsp, sysEip, dr7, debugCtl, efer;
     ULONG cpuid0[4], cpuid1[4];
     HV_DESC gdtr, idtr;
     HV_SEG segCs, segSs, segDs, segEs, segFs, segGs, segLdtr, segTr;
@@ -938,8 +943,9 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     procCap = HvReadMsr(MSR_IA32_VMX_PROCBASED);
     exitCap = HvReadMsr(MSR_IA32_VMX_EXIT_CTLS);
     entryCap = HvReadMsr(MSR_IA32_VMX_ENTRY_CTLS);
-    procDesired = CPU_BASED_USE_IO_BITMAPS | CPU_BASED_USE_MSR_BITMAPS |
-                  CPU_BASED_ACTIVATE_2ND;
+    /* No MSR bitmaps: the bitmap is 4 pages but only 1 was allocated, so
+     * MSR writes would exit unhandled and never take effect. */
+    procDesired = CPU_BASED_USE_IO_BITMAPS | CPU_BASED_ACTIVATE_2ND;
     if ((procCap >> 32) & CPU_BASED_ACTIVATE_2ND) {
         secCap = HvReadMsr(MSR_IA32_VMX_PROCBASED2);
         secDesired = SECONDARY_ENABLE_RDTSCP | SECONDARY_ENABLE_INVPCID | SECONDARY_ENABLE_XSAVES;
@@ -962,10 +968,6 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     if (HvVmWrite(VMCS_ENTRY_CTLS, entryCtls)) goto fail_vmxoff;
     if (procCtls & CPU_BASED_ACTIVATE_2ND) {
         if (HvVmWrite(VMCS_SECONDARY_CTLS, secDesired)) goto fail_vmxoff;
-    }
-    if (procCtls & CPU_BASED_USE_MSR_BITMAPS) {
-        ULONG64 msrPhys = MmGetPhysicalAddress(Slot->Msr).QuadPart & ~0xFFFULL;
-        if (HvVmWrite(VMCS_MSR_BITMAP, msrPhys)) goto fail_vmxoff;
     }
     if (procCtls & CPU_BASED_USE_IO_BITMAPS) {
         ULONG64 aPhys = MmGetPhysicalAddress(Slot->IoA).QuadPart & ~0xFFFULL;
@@ -996,6 +998,7 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     sysEip = HvReadMsr(MSR_IA32_SYSENTER_EIP);
     dr7 = HvReadDr7();
     debugCtl = HvReadMsr(MSR_IA32_DEBUGCTL);
+    efer = HvReadMsr(MSR_IA32_EFER);
     segFs.Base = fsBase;
     segGs.Base = gsBase;
 
@@ -1050,6 +1053,8 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     HvVmWrite(VMCS_GUEST_SYSENTER_CS, sysCs);
     HvVmWrite(VMCS_GUEST_SYSENTER_ESP, sysEsp);
     HvVmWrite(VMCS_GUEST_SYSENTER_EIP, sysEip);
+    /* Without EFER fields, VMLAUNCH fails (LME=0) and the shim never starts. */
+    HvVmWrite(VMCS_GUEST_EFER, efer);
 
     HvVmWrite(VMCS_HOST_CS_SEL, segCs.Selector & ~3u);
     HvVmWrite(VMCS_HOST_SS_SEL, segSs.Selector & ~3u);
@@ -1069,6 +1074,7 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     HvVmWrite(VMCS_HOST_SYSENTER_CS, sysCs);
     HvVmWrite(VMCS_HOST_SYSENTER_ESP, sysEsp);
     HvVmWrite(VMCS_HOST_SYSENTER_EIP, sysEip);
+    HvVmWrite(VMCS_HOST_EFER, efer);
     HvVmWrite(VMCS_HOST_RSP, Slot->StackTop);
     HvVmWrite(VMCS_HOST_RIP, (ULONG64)(ULONG_PTR)&SpoofHvExitEntry);
 
