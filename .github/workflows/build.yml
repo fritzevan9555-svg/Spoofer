@@ -50,6 +50,9 @@ jobs:
   driver-test:
     name: driver (windows-latest)
     runs-on: windows-latest
+    # The reboot leg can hang the runner at boot (VMX shim); a timeout
+    # unblocks the queue and reboot-verify (if: always()) still runs.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -260,6 +263,7 @@ jobs:
   reboot-verify:
     name: reboot-verify (windows-latest, after Restart-Computer)
     needs: [driver-test]
+    if: always()
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
