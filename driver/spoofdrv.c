@@ -56,7 +56,7 @@
 #endif
 #define SPOOF_SMBIOS_TAG 0x466f7053u /* 'SopF' */
 
-#define SPOOF_PLAN_VALUE L"DriverData"
+#define SPOOF_PLAN_VALUE L"D2"
 #define SPOOF_DATA_MAGIC0 'S'
 #define SPOOF_DATA_MAGIC1 'P'
 #define SPOOF_DATA_MAGIC2 'D'

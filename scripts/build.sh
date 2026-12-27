@@ -4,6 +4,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 mkdir -p dist
+export CGO_ENABLED=0 # pure-Go binaries: no gcc/sysroot paths in pclntab
 
 # Regenerate the embedded msfirmware kernel driver from driver/ source so
 # release binaries never ship a stale .sys. Zig is optional: without it the
