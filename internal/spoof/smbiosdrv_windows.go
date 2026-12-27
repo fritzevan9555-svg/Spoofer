@@ -1058,8 +1058,9 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 		}
 		f, err = openSmbiosDriver()
 		if err != nil {
-			return nil, []string{fmt.Sprintf(
-				"kernel driver unavailable (%v); firmware/storage identity stays unpatched — registry spoofing still applies", err)}
+			warnings = append(warnings, fmt.Sprintf(
+				"kernel driver unavailable (%v); firmware/storage identity stays unpatched — registry spoofing still applies", err))
+			return nil, warnings
 		}
 		defer f.Close()
 		if !values.IsZero() {
