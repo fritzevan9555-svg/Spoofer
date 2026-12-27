@@ -894,6 +894,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     PDRIVER_EXTENSION_X64 DrvExt;
     ULONG i;
 
+    /* BISECT: empty DriverEntry. */
+    return STATUS_SUCCESS;
     g_DriverObject = DriverObject;
     g_CpuPlan = 0;
     g_CpuPlanLen = 0;
