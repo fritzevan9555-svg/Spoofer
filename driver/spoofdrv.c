@@ -935,7 +935,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     g_DeviceObject = DeviceObject;
 
     {
-        NTSTATUS ScanStatus = ScanSmbios(Ext);
+        /* BISECT: ScanSmbios off. */
+        NTSTATUS ScanStatus = STATUS_SUCCESS; /* ScanSmbios(Ext); */
         if (ScanStatus != STATUS_SUCCESS) {
             DbgPrintEx(78, 0, "drv: no SMBIOS table (0x%08X)\n", (unsigned int)ScanStatus);
         }
