@@ -193,6 +193,19 @@ func smbiosValues(r *model.Report) smbios.Values {
 		CacheL2KB:             int(r.CPU.L2CacheKB + 0.5),
 		CacheL3KB:             int(r.CPU.L3CacheKB + 0.5),
 	}
+	// Type 9 (System Slot): generate up to 8 generic designations; the
+	// planner consumes them in table order and ignores extras.
+	v.SystemSlotDesignations = make([]string, 8)
+	for i := range v.SystemSlotDesignations {
+		switch {
+		case i < 2:
+			v.SystemSlotDesignations[i] = fmt.Sprintf("PCIEX16_%d", i+1)
+		case i < 4:
+			v.SystemSlotDesignations[i] = fmt.Sprintf("PCIEX8_%d", i-1)
+		default:
+			v.SystemSlotDesignations[i] = fmt.Sprintf("PCIEX4_%d", i-3)
+		}
+	}
 	// Type 43 (TPM Device): the firmware's TPM description tracks the
 	// spoofed module's vendor/spec/firmware so WMI/ACPI and SMBIOS agree.
 	if r.TPM.Present {
@@ -210,13 +223,13 @@ func smbiosValues(r *model.Report) smbios.Values {
 	// board tag has something to be replaced with.
 	for i, m := range r.RAM.Modules {
 		dev := smbios.MemoryDevice{
-			Manufacturer: m.Manufacturer,
-			Serial:       m.SerialNumber,
-			AssetTag:     m.AssetTag,
-			PartNumber:   m.PartNumber,
-			SizeMB:       int(m.CapacityGB*1024 + 0.5),
-			SpeedMHz:     m.SpeedMHz,
-			ConfiguredMHz: m.ConfiguredMHz,
+			Manufacturer:            m.Manufacturer,
+			Serial:                  m.SerialNumber,
+			AssetTag:                m.AssetTag,
+			PartNumber:              m.PartNumber,
+			SizeMB:                  int(m.CapacityGB*1024 + 0.5),
+			SpeedMHz:                m.SpeedMHz,
+			ConfiguredMHz:           m.ConfiguredMHz,
 			ConfiguredVoltageMilliV: int(m.Voltage*1000 + 0.5),
 		}
 		if dev.AssetTag == "" {

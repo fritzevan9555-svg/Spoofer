@@ -32,14 +32,14 @@ type Skip struct {
 // MemoryDevice is the spoofed identity of one populated Type 17 memory
 // structure, in table order. Empty/zero fields are left untouched.
 type MemoryDevice struct {
-	Manufacturer             string `json:"manufacturer,omitempty"`
-	Serial                   string `json:"serial,omitempty"`
-	AssetTag                 string `json:"assetTag,omitempty"`
-	PartNumber               string `json:"partNumber,omitempty"`
-	SizeMB                   int    `json:"sizeMB,omitempty"`
-	SpeedMHz                 int    `json:"speedMHz,omitempty"`
-	ConfiguredMHz            int    `json:"configuredMHz,omitempty"`
-	ConfiguredVoltageMilliV  int    `json:"configuredVoltageMilliV,omitempty"`
+	Manufacturer            string `json:"manufacturer,omitempty"`
+	Serial                  string `json:"serial,omitempty"`
+	AssetTag                string `json:"assetTag,omitempty"`
+	PartNumber              string `json:"partNumber,omitempty"`
+	SizeMB                  int    `json:"sizeMB,omitempty"`
+	SpeedMHz                int    `json:"speedMHz,omitempty"`
+	ConfiguredMHz           int    `json:"configuredMHz,omitempty"`
+	ConfiguredVoltageMilliV int    `json:"configuredVoltageMilliV,omitempty"`
 }
 
 // Values carries the spoofed firmware identity to write into the SMBIOS
@@ -90,6 +90,10 @@ type Values struct {
 	CacheL3KB int
 	// Type 17 (Memory Device), mapped to populated structures in table order.
 	MemoryDevices []MemoryDevice
+	// Type 9 (System Slot): one designation per slot structure, in table
+	// order. Designations are firmware-chosen labels ("PCIEX16_1") that
+	// anti-cheat can fingerprint against the board.
+	SystemSlotDesignations []string
 	// Type 43 (TPM Device)
 	TPMVendorID        string // up to 4 ASCII characters, NUL padded on write
 	TPMSpecMajor       int
@@ -116,6 +120,7 @@ func (v Values) IsZero() bool {
 		v.ProcessorSpeedMHz == 0 && v.ProcessorCoreCount == 0 &&
 		v.ProcessorThreadCount == 0 && v.CacheL1KB == 0 && v.CacheL2KB == 0 &&
 		v.CacheL3KB == 0 && len(v.MemoryDevices) == 0 &&
+		len(v.SystemSlotDesignations) == 0 &&
 		v.TPMVendorID == "" && v.TPMSpecMajor == 0 && v.TPMSpecMinor == 0 &&
 		v.TPMFirmwareVersion == "" && v.TPMDescription == ""
 }
@@ -131,8 +136,8 @@ type stringEdit struct {
 // Plan is the result of PlanPatches: the byte-range rewrites plus any fields
 // that could not be written.
 type Plan struct {
-	Patches []Patch
-	Skipped []Skip
+	Patches   []Patch
+	Skipped   []Skip
 	strEdits  map[int][]stringEdit
 	overflows map[int][]stringEdit
 }
@@ -151,6 +156,7 @@ func PlanPatches(table []byte, v Values) (*Plan, error) {
 	}
 	plan := &Plan{}
 	memIdx := 0
+	slotIdx := 0
 
 	for _, st := range structs {
 		var deltas []Patch
@@ -167,6 +173,11 @@ func PlanPatches(table []byte, v Values) (*Plan, error) {
 			deltas = planProcessor(st, v, plan)
 		case TypeCache:
 			deltas = planCache(st, v, plan)
+		case TypeSystemSlot:
+			if slotIdx < len(v.SystemSlotDesignations) {
+				deltas = planSystemSlot(st, v.SystemSlotDesignations[slotIdx], slotIdx, plan)
+			}
+			slotIdx++
 		case TypeMemoryDevice:
 			if memoryPopulated(st) {
 				if memIdx < len(v.MemoryDevices) {
@@ -454,6 +465,16 @@ func planProcessor(st *Structure, v Values, plan *Plan) []Patch {
 			addU16(&out, st, procThreadEnabled2, v.ProcessorThreadCount, "Type4 ThreadEnabled", plan)
 		}
 	}
+	return out
+}
+
+// planSystemSlot patches the Type 9 slot designation string (offset 4, a
+// string index) so firmware-chosen labels stop fingerprinting the board.
+// Only the string is rewritten; slot type/usage/characteristics bytes are
+// left exactly as firmware reported them.
+func planSystemSlot(st *Structure, designation string, idx int, plan *Plan) []Patch {
+	var out []Patch
+	addStr(&out, st, 4, designation, fmt.Sprintf("Type9[%d] Designation", idx), plan)
 	return out
 }
 

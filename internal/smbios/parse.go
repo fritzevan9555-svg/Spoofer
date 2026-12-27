@@ -27,6 +27,7 @@ const (
 	TypeBaseboard    = 2   // Baseboard (motherboard)
 	TypeChassis      = 3   // Chassis / enclosure
 	TypeProcessor    = 4   // Processor Information
+	TypeSystemSlot   = 9   // System Slot (designation strings)
 	TypeCache        = 7   // Cache Information
 	TypeMemoryDevice = 17  // Memory Device (one structure per DIMM)
 	TypeTPMDevice    = 43  // TPM Device
@@ -102,12 +103,12 @@ const (
 
 // Type 7 (Cache Information) formatted-area offsets.
 const (
-	cacheSocket       = 0x04 // string index
-	cacheConfig       = 0x05 // u16: bits 7:5 = cache level
-	cacheMaxSize      = 0x07 // u16
-	cacheInstalled    = 0x09 // u16
-	cacheMaxSize2     = 0x13 // u32 (SMBIOS 3.1+)
-	cacheInstalled2   = 0x17 // u32 (SMBIOS 3.1+)
+	cacheSocket     = 0x04 // string index
+	cacheConfig     = 0x05 // u16: bits 7:5 = cache level
+	cacheMaxSize    = 0x07 // u16
+	cacheInstalled  = 0x09 // u16
+	cacheMaxSize2   = 0x13 // u32 (SMBIOS 3.1+)
+	cacheInstalled2 = 0x17 // u32 (SMBIOS 3.1+)
 )
 
 // Type 17 (Memory Device) formatted-area offsets (DSP0134 §7.18).
