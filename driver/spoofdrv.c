@@ -684,7 +684,7 @@ static NTSTATUS SmbiosPnp(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosPower(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    (void)DeviceObject;
+    if (IsFilterDevice(DeviceObject)) return SpoofStoragePower(DeviceObject, Irp);
     PoStartNextPowerIrp(Irp);
     return CompleteLocal(Irp);
 }
@@ -697,8 +697,7 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Ir
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG Info = 0;
 
-    /* BISECT: filter DeviceControl also completes locally. */
-    if (IsFilterDevice(DeviceObject)) return CompleteLocal(Irp);
+    if (IsFilterDevice(DeviceObject)) return SpoofStorageDeviceControl(DeviceObject, Irp);
 
     Sl = SpoofCurSL(Irp);
     IoControlCode = Sl->Parameters.DeviceIoControl.IoControlCode;
@@ -930,7 +929,6 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
 
     DrvExt = (PDRIVER_EXTENSION_X64)DriverObject->DriverExtension;
     if (DrvExt) DrvExt->AddDevice = SpoofFilterAddDevice;
-    return STATUS_SUCCESS; /* BISECT v1.33.52: no IoCreateDevice/Scan/Apply/HvInit */
 
     Status = IoCreateSymbolicLink(&g_LinkName, &g_DeviceName);
     if (Status != STATUS_SUCCESS) {
