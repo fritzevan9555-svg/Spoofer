@@ -1269,8 +1269,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	// Register the same image on the USB/HID/Image/Display/Monitor/Media class
 	// stacks so its USB descriptor + QUERY_ID hooks attach there as well.
 	var extraFilters []ClassFilterRecord
-	/* BISECT: extra classes off (DiskDrive only). */
-	for _, classKey := range extraFilterClasses[:0] {
+	for _, classKey := range extraFilterClasses {
 		if classKey == diskClassKey {
 			continue
 		}

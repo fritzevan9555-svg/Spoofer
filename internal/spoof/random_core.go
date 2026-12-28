@@ -181,14 +181,14 @@ func randomGPU(rng *mrand.Rand, style string, cpu *model.CPU) *model.GPU {
 	g := pick(rng, candidates)
 	memClock := g.coreMHz * (1.2 + rng.Float64()*0.4)
 	return &model.GPU{
-		Name:           g.name,
-		Vendor:         g.vendor,
-		VendorID:       g.vendorID,
-		DeviceID:       g.deviceID,
-		Revision:       g.revision,
-		SubSysVendorID: g.subVendorID,
-		SubSysDeviceID: g.subDeviceID,
-		MemoryMB:       g.memMB,
+		Name:              g.name,
+		Vendor:            g.vendor,
+		VendorID:          g.vendorID,
+		DeviceID:          g.deviceID,
+		Revision:          g.revision,
+		SubSysVendorID:    g.subVendorID,
+		SubSysDeviceID:    g.subDeviceID,
+		MemoryMB:          g.memMB,
 		MemoryType:        g.memType,
 		DriverVersion:     fmt.Sprintf("%d.%d.%d", 31+rng.IntN(4), rng.IntN(30), rng.IntN(20)),
 		DriverDate:        fmt.Sprintf("20%02d-%02d-%02d", 23+rng.IntN(3), 1+rng.IntN(12), 1+rng.IntN(28)),

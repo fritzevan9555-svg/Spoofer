@@ -106,20 +106,20 @@ func decodeEDIDMfr(v uint16) string {
 // ("ASUS" -> "ASU", "BenQ" -> "BEN") produces an ID that belongs to a
 // different company or none at all, a cross-checkable EDID tell.
 var edidMfrCode = map[string]string{
-	"dell":    "DEL",
-	"lg":      "GSM",
-	"samsung": "SAM",
-	"asus":    "AUS",
-	"msi":     "MSG",
-	"aoc":     "AOC",
-	"benq":    "BNQ",
-	"apple":   "APP",
-	"acer":    "ACR",
-	"hp":      "HWP",
+	"dell":            "DEL",
+	"lg":              "GSM",
+	"samsung":         "SAM",
+	"asus":            "AUS",
+	"msi":             "MSG",
+	"aoc":             "AOC",
+	"benq":            "BNQ",
+	"apple":           "APP",
+	"acer":            "ACR",
+	"hp":              "HWP",
 	"hewlett-packard": "HWP",
-	"lenovo":  "LEN",
-	"viewsonic": "VSC",
-	"philips": "PHL",
+	"lenovo":          "LEN",
+	"viewsonic":       "VSC",
+	"philips":         "PHL",
 }
 
 func encodeEDIDMfr(s string) (uint16, bool) {
