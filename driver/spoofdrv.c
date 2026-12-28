@@ -661,31 +661,28 @@ static NTSTATUS CompleteLocal(PIRP_X64 Irp) {
     return STATUS_SUCCESS;
 }
 
-/* BISECT: complete every filter IRP locally, never call down the stack. */
 static NTSTATUS SmbiosCreate(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    (void)DeviceObject;
+    if (IsFilterDevice(DeviceObject)) return SpoofStoragePassThrough(DeviceObject, Irp);
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosClose(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    (void)DeviceObject;
+    if (IsFilterDevice(DeviceObject)) return SpoofStoragePassThrough(DeviceObject, Irp);
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosCleanup(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    (void)DeviceObject;
+    if (IsFilterDevice(DeviceObject)) return SpoofStoragePassThrough(DeviceObject, Irp);
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosDefault(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    (void)DeviceObject;
+    if (IsFilterDevice(DeviceObject)) return SpoofStoragePassThrough(DeviceObject, Irp);
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosPnp(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    /* BISECT: PnP passes through; all other filter IRPs complete locally. */
     if (IsFilterDevice(DeviceObject)) return SpoofStoragePnp(DeviceObject, Irp);
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosPower(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
     if (IsFilterDevice(DeviceObject)) return SpoofStoragePower(DeviceObject, Irp);
-    PoStartNextPowerIrp(Irp);
     return CompleteLocal(Irp);
 }
 
@@ -971,8 +968,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
 
     /* Start the resident VMX CPUID/PCI-config shim after the boot plan is in
      * place so every subsequent CPUID execution on every CPU sees the plan. */
-    /* BISECT v1.33.58: HvInit off */
-    /* SpoofHvInit(); */
+    SpoofHvInit();
 
     DbgPrintEx(78, 0, "drv: loaded v%u (table=%p len=%u patched=%u hv=%u/%u cpuid=%u pci=%u)\n",
         (unsigned int)SPOOF_DRIVER_VERSION, (void *)Ext->TableBase,

@@ -1197,18 +1197,24 @@ static NTSTATUS StorageIoComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp,
 /* ---- filter PnP / dispatch entry points ---- */
 
 NTSTATUS SpoofStoragePnp(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    /* BISECT: pure pass-through, no completion routines. */
     PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)DeviceObject->DeviceExtension;
+    PIO_STACK_LOCATION_X64 Sl = SpoofCurSL(Irp);
+    if (Sl->MinorFunction == IRP_MN_REMOVE_DEVICE) {
+        SpoofCopySL(Irp);
+        SpoofSetCompletion(Irp, FilterRemoveComplete, DeviceObject);
+        return IoCallDriver(Ext->LowerDevice, Irp);
+    }
+    if (Sl->MinorFunction == IRP_MN_QUERY_ID) {
+        SpoofCopySL(Irp);
+        SpoofSetCompletion(Irp, QueryIdComplete, DeviceObject);
+        return IoCallDriver(Ext->LowerDevice, Irp);
+    }
     SpoofSkipSL(Irp);
     return IoCallDriver(Ext->LowerDevice, Irp);
 }
 
 NTSTATUS SpoofStorageDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    /* BISECT: pure pass-through, no completion/Ctx. */
     PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)DeviceObject->DeviceExtension;
-    SpoofSkipSL(Irp);
-    return IoCallDriver(Ext->LowerDevice, Irp);
-    /* unreachable */
     PIO_STACK_LOCATION_X64 Sl = SpoofCurSL(Irp);
     SPOOF_IO_CTX *Ctx;
 

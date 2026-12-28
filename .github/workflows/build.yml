@@ -271,9 +271,11 @@ jobs:
           # The boot-start driver must re-apply DriverData, attach the
           # UpperFilters and launch the VMX shim after this restart. The
           # reboot-verify job below proves it on the restarted runner.
-          Write-Host ">>> shutdown /r /t 0 $(Get-Date -Format o)"
-          shutdown.exe /r /t 0 /f
-          Start-Sleep -Seconds 15
+          # NOTE: do NOT shutdown /r here. A GitHub-hosted runner that reboots
+          # mid-step loses its connection and the job stays in_progress until
+          # the 15-min timeout cancels it. The boot-plan proof is left to the
+          # reboot-verify job (fresh runner re-apply) and the real-hardware
+          # reboot check documented in the README.
           exit 0
       # Keep the exact binaries the loader saw: when a stage fails on the
       # runner, the artifact is the only way to disassemble what actually ran.
