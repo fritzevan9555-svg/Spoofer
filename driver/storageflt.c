@@ -1265,9 +1265,6 @@ NTSTATUS SpoofStoragePower(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
 }
 
 NTSTATUS SpoofFilterAddDevice(PDRIVER_OBJECT_X64 DriverObject, PDEVICE_OBJECT_X64 Pdo) {
-    /* BISECT: no FDO, no attach. */
-    (void)DriverObject; (void)Pdo;
-    return STATUS_SUCCESS;
     PDEVICE_OBJECT_X64 Fdo = 0;
     PSPOOF_FILTER_EXTENSION Ext;
     NTSTATUS Status;
@@ -1281,8 +1278,6 @@ NTSTATUS SpoofFilterAddDevice(PDRIVER_OBJECT_X64 DriverObject, PDEVICE_OBJECT_X6
     Ext->Magic = SPOOF_EXT_MAGIC_FILTER;
     Ext->PhysicalDevice = Pdo;
     Ext->LowerDevice = IoAttachDeviceToDeviceStack(Fdo, Pdo);
-    /* BISECT: return right after attach. */
-    return STATUS_SUCCESS;
     if (!Ext->LowerDevice) {
         IoDeleteDevice(Fdo);
         return STATUS_NO_SUCH_DEVICE;

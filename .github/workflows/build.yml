@@ -272,7 +272,7 @@ jobs:
           # UpperFilters and launch the VMX shim after this restart. The
           # reboot-verify job below proves it on the restarted runner.
           Write-Host ">>> shutdown /r /t 0 $(Get-Date -Format o)"
-          # BISECT v1.33.55: shutdown disabled
+          shutdown.exe /r /t 0 /f
           Start-Sleep -Seconds 15
           exit 0
       # Keep the exact binaries the loader saw: when a stage fails on the
