@@ -1254,10 +1254,13 @@ NTSTATUS SpoofStoragePassThrough(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) 
 }
 
 NTSTATUS SpoofStoragePower(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)DeviceObject->DeviceExtension;
+    /* BISECT: complete power IRPs locally. */
+    (void)DeviceObject;
     PoStartNextPowerIrp(Irp);
-    SpoofSkipSL(Irp);
-    return PoCallDriver(Ext->LowerDevice, Irp);
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS SpoofFilterAddDevice(PDRIVER_OBJECT_X64 DriverObject, PDEVICE_OBJECT_X64 Pdo) {
