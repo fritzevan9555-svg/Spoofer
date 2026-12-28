@@ -1260,8 +1260,11 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 		warnings = append(warnings, fmt.Sprintf("kernel driver: persist boot plan: %v", err))
 	}
 
-	// Register the DiskDrive class upper filter (attaches at next boot).
-	filterBackup, filterExisted, filterErr := installDiskUpperFilter()
+	// BISECT: UpperFilters off.
+	var filterBackup []string
+	var filterExisted bool
+	var filterErr error = nil
+	// filterBackup, filterExisted, filterErr := installDiskUpperFilter()
 	filterInstalled := filterErr == nil
 	if filterErr != nil {
 		warnings = append(warnings, fmt.Sprintf("disk filter: %v", filterErr))
@@ -1269,7 +1272,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	// Register the same image on the USB/HID/Image/Display/Monitor/Media class
 	// stacks so its USB descriptor + QUERY_ID hooks attach there as well.
 	var extraFilters []ClassFilterRecord
-	for _, classKey := range extraFilterClasses {
+	for _, classKey := range extraFilterClasses[:0] {
 		if classKey == diskClassKey {
 			continue
 		}
