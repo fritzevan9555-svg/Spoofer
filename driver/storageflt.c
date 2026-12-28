@@ -1204,7 +1204,11 @@ NTSTATUS SpoofStoragePnp(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
 }
 
 NTSTATUS SpoofStorageDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
+    /* BISECT: pure pass-through, no completion/Ctx. */
     PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)DeviceObject->DeviceExtension;
+    SpoofSkipSL(Irp);
+    return IoCallDriver(Ext->LowerDevice, Irp);
+    /* unreachable */
     PIO_STACK_LOCATION_X64 Sl = SpoofCurSL(Irp);
     SPOOF_IO_CTX *Ctx;
 
@@ -1254,13 +1258,10 @@ NTSTATUS SpoofStoragePassThrough(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) 
 }
 
 NTSTATUS SpoofStoragePower(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    /* BISECT: complete power IRPs locally. */
-    (void)DeviceObject;
+    PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)DeviceObject->DeviceExtension;
     PoStartNextPowerIrp(Irp);
-    Irp->IoStatus.Status = STATUS_SUCCESS;
-    Irp->IoStatus.Information = 0;
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return STATUS_SUCCESS;
+    SpoofSkipSL(Irp);
+    return PoCallDriver(Ext->LowerDevice, Irp);
 }
 
 NTSTATUS SpoofFilterAddDevice(PDRIVER_OBJECT_X64 DriverObject, PDEVICE_OBJECT_X64 Pdo) {
