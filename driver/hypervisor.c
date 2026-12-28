@@ -155,7 +155,7 @@
 
 #define HYPERVISOR_MAGIC_CPUID 0x53504656u /* 'SPFV' */
 
-#define HV_MAX_CPUS 64
+#define HV_MAX_CPUS 32 /* KAFFINITY is 32-bit; 1ULL<<i truncates for i>=32 */
 #define HV_HOST_STACK_SIZE 16384u
 #define HV_PAGE_SIZE 4096u
 
@@ -474,6 +474,7 @@ static VOID HvPublishPlan(VOID) {
     ULONG i;
 
     g_HvResolvedGpuBus = 0xFFFFFFFFu;
+    if (g_HvPlan) { ExFreePoolWithTag(g_HvPlan, HV_TAG); g_HvPlan = 0; }
     Plan = (SPOOF_HV_PLAN *)ExAllocatePoolWithTag(NonPagedPool, sizeof(SPOOF_HV_PLAN), HV_TAG);
     if (!Plan) return;
     HvZero(Plan, sizeof(SPOOF_HV_PLAN));
