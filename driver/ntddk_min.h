@@ -517,10 +517,13 @@ static inline PIO_STACK_LOCATION_X64 SpoofCurSL(PIRP_X64 Irp) {
 static inline PIO_STACK_LOCATION_X64 SpoofNextSL(PIRP_X64 Irp) {
     return Irp->Tail.Overlay.u2.CurrentStackLocation - 1;
 }
-/* Skip this driver's stack location when passing down (lower sees same slot). */
+/* Skip this driver's stack location when passing down (lower sees same slot).
+ * Stack locations descend by address: the next lower slot is at -1 (see
+ * SpoofNextSL). Incrementing here pointed at the slot above the filter, so
+ * IoCallDriver re-entered / read a stale slot and the boot hung. */
 static inline VOID SpoofSkipSL(PIRP_X64 Irp) {
     Irp->CurrentLocation++;
-    Irp->Tail.Overlay.u2.CurrentStackLocation++;
+    Irp->Tail.Overlay.u2.CurrentStackLocation--;
 }
 /* Copy the parameters for the next lower driver (leaves completion fields clear). */
 static inline VOID SpoofCopySL(PIRP_X64 Irp) {
