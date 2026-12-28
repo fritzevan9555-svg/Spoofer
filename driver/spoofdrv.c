@@ -679,7 +679,8 @@ static NTSTATUS SmbiosDefault(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosPnp(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    (void)DeviceObject;
+    /* BISECT: PnP passes through; all other filter IRPs complete locally. */
+    if (IsFilterDevice(DeviceObject)) return SpoofStoragePnp(DeviceObject, Irp);
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosPower(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
