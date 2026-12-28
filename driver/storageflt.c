@@ -1278,6 +1278,8 @@ NTSTATUS SpoofFilterAddDevice(PDRIVER_OBJECT_X64 DriverObject, PDEVICE_OBJECT_X6
     Ext->Magic = SPOOF_EXT_MAGIC_FILTER;
     Ext->PhysicalDevice = Pdo;
     Ext->LowerDevice = IoAttachDeviceToDeviceStack(Fdo, Pdo);
+    /* BISECT: return right after attach. */
+    return STATUS_SUCCESS;
     if (!Ext->LowerDevice) {
         IoDeleteDevice(Fdo);
         return STATUS_NO_SUCH_DEVICE;
