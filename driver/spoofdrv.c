@@ -925,7 +925,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     DriverObject->DriverUnload = SmbiosUnload;
 
     DrvExt = (PDRIVER_EXTENSION_X64)DriverObject->DriverExtension;
-    if (DrvExt) DrvExt->AddDevice = SpoofFilterAddDevice;
+    /* BISECT: AddDevice off. */
+    /* if (DrvExt) DrvExt->AddDevice = SpoofFilterAddDevice; */
 
     Status = IoCreateSymbolicLink(&g_LinkName, &g_DeviceName);
     if (Status != STATUS_SUCCESS) {
