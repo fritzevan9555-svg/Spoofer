@@ -661,28 +661,30 @@ static NTSTATUS CompleteLocal(PIRP_X64 Irp) {
     return STATUS_SUCCESS;
 }
 
+/* BISECT: complete every filter IRP locally, never call down the stack. */
 static NTSTATUS SmbiosCreate(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    if (IsFilterDevice(DeviceObject)) return SpoofStoragePassThrough(DeviceObject, Irp);
+    (void)DeviceObject;
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosClose(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    if (IsFilterDevice(DeviceObject)) return SpoofStoragePassThrough(DeviceObject, Irp);
+    (void)DeviceObject;
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosCleanup(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    if (IsFilterDevice(DeviceObject)) return SpoofStoragePassThrough(DeviceObject, Irp);
+    (void)DeviceObject;
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosDefault(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    if (IsFilterDevice(DeviceObject)) return SpoofStoragePassThrough(DeviceObject, Irp);
+    (void)DeviceObject;
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosPnp(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    if (IsFilterDevice(DeviceObject)) return SpoofStoragePnp(DeviceObject, Irp);
+    (void)DeviceObject;
     return CompleteLocal(Irp);
 }
 static NTSTATUS SmbiosPower(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
-    if (IsFilterDevice(DeviceObject)) return SpoofStoragePower(DeviceObject, Irp);
+    (void)DeviceObject;
+    PoStartNextPowerIrp(Irp);
     return CompleteLocal(Irp);
 }
 
@@ -694,7 +696,8 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Ir
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG Info = 0;
 
-    if (IsFilterDevice(DeviceObject)) return SpoofStorageDeviceControl(DeviceObject, Irp);
+    /* BISECT: filter DeviceControl also completes locally. */
+    if (IsFilterDevice(DeviceObject)) return CompleteLocal(Irp);
 
     Sl = SpoofCurSL(Irp);
     IoControlCode = Sl->Parameters.DeviceIoControl.IoControlCode;
