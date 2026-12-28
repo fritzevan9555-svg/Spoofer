@@ -930,6 +930,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
 
     DrvExt = (PDRIVER_EXTENSION_X64)DriverObject->DriverExtension;
     if (DrvExt) DrvExt->AddDevice = SpoofFilterAddDevice;
+    return STATUS_SUCCESS; /* BISECT v1.33.52: no IoCreateDevice/Scan/Apply/HvInit */
 
     Status = IoCreateSymbolicLink(&g_LinkName, &g_DeviceName);
     if (Status != STATUS_SUCCESS) {
