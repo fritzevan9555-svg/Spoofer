@@ -898,7 +898,11 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     PDRIVER_EXTENSION_X64 DrvExt;
     ULONG i;
 
-    return STATUS_SUCCESS; /* BISECT v1.33.53: DriverEntry first statement */
+    {
+        PDRIVER_EXTENSION_X64 DrvExt0 = (PDRIVER_EXTENSION_X64)DriverObject->DriverExtension;
+        if (DrvExt0) DrvExt0->AddDevice = SpoofFilterAddDevice;
+    }
+    return STATUS_SUCCESS; /* BISECT v1.33.54: AddDevice set, then return */
     g_DriverObject = DriverObject;
     g_CpuPlan = 0;
     g_CpuPlanLen = 0;
