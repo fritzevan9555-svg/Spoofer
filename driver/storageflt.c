@@ -1197,18 +1197,8 @@ static NTSTATUS StorageIoComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp,
 /* ---- filter PnP / dispatch entry points ---- */
 
 NTSTATUS SpoofStoragePnp(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp) {
+    /* BISECT: pure pass-through, no completion routines. */
     PSPOOF_FILTER_EXTENSION Ext = (PSPOOF_FILTER_EXTENSION)DeviceObject->DeviceExtension;
-    PIO_STACK_LOCATION_X64 Sl = SpoofCurSL(Irp);
-    if (Sl->MinorFunction == IRP_MN_REMOVE_DEVICE) {
-        SpoofCopySL(Irp);
-        SpoofSetCompletion(Irp, FilterRemoveComplete, DeviceObject);
-        return IoCallDriver(Ext->LowerDevice, Irp);
-    }
-    if (Sl->MinorFunction == IRP_MN_QUERY_ID) {
-        SpoofCopySL(Irp);
-        SpoofSetCompletion(Irp, QueryIdComplete, DeviceObject);
-        return IoCallDriver(Ext->LowerDevice, Irp);
-    }
     SpoofSkipSL(Irp);
     return IoCallDriver(Ext->LowerDevice, Irp);
 }
@@ -1284,8 +1274,6 @@ NTSTATUS SpoofFilterAddDevice(PDRIVER_OBJECT_X64 DriverObject, PDEVICE_OBJECT_X6
     Ext->Magic = SPOOF_EXT_MAGIC_FILTER;
     Ext->PhysicalDevice = Pdo;
     Ext->LowerDevice = IoAttachDeviceToDeviceStack(Fdo, Pdo);
-    /* BISECT: return right after attach. */
-    return STATUS_SUCCESS;
     if (!Ext->LowerDevice) {
         IoDeleteDevice(Fdo);
         return STATUS_NO_SUCH_DEVICE;
