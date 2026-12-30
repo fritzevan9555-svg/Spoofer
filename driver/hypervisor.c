@@ -48,6 +48,9 @@
 #define MSR_IA32_EFER            0xC0000080u
 
 /* ---- VM-execution control bits ---- */
+#define CPU_BASED_ENABLE_EPT        0x00000002u
+#define SECONDARY_EPT_VIOLATION     0x00040000u
+#define MSR_IA32_VMX_EPT_VPID_CAP   0x486u
 #define CPU_BASED_USE_IO_BITMAPS   0x02000000u
 #define CPU_BASED_USE_MSR_BITMAPS  0x10000000u
 #define CPU_BASED_ACTIVATE_2ND     0x80000000u
@@ -142,6 +145,23 @@
 #define VMCS_GUEST_EFER         0x2806u
 #define VMCS_HOST_EFER          0x2C02u
 #define VMCS_XSS_EXIT_BITMAP    0x202Cu
+#define VMCS_EPTP              0x201Au
+#define VMCS_GUEST_GPA        0x6416u
+#define VMCS_GUEST_RAX        0x6C18u
+#define VMCS_GUEST_RCX        0x6C1Au
+#define VMCS_GUEST_RDX        0x6C1Cu
+#define VMCS_GUEST_RBX        0x6C1Eu
+#define VMCS_GUEST_RSI        0x6C20u
+#define VMCS_GUEST_RDI        0x6C22u
+#define VMCS_GUEST_RBP        0x6C24u
+#define VMCS_GUEST_R8         0x6C26u
+#define VMCS_GUEST_R9         0x6C28u
+#define VMCS_GUEST_R10        0x6C2Au
+#define VMCS_GUEST_R11        0x6C2Cu
+#define VMCS_GUEST_R12        0x6C2Eu
+#define VMCS_GUEST_R13        0x6C30u
+#define VMCS_GUEST_R14        0x6C32u
+#define VMCS_GUEST_R15        0x6C34u
 
 #define VMCS_HOST_CR0           0x6C00u
 #define VMCS_HOST_CR3           0x6C02u
@@ -162,6 +182,7 @@
 #define EXIT_CR_ACCESS  28u
 #define EXIT_IO         30u
 #define EXIT_XSETBV     55u
+#define EXIT_EPT_VIOLATION 48u
 
 #define HYPERVISOR_MAGIC_CPUID 0x53504656u /* 'SPFV' */
 
@@ -466,6 +487,233 @@ static PUCHAR g_HvPml4 = 0;
 static PUCHAR g_HvStringBounce = 0;
 static ULONG64 g_HvHostCr3 = 0;
 static volatile LONG g_HvActive = 0;
+
+/* ---- EPT / MMCONFIG (wave 4, area 1c) ----
+ * One shared EPT, identity-mapped with 2MB leaves; every MCFG window is
+ * re-mapped through 4KB PTs with RWX=0 so each MMCONFIG access EPT-violates
+ * and is emulated against the real MMIO window. Any doubt (no EPT caps, no
+ * MCFG, slab overflow, unknown faulting opcode) degrades EPT on that CPU
+ * only; the guest then runs natively. */
+#define HV_EPT_MAX_WINDOWS 4u
+#define HV_EPT_MAX_PTS    512u
+typedef struct _HV_EPT_WINDOW {
+    ULONG64 Base; /* GPA of the window */
+    ULONG64 Len;  /* bytes (bus-range * 256MB) */
+    PVOID Va;    /* MmMapIoSpaceEx(MmUncached) mapping, or 0 */
+} HV_EPT_WINDOW, *PHV_EPT_WINDOW;
+static HV_EPT_WINDOW g_HvEptWindows[HV_EPT_MAX_WINDOWS];
+static ULONG g_HvEptWindowCount = 0;
+static PUCHAR g_HvEptPml4Raw = 0;
+static PUCHAR g_HvEptPml4 = 0;
+static ULONG64 g_HvEptPhys = 0;
+static volatile ULONG g_HvEptDegrades = 0;
+
+/* HvZero/HvAllocAligned live below; the EPT builder is placed early for
+ * readability of the globals it owns. */
+static VOID HvZero(VOID *P, ULONG Len);
+typedef ULONG_PTR SIZE_T;
+typedef int MEMORY_CACHING_TYPE;
+#ifndef MmUncached
+#define MmUncached 0
+#endif
+extern PVOID MmMapIoSpaceEx(PHYSICAL_ADDRESS PhysicalAddress, SIZE_T NumberOfBytes,
+    MEMORY_CACHING_TYPE CacheType, ULONG Priority);
+extern LONG InterlockedIncrement(PLONG Addend);
+
+static ULONG64 HvRd64LE(const UCHAR *P) {
+    ULONG64 v = 0; ULONG i;
+    for (i = 0; i < 8; i++) v |= (ULONG64)P[i] << (8 * i);
+    return v;
+}
+static ULONG HvRd32LE(const UCHAR *P) {
+    return (ULONG)P[0] | ((ULONG)P[1] << 8) | ((ULONG)P[2] << 16) | ((ULONG)P[3] << 24);
+}
+
+/* Find the MCFG table (RSDP -> XSDT/RSDT walk, same scan as acpi.c). */
+static VOID HvEptFindMcfg(VOID) {
+    ULONG64 rsdpPhys = 0, xsdtPhys = 0, rsdtPhys = 0;
+    ULONG i, rev;
+    UCHAR *W = (UCHAR *)MmMapIoSpace((PHYSICAL_ADDRESS){0}, 0x100000, MmCached);
+    if (!W) return;
+    for (i = 0; i + 20 <= 0x100000UL; i += 16) {
+        UCHAR *P = W + i; ULONG sum = 0, k;
+        if (P[0] == 'R' && P[1] == 'S' && P[2] == 'D' && P[3] == ' ' &&
+            P[4] == ' ' && P[5] == 'P' && P[6] == 'T' && P[7] == 'R' && P[8] == ' ') {
+            for (k = 0; k < 20; k++) sum += P[k];
+            if ((sum & 0xFFu) == 0) { rsdpPhys = i; break; }
+        }
+    }
+    MmUnmapIoSpace(W, 0x100000);
+    if (rsdpPhys == 0) return;
+    W = (UCHAR *)MmMapIoSpace((PHYSICAL_ADDRESS){(LONGLONG)rsdpPhys}, 48, MmCached);
+    if (!W) return;
+    rev = W[15];
+    rsdtPhys = HvRd32LE(W + 16);
+    if (rev >= 2 && HvRd32LE(W + 20) >= 36) xsdtPhys = HvRd64LE(W + 44);
+    MmUnmapIoSpace(W, 48);
+    if (xsdtPhys) {
+        ULONG tlen, count, n;
+        W = (UCHAR *)MmMapIoSpace((PHYSICAL_ADDRESS){(LONGLONG)xsdtPhys}, 36, MmCached);
+        if (!W) return;
+        tlen = HvRd32LE(W + 4);
+        MmUnmapIoSpace(W, 36);
+        if (tlen < 36 || tlen > 0x100000UL) return;
+        count = (tlen - 36) / 8;
+        for (n = 0; n < count && g_HvEptWindowCount < HV_EPT_MAX_WINDOWS; n++) {
+            ULONG64 entry;
+            W = (UCHAR *)MmMapIoSpace((PHYSICAL_ADDRESS){(LONGLONG)(xsdtPhys + 36 + n * 8)}, 8, MmCached);
+            if (!W) continue;
+            entry = HvRd64LE(W);
+            MmUnmapIoSpace(W, 8);
+            if (!entry) continue;
+            W = (UCHAR *)MmMapIoSpace((PHYSICAL_ADDRESS){(LONGLONG)entry}, 44, MmCached);
+            if (!W || !(W[0] == 'M' && W[1] == 'C' && W[2] == 'F' && W[3] == 'G')) {
+                if (W) MmUnmapIoSpace(W, 44);
+                continue;
+            }
+            {
+                ULONG len = HvRd32LE(W + 4), cnt = 0;
+                MmUnmapIoSpace(W, 44);
+                if (len < 60 || len > 0x100000UL) return;
+                cnt = (len - 44) / 16;
+                for (i = 0; i < cnt && g_HvEptWindowCount < HV_EPT_MAX_WINDOWS; i++) {
+                    UCHAR *E = (UCHAR *)MmMapIoSpace((PHYSICAL_ADDRESS){(LONGLONG)(entry + 44 + i * 16)}, 16, MmCached);
+                    ULONG64 base, wlen;
+                    if (!E) continue;
+                    base = HvRd64LE(E);
+                    wlen = (ULONG64)(E[10] - E[9] + 1u) * 0x10000000ULL;
+                    MmUnmapIoSpace(E, 16);
+                    if (base && wlen) {
+                        g_HvEptWindows[g_HvEptWindowCount].Base = base;
+                        g_HvEptWindows[g_HvEptWindowCount].Len = wlen;
+                        g_HvEptWindows[g_HvEptWindowCount].Va = 0;
+                        g_HvEptWindowCount++;
+                    }
+                }
+            }
+            return;
+        }
+    } else if (rsdtPhys) {
+        ULONG tlen, count, n;
+        W = (UCHAR *)MmMapIoSpace((PHYSICAL_ADDRESS){(LONGLONG)rsdtPhys}, 36, MmCached);
+        if (!W) return;
+        tlen = HvRd32LE(W + 4);
+        MmUnmapIoSpace(W, 36);
+        if (tlen < 36 || tlen > 0x100000UL) return;
+        count = (tlen - 36) / 4;
+        for (n = 0; n < count && g_HvEptWindowCount < HV_EPT_MAX_WINDOWS; n++) {
+            ULONG64 entry;
+            W = (UCHAR *)MmMapIoSpace((PHYSICAL_ADDRESS){(LONGLONG)(rsdtPhys + 36 + n * 4)}, 4, MmCached);
+            if (!W) continue;
+            entry = HvRd32LE(W);
+            MmUnmapIoSpace(W, 4);
+            if (!entry) continue;
+            W = (UCHAR *)MmMapIoSpace((PHYSICAL_ADDRESS){(LONGLONG)entry}, 44, MmCached);
+            if (!W || !(W[0] == 'M' && W[1] == 'C' && W[2] == 'F' && W[3] == 'G')) {
+                if (W) MmUnmapIoSpace(W, 44);
+                continue;
+            }
+            {
+                ULONG len = HvRd32LE(W + 4), cnt = 0;
+                MmUnmapIoSpace(W, 44);
+                if (len < 60 || len > 0x100000UL) return;
+                cnt = (len - 44) / 16;
+                for (i = 0; i < cnt && g_HvEptWindowCount < HV_EPT_MAX_WINDOWS; i++) {
+                    UCHAR *E = (UCHAR *)MmMapIoSpace((PHYSICAL_ADDRESS){(LONGLONG)(entry + 44 + i * 16)}, 16, MmCached);
+                    ULONG64 base, wlen;
+                    if (!E) continue;
+                    base = HvRd64LE(E);
+                    wlen = (ULONG64)(E[10] - E[9] + 1u) * 0x10000000ULL;
+                    MmUnmapIoSpace(E, 16);
+                    if (base && wlen) {
+                        g_HvEptWindows[g_HvEptWindowCount].Base = base;
+                        g_HvEptWindows[g_HvEptWindowCount].Len = wlen;
+                        g_HvEptWindows[g_HvEptWindowCount].Va = 0;
+                        g_HvEptWindowCount++;
+                    }
+                }
+            }
+            return;
+        }
+    }
+}
+
+/* Build the shared identity EPT with MCFG windows punched to 4KB MMIO PTs.
+ * Returns 1 when g_HvEptPhys is usable. */
+static int HvEptBuild(VOID) {
+    ULONG cpuid1[4], cpuid8[4];
+    ULONG64 cap, maxAddr, npml4, i, j;
+    ULONG needPts = 0, w;
+    PUCHAR slab = 0, *cursor;
+    ULONG64 *pml4, *pd, *pt;
+    HvCpuid(1, 0, cpuid1);
+    if ((cpuid1[2] & (1u << 6)) == 0) return 0; /* no EPT */
+    cap = HvReadMsr(MSR_IA32_VMX_EPT_VPID_CAP);
+    if ((cap & (1ULL << 6)) == 0 || (cap & (1ULL << 16)) == 0) return 0; /* need 4-level + 2MB */
+    HvCpuid(0x80000008, 0, cpuid8);
+    if ((cpuid8[0] & 0xFFFFFFF0u) != 0x80000000u) return 0;
+    maxAddr = 1ULL << ((cpuid8[3] & 0xFFu) < 39u ? (cpuid8[3] & 0xFFu) : 39u);
+    if (maxAddr < (1ULL << 30)) return 0;
+    npml4 = maxAddr >> 30;
+    if (npml4 > 512u) npml4 = 512;
+    HvEptFindMcfg();
+    if (g_HvEptWindowCount == 0) return 0;
+    /* Count PTs: one per 2MB chunk intersecting a window. */
+    for (w = 0; w < g_HvEptWindowCount; w++) {
+        ULONG64 first = g_HvEptWindows[w].Base >> 21, last = (g_HvEptWindows[w].Base + g_HvEptWindows[w].Len - 1) >> 21;
+        needPts += (ULONG)(last - first + 1);
+    }
+    if (needPts > HV_EPT_MAX_PTS) return 0;
+    slab = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool,
+        (npml4 + needPts + 1) * HV_PAGE_SIZE, HV_TAG);
+    if (!slab) return 0;
+    HvZero(slab, (ULONG)((npml4 + needPts + 1) * HV_PAGE_SIZE));
+    pml4 = (ULONG64 *)(((ULONG_PTR)slab + HV_PAGE_SIZE - 1) & ~(ULONG_PTR)(HV_PAGE_SIZE - 1));
+    /* The aligned PML4 is the first page; PDs/PTs follow in the same slab
+     * (alignment waste <= one page, already reserved by the +1). */
+    cursor = (PUCHAR)pml4 + HV_PAGE_SIZE;
+    g_HvEptPml4Raw = slab;
+    g_HvEptPml4 = (PUCHAR)pml4;
+    g_HvEptPhys = MmGetPhysicalAddress(pml4).QuadPart & ~0xFFFULL;
+    if (g_HvEptPhys == 0) return 0;
+    for (i = 0; i < npml4; i++) {
+        pd = (ULONG64 *)cursor; cursor += HV_PAGE_SIZE;
+        /* RWX | MT_WB(6) | A(8) | D(9) = 0x307 */
+        pml4[i] = (MmGetPhysicalAddress(pd).QuadPart & ~0xFFFULL) | 0x307ULL;
+        for (j = 0; j < 512; j++) {
+            ULONG64 gpa = (i << 30) | (j << 21);
+            int inWin = 0;
+            for (w = 0; w < g_HvEptWindowCount; w++) {
+                if (gpa + (1ULL << 21) > g_HvEptWindows[w].Base &&
+                    gpa < g_HvEptWindows[w].Base + g_HvEptWindows[w].Len) { inWin = 1; break; }
+            }
+            if (!inWin) {
+                pd[j] = gpa | 0x307ULL | (1ULL << 7); /* PS=1, 2MB leaf */
+            } else {
+                pt = (ULONG64 *)cursor; cursor += HV_PAGE_SIZE;
+                pd[j] = (MmGetPhysicalAddress(pt).QuadPart & ~0xFFFULL) | 0x307ULL;
+                { ULONG k;
+                for (k = 0; k < 512; k++) {
+                    ULONG64 pg = gpa + ((ULONG64)k << 12);
+                    int mmio = 0;
+                    for (w = 0; w < g_HvEptWindowCount; w++) {
+                        if (pg >= g_HvEptWindows[w].Base &&
+                            pg < g_HvEptWindows[w].Base + g_HvEptWindows[w].Len) { mmio = 1; break; }
+                    }
+                    pt[k] = mmio ? (pg | 0x300ULL) : (pg | 0x307ULL); /* MMIO: RWX=0 */
+                }
+                }
+            }
+        }
+    }
+    for (w = 0; w < g_HvEptWindowCount; w++) {
+        PHYSICAL_ADDRESS pa;
+        pa.QuadPart = (LONGLONG)g_HvEptWindows[w].Base;
+        g_HvEptWindows[w].Va = MmMapIoSpaceEx(pa, (SIZE_T)g_HvEptWindows[w].Len, MmUncached, 0);
+        if (!g_HvEptWindows[w].Va) return 0;
+    }
+    return 1;
+}
 
 static VOID HvZero(VOID *P, ULONG Len) {
     UCHAR *B = (UCHAR *)P;
@@ -1237,6 +1485,117 @@ static VOID HvHandleIo(PHV_REGS Regs) {
     (VOID)HvIoDispatch(Regs, isIn, size, port, lapic);
 }
 
+static ULONG HvGuestRegField(ULONG Idx) {
+    /* ModRM order: RAX RCX RDX RBX RSP RBP RSI RDI R8..R15 */
+    static const ULONG F[8] = { VMCS_GUEST_RAX, VMCS_GUEST_RCX, VMCS_GUEST_RDX,
+        VMCS_GUEST_RBX, VMCS_GUEST_RSP, VMCS_GUEST_RBP, VMCS_GUEST_RSI, VMCS_GUEST_RDI };
+    return Idx < 8 ? F[Idx] : VMCS_GUEST_R8 + 2u * (Idx - 8);
+}
+
+/* Per-CPU EPT degrade: drop EPT on this VMCS only; the guest re-executes
+ * natively (handler must not advance RIP for the degraded instruction). */
+static VOID HvEptDegrade(VOID) {
+    ULONG64 v = HvVmRead(VMCS_PROC_BASED) & ~(ULONG64)CPU_BASED_ENABLE_EPT;
+    HvVmWrite(VMCS_PROC_BASED, v);
+    v = HvVmRead(VMCS_SECONDARY_CTLS) & ~(ULONG64)SECONDARY_EPT_VIOLATION;
+    HvVmWrite(VMCS_SECONDARY_CTLS, v);
+    InterlockedIncrement((LONG *)&g_HvEptDegrades);
+    g_SpoofHvState.EptDegrades = g_HvEptDegrades;
+}
+
+/* Emulate one EPT-violating MOV (8B/89/8A/88) against the real MMIO window.
+ * Returns 1 when consumed (handler advances RIP by VM_EXIT_INSTRUCTION_LEN),
+ * 0 when degraded (handler must leave RIP alone). */
+static int HvHandleEptViolation(VOID) {
+    ULONG64 gpa = HvVmRead(VMCS_GUEST_GPA);
+    ULONG64 qual = HvVmRead(VMCS_EXIT_QUAL);
+    ULONG64 rip = HvVmRead(VMCS_GUEST_RIP);
+    UCHAR *B = g_HvStringBounce;
+    ULONG w, p = 0, rexW = 0, rexR = 0, rexX = 0, rexB = 0, op, modrm, mod, reg, rm;
+    ULONG size, isStore, idx;
+    ULONG64 ea = 0, base = 0, index = 0;
+    int ripRel = 0;
+    PHV_EPT_WINDOW Win = 0;
+    for (w = 0; w < g_HvEptWindowCount; w++) {
+        if (gpa >= g_HvEptWindows[w].Base && gpa < g_HvEptWindows[w].Base + g_HvEptWindows[w].Len) {
+            Win = &g_HvEptWindows[w]; break;
+        }
+    }
+    if (!Win || !Win->Va) { HvEptDegrade(); return 0; }
+    if (!HvStringCopy(rip, B, 15, 0)) { HvEptDegrade(); return 0; }
+    /* Prefixes, then REX (only the last REX before the opcode counts). */
+    for (;; p++) {
+        UCHAR c = B[p];
+        if (c >= 0x40 && c <= 0x4F) { rexW = (c >> 3) & 1; rexR = (c >> 2) & 1; rexX = (c >> 1) & 1; rexB = c & 1; }
+        else if (c == 0x66 || c == 0x67 || c == 0xF0 || c == 0xF2 || c == 0xF3 ||
+                 c == 0x2E || c == 0x36 || c == 0x3E || c == 0x26 || c == 0x64 || c == 0x65) {
+            if (c == 0x66) rexW = 2; /* 0x66 operand-size override marker */
+        } else break;
+        if (p > 14) { HvEptDegrade(); return 0; }
+    }
+    op = B[p++];
+    if (op != 0x8B && op != 0x89 && op != 0x8A && op != 0x88) { HvEptDegrade(); return 0; }
+    if (p > 14) { HvEptDegrade(); return 0; }
+    modrm = B[p++];
+    mod = modrm >> 6; reg = (modrm >> 3) & 7; rm = modrm & 7;
+    if (mod == 3) { HvEptDegrade(); return 0; } /* register-direct: not memory */
+    if (op == 0x8B || op == 0x8A) { isStore = 0; } else { isStore = 1; }
+    if (op == 0x8A || op == 0x88) size = 1;
+    else if (rexW == 1) size = 8;
+    else if (rexW == 2) size = 2;
+    else size = 4;
+    if (rm == 4 && mod != 3) { /* SIB */
+        UCHAR sib = B[p++];
+        ULONG scale = 1UL << (sib >> 6);
+        idx = ((sib >> 3) & 7) | (rexX ? 8 : 0);
+        if (idx != 4) index = HvVmRead(HvGuestRegField(idx)) * scale;
+        rm = sib & 7;
+        if (mod == 0 && rm == 5) { /* disp32 absolute (no base) */
+            LONG d = (LONG)((ULONG)B[p] | ((ULONG)B[p + 1] << 8) | ((ULONG)B[p + 2] << 16) | ((ULONG)B[p + 3] << 24));
+            ea = (ULONG64)(ULONG)d; p += 4;
+        } else {
+            base = HvVmRead(HvGuestRegField(rm | (rexB ? 8 : 0)));
+        }
+    } else if (mod == 0 && rm == 5) {
+        ripRel = 1;
+    } else {
+        base = HvVmRead(HvGuestRegField(rm | (rexB ? 8 : 0)));
+    }
+    if (mod == 1) {
+        ea = base + index + (ULONG64)(LONG)(CHAR)B[p++];
+    } else if (mod == 2) {
+        LONG d = (LONG)((ULONG)B[p] | ((ULONG)B[p + 1] << 8) | ((ULONG)B[p + 2] << 16) | ((ULONG)B[p + 3] << 24));
+        ea = base + index + (ULONG64)d; p += 4;
+    } else if (ripRel) {
+        LONG d = (LONG)((ULONG)B[p] | ((ULONG)B[p + 1] << 8) | ((ULONG)B[p + 2] << 16) | ((ULONG)B[p + 3] << 24));
+        ea = rip + p + 4 + (ULONG64)d; p += 4;
+    } else {
+        ea = base + index;
+    }
+    if (ea != gpa) { HvEptDegrade(); return 0; } /* decoded EA must match the fault */
+    {
+        UCHAR *M = (UCHAR *)Win->Va + (gpa - Win->Base);
+        ULONG target = reg | (rexR ? 8 : 0);
+        ULONG field = HvGuestRegField(target);
+        ULONG64 v = 0, cur;
+        ULONG i;
+        for (i = 0; i < size; i++) v |= (ULONG64)M[i] << (8 * i);
+        if (!isStore) {
+            cur = HvVmRead(field);
+            if (size == 1) cur = (cur & ~0xFFULL) | v;
+            else if (size == 2) cur = (cur & ~0xFFFFULL) | v;
+            else if (size == 4) cur = v; /* zero-extend */
+            else cur = v;
+            HvVmWrite(field, cur);
+        } else {
+            ULONG64 src = HvVmRead(field);
+            for (i = 0; i < size; i++) M[i] = (UCHAR)(src >> (8 * i));
+        }
+        (VOID)qual;
+    }
+    return 1;
+}
+
 ULONG SpoofHvExitHandlerC(PHV_REGS Regs) {
     ULONG reason = (ULONG)(HvVmRead(VMCS_EXIT_REASON) & 0xFFFFu);
     ULONG len = (ULONG)HvVmRead(VMCS_EXIT_INSTR_LEN);
@@ -1272,6 +1631,8 @@ ULONG SpoofHvExitHandlerC(PHV_REGS Regs) {
     } else if (reason == EXIT_VMCALL || (reason >= 18u && reason <= 27u)) {
         ULONG64 rf = HvVmRead(VMCS_GUEST_RFLAGS) | 1u;
         HvVmWrite(VMCS_GUEST_RFLAGS, rf);
+    } else if (reason == EXIT_EPT_VIOLATION) {
+        if (!HvHandleEptViolation()) return 0; /* degraded: re-execute natively */
     }
 
     rip = HvVmRead(VMCS_GUEST_RIP);
@@ -1496,6 +1857,7 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     if ((procCap >> 32) & CPU_BASED_ACTIVATE_2ND) {
         secCap = HvReadMsr(MSR_IA32_VMX_PROCBASED2);
         secDesired = SECONDARY_ENABLE_RDTSCP | SECONDARY_ENABLE_INVPCID | SECONDARY_ENABLE_XSAVES;
+        if (g_HvEptPhys) { procDesired |= CPU_BASED_ENABLE_EPT; secDesired |= SECONDARY_EPT_VIOLATION; }
         secDesired = HvAdjustControls(secCap, secDesired);
     } else {
         procDesired &= ~CPU_BASED_ACTIVATE_2ND;
@@ -1515,6 +1877,9 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     if (HvVmWrite(VMCS_ENTRY_CTLS, entryCtls)) goto fail_vmxoff;
     if (procCtls & CPU_BASED_ACTIVATE_2ND) {
         if (HvVmWrite(VMCS_SECONDARY_CTLS, secDesired)) goto fail_vmxoff;
+    }
+    if (g_HvEptPhys && (procCtls & CPU_BASED_ENABLE_EPT)) {
+        if (HvVmWrite(VMCS_EPTP, g_HvEptPhys | 0x5EULL)) goto fail_vmxoff; /* MT_WB | PWL_4 | AD */
     }
     /* XSAVES/XRSTORS run natively when SECONDARY_ENABLE_XSAVES is set (KVM:
      * vmx.c:4897, VMX_XSS_EXIT_BITMAP 0) so exit reasons 63/64 never fire;
@@ -1689,6 +2054,9 @@ VOID SpoofHvInit(VOID) {
     MmUnmapIoSpace(mapped, HV_PAGE_SIZE);
     g_HvHostCr3 = MmGetPhysicalAddress(g_HvPml4).QuadPart & ~0xFFFULL;
     if (g_HvHostCr3 == 0) { g_SpoofHvState.Reason = (ULONG)STATUS_UNSUCCESSFUL; return; }
+    /* Shared EPT (identity + MCFG windows as MMIO). Built once; any
+     * failure leaves g_HvEptPhys == 0 and the shim runs exactly as before. */
+    if (HvEptBuild()) g_SpoofHvState.EptEnabled = 1;
 
     for (i = 0; i < count; i++) {
         PHV_CPU_SLOT S = &g_HvSlots[i];

@@ -101,6 +101,8 @@ typedef struct _SPOOF_HV_STATE {
     ULONG CpuIdCount; /* leaf overrides in the active plan */
     ULONG PciCount;   /* config overrides in the active plan */
     ULONG Reason;     /* NTSTATUS of the last failure; 0 = none */
+    ULONG EptEnabled; /* 1 = EPT active (MMCONFIG trapped via EPT) */
+    ULONG EptDegrades;/* CPUs that fell back to EPT-off on unknown faults */
     ULONG Reserved;
 } SPOOF_HV_STATE, *PSPOOF_HV_STATE;
 
