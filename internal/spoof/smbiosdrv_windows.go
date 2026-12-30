@@ -756,7 +756,7 @@ func uninstallDriverService() error {
 	// Delete the service key itself (registry.DeleteKey removes the named
 	// subkey under the receiver; the key has no subkeys of its own).
 	pk, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services`,
-		registry.QUERY_VALUE|registry.SET_VALUE|registry.DELETE)
+		registry.QUERY_VALUE|registry.SET_VALUE|0x00010000) // KEY_DELETE
 	if err == nil {
 		if err := registry.DeleteKey(pk, driverSvcName); err != nil && err != registry.ErrNotExist {
 			pk.Close()
