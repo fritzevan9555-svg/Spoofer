@@ -203,7 +203,7 @@ func TestPlanTPMNCounterGates(t *testing.T) {
 	read := func(h uint32, size int) ([]byte, bool) { d, ok := contents[h]; return d, ok }
 	rng := rand.New(rand.NewPCG(9, 10))
 	plan := PlanTPMNV(probe, read, rng)
-	if plan.Skipped["counter-policy"] != 1 || plan.Skipped["counter-size"] != 1 {
+	if plan.Skipped["policy-index"] != 1 || plan.Skipped["counter-size"] != 1 {
 		t.Fatalf("skip counts %v", plan.Skipped)
 	}
 	if len(plan.Rewrites) != 1 || plan.Rewrites[0].Kind != nvKindCounter {
@@ -304,6 +304,34 @@ func TestExtendDigest(t *testing.T) {
 	sumRev := sha256.Sum256(append(append([]byte{}, digest...), orig...))
 	if string(got) == string(sumRev[:]) {
 		t.Fatal("digest order collision (suspicious)")
+	}
+}
+
+func TestPlanTPMNVWave4Types(t *testing.T) {
+	indexes := map[uint32]tpm.NVPublic{
+		0x01408000: {Index: 0x01408000, NameAlg: tpm.AlgSHA256, Attributes: tpm.NvWritten | (tpm.NtBits << tpm.NvNTShift), DataSize: 8},
+		0x01409000: {Index: 0x01409000, NameAlg: tpm.AlgSHA256, Attributes: tpm.NvWritten | (tpm.NtPINFail << tpm.NvNTShift), DataSize: 16},
+		0x0140A000: {Index: 0x0140A000, NameAlg: tpm.AlgSHA256, Attributes: tpm.NvWritten | (tpm.NtPINPass << tpm.NvNTShift), DataSize: 16},
+		0x0140B000: {Index: 0x0140B000, NameAlg: tpm.AlgSHA256, Attributes: tpm.NvWritten | tpm.NvPolicyWrite, DataSize: 16},
+		0x0140C000: {Index: 0x0140C000, NameAlg: tpm.AlgSHA256, Attributes: tpm.NvWritten | tpm.NvPlatformCreate, DataSize: 16},
+		0x01C00002: {Index: 0x01C00002, NameAlg: tpm.AlgSHA256, Attributes: tpm.NvWritten | tpm.NvPlatformCreate, DataSize: 16},
+	}
+	contents := map[uint32][]byte{0x01408000: {1, 2, 3, 4, 5, 6, 7, 8}}
+	probe := func(h uint32) (tpm.NVPublic, bool) { p, ok := indexes[h]; return p, ok }
+	read := func(h uint32, size int) ([]byte, bool) { d, ok := contents[h]; return d, ok }
+	rng := rand.New(rand.NewPCG(13, 14))
+	plan := PlanTPMNV(probe, read, rng)
+	if len(plan.Rewrites) != 1 || plan.Rewrites[0].Kind != nvKindBits || len(plan.Rewrites[0].NewBytes) != 8 {
+		t.Fatalf("bits rewrites %+v", plan.Rewrites)
+	}
+	if plan.Skipped["pin-counter"] != 2 || plan.Skipped["policy-index"] != 1 || plan.Skipped["platform-create"] != 1 {
+		t.Fatalf("skips %v", plan.Skipped)
+	}
+	// The EK cert index sits past the stride scan's limit; handle enumeration
+	// must still skip it as platform-create.
+	ek := PlanTPMNVHandles([]uint32{0x01C00002}, probe, read, rng)
+	if len(ek.Rewrites) != 0 || ek.Skipped["platform-create"] != 1 {
+		t.Fatalf("EK cert plan %+v", ek)
 	}
 }
 

@@ -154,7 +154,7 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	changes = append(changes, tpmChangesList...)
 	warnings = append(warnings, tpmWarnings...)
 
-	// TPM endorsement key + PCRs 0..22: read the EK public key and extend
+	// TPM endorsement key + PCRs 0..23: read the EK public key and extend
 	// the firmware/SecureBoot measurement PCRs with random digests.
 	ekChangesList, ekWarnings := applyTPMIdentity(report, st)
 	changes = append(changes, ekChangesList...)

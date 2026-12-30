@@ -37,6 +37,10 @@ const (
 	ccEvictControl        = 0x00000120
 	ccNVUndefineSpace     = 0x00000122
 	ccNVUndefineSpaceSpec = 0x0000011F
+	ccPolicyNV           = 0x00000149
+	ccPolicyPCR           = 0x0000017F
+	ccPolicyAuthValue     = 0x0000016B
+	ccPolicyAuthorizeNV   = 0x00000192
 )
 
 // Capability selectors (TPM_CAP / TPM2_CAP).
@@ -726,4 +730,36 @@ func ParsePCRRead(body []byte) ([]byte, error) {
 	out := make([]byte, n)
 	copy(out, body[off+2:off+2+n])
 	return out, nil
+}
+
+// BuildPolicyNV constructs TPM2_PolicyNV(sessionHandle, nvIndex, policyRef):
+// binds the policy session to one NV index (policyRef is a TPM2B).
+func BuildPolicyNV(sessionHandle, nvIndex uint32, policyRef []byte) []byte {
+	b := buildHeader(ccPolicyNV)
+	b = binary.BigEndian.AppendUint32(b, sessionHandle)
+	b = binary.BigEndian.AppendUint32(b, nvIndex)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(policyRef)))
+	b = append(b, policyRef...)
+	return finish(b)
+}
+
+// BuildPolicyAuthValue constructs TPM2_PolicyAuthValue(sessionHandle): the
+// policy session then also accepts the object's authValue.
+func BuildPolicyAuthValue(sessionHandle uint32) []byte {
+	b := buildHeader(ccPolicyAuthValue)
+	b = binary.BigEndian.AppendUint32(b, sessionHandle)
+	return finish(b)
+}
+
+// BuildPolicyAuthorizeNV constructs TPM2_PolicyAuthorizeNV(sessionHandle,
+// authorizedDigest, policyRef): the current policy is sealed as an
+// authorized policy for the NV index.
+func BuildPolicyAuthorizeNV(sessionHandle uint32, authorizedDigest, policyRef []byte) []byte {
+	b := buildHeader(ccPolicyAuthorizeNV)
+	b = binary.BigEndian.AppendUint32(b, sessionHandle)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(authorizedDigest)))
+	b = append(b, authorizedDigest...)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(policyRef)))
+	b = append(b, policyRef...)
+	return finish(b)
 }

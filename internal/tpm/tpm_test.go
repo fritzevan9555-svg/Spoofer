@@ -348,6 +348,21 @@ func TestBuildNVIncrementLayout(t *testing.T) {
 	}
 }
 
+func TestBuildPolicyLayouts(t *testing.T) {
+	cmd := BuildPolicyNV(0x02000001, 0x01401000, []byte{9})
+	if len(cmd) != 10+4+4+2+1 || binary.BigEndian.Uint32(cmd[6:10]) != ccPolicyNV {
+		t.Fatalf("PolicyNV len/code %d/%#x", len(cmd), binary.BigEndian.Uint32(cmd[6:10]))
+	}
+	cmd = BuildPolicyAuthValue(0x02000001)
+	if len(cmd) != 14 || binary.BigEndian.Uint32(cmd[6:10]) != ccPolicyAuthValue {
+		t.Fatalf("PolicyAuthValue len/code %d", len(cmd))
+	}
+	cmd = BuildPolicyAuthorizeNV(0x02000001, []byte{1, 2}, []byte{3})
+	if len(cmd) != 10+4+2+2+2+1 || binary.BigEndian.Uint32(cmd[6:10]) != ccPolicyAuthorizeNV {
+		t.Fatalf("PolicyAuthorizeNV len %d", len(cmd))
+	}
+}
+
 func TestBuildNVExtendLayout(t *testing.T) {
 	data := []byte{1, 2, 3}
 	cmd := BuildNVExtend(RhOwner, 0x01401000, data)

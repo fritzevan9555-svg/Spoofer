@@ -167,7 +167,13 @@ type TPMNVPlan struct {
 const (
 	nvKindCounter = "counter"
 	nvKindExtend  = "extend"
+	nvKindBits    = "bits"
 )
+
+// ekCertIndex is the reserved NV index holding the endorsement-key
+// certificate (PLATFORMCREATE). It is immutable without a platform
+// hierarchy reset (PlatformCreate), so the planner never rewrites it.
+const ekCertIndex = 0x01C00002
 
 // TPMNVRewrite is one decided NV index rewrite.
 type TPMNVRewrite struct {
@@ -252,15 +258,39 @@ func planOneNV(idx uint32, probe func(handle uint32) (tpm.NVPublic, bool),
 	if !ok {
 		return
 	}
+	// Platform-create indices (incl. the EK cert at 0x01C00002) are only
+	// writable from the platform hierarchy; never attempt them.
+	if pub.Attributes&tpm.NvPlatformCreate != 0 || idx == ekCertIndex {
+		plan.Skipped["platform-create"]++
+		return
+	}
+	// Auth-policy indices (POLICYWRITE/AUTHWRITE or a non-empty authPolicy)
+	// reject plain NV_Write: rewriting them needs a policy session
+	// (PolicyNV/PolicyAuthValue — internal/tpm builders) and the authValue.
+	// The planner records the skip; the policy path is a documented residual.
+	if pub.PolicyLen != 0 || pub.Attributes&(tpm.NvPolicyWrite|tpm.NvAuthWrite) != 0 {
+		plan.Skipped["policy-index"]++
+		return
+	}
 	// Special index types get their own gates: a counter has no payload to
-	// rewrite (NV_Increment is the only sensible change) and an extend index
-	// holds a digest, not text.
+	// rewrite (NV_Increment is the only sensible change), an extend index
+	// holds a digest, not text, and a bits index is an 8-octet bit field.
 	switch (pub.Attributes >> tpm.NvNTShift) & 0xF {
 	case tpm.NtCounter:
 		planOneCounterNV(idx, pub, readData, plan)
 		return
 	case tpm.NtExtend:
 		planOneExtendNV(idx, pub, readData, rng, plan)
+		return
+	case tpm.NtBits:
+		planOneBitsNV(idx, pub, readData, rng, plan)
+		return
+	case tpm.NtPINFail, tpm.NtPINPass:
+		// PIN counters are firmware-owned security state (16-byte
+		// TPMS_PIN_COUNTER: failCounter/lockoutRecovery/lockoutInterval/
+		// maxFailures); NV_Write on them needs PIN policy and would reset
+		// lockout state. Skipped by design.
+		plan.Skipped["pin-counter"]++
 		return
 	}
 	if !spoofableNV(pub) {
@@ -316,6 +346,30 @@ func planOneCounterNV(idx uint32, pub tpm.NVPublic,
 		OrigLen:   8,
 		OrigBytes: data,
 		NewBytes:  counterIncrement(data),
+	})
+}
+
+// planOneBitsNV decides one NtBits index: an 8-octet bit field rewritten
+// wholesale with NV_Write (offset 0, full value). The original 8 bytes are
+// recorded for restore, unlike counters/extends.
+func planOneBitsNV(idx uint32, pub tpm.NVPublic,
+	readData func(handle uint32, size int) ([]byte, bool),
+	rng *rand.Rand, plan *TPMNVPlan) {
+	if pub.DataSize != 8 {
+		plan.Skipped["bits-size"]++
+		return
+	}
+	data, ok := readData(idx, 8)
+	if !ok || len(data) != 8 {
+		plan.Skipped["bits-read-failed"]++
+		return
+	}
+	plan.Rewrites = append(plan.Rewrites, TPMNVRewrite{
+		Index:     idx,
+		Kind:      nvKindBits,
+		OrigLen:   8,
+		OrigBytes: data,
+		NewBytes:  randomBytes(rng, 8),
 	})
 }
 
@@ -428,6 +482,8 @@ func DescribeTPMNV(plan TPMNVPlan) []string {
 			label = "counter incremented"
 		case nvKindExtend:
 			label = "extended with a fresh digest"
+		case nvKindBits:
+			label = "bit field rewritten"
 		}
 		lines = append(lines, fmt.Sprintf("  TPM NV 0x%08X: %s (%d bytes, original kept for restore)",
 			r.Index, label, r.OrigLen))

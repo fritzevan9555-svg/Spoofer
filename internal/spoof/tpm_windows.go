@@ -361,15 +361,16 @@ func (s *tpmSession) pcrExtend(index uint32, digest []byte) bool {
 	return herr == nil && code == tpm.RcSuccess
 }
 
-// tpmPCRIndexes are the PCRs the shim extends: the whole 0..22 range, so no
+// tpmPCRIndexes are the PCRs the shim extends: the whole 0..23 range, so no
 // reader — Vanguard included — finds a PCR still holding the OEM's boot-time
 // values. 0/2/4/7 are the SecureBoot/boot-chain PCRs Windows itself checks;
 // the rest carry boot events and dynamic-APC state that fingerprint just as
-// clearly. PCR 23 keeps its boot value: nothing in the Windows boot path
-// measures it.
+// clearly. PCR 23 is included too: it is a dynamic PCR (APC-measured) and
+// any reader that enumerates the full 24-PCR set would otherwise find one
+// un-extended value.
 var tpmPCRIndexes = func() []uint32 {
-	out := make([]uint32, 0, 23)
-	for i := uint32(0); i <= 22; i++ {
+	out := make([]uint32, 0, 24)
+	for i := uint32(0); i <= 23; i++ {
 		out = append(out, i)
 	}
 	return out
@@ -398,7 +399,7 @@ func tpmPCRDigest(seed uint64, index uint32) []byte {
 }
 
 // applyTPMIdentity records the EK public key and extends every PCR in
-// tpmPCRIndexes (0..22) with deterministic random digests. Extending is
+// tpmPCRIndexes (0..23) with deterministic random digests. Extending is
 // irreversible; restore re-extends with the original digest (it cannot
 // un-extend) and says so.
 func applyTPMIdentity(r *model.Report, st *State) ([]Change, []string) {
