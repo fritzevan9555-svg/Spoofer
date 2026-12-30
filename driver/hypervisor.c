@@ -531,7 +531,9 @@ typedef int MEMORY_CACHING_TYPE;
 #endif
 extern PVOID MmMapIoSpaceEx(PHYSICAL_ADDRESS PhysicalAddress, SIZE_T NumberOfBytes,
     MEMORY_CACHING_TYPE CacheType, ULONG Priority);
-extern LONG InterlockedIncrement(PLONG Addend);
+/* InterlockedIncrement is not an ntoskrnl.exe export on modern Windows
+ * (it is an inline in exfuncs.h); use the lock-prefixed add directly. */
+static VOID HvAtomicInc(PLONG Addend) { (VOID)__sync_fetch_and_add(Addend, 1); }
 
 static ULONG64 HvRd64LE(const UCHAR *P) {
     ULONG64 v = 0; ULONG i;
@@ -1657,7 +1659,7 @@ static VOID HvEptDegrade(VOID) {
     HvVmWrite(VMCS_PROC_BASED, v);
     v = HvVmRead(VMCS_SECONDARY_CTLS) & ~(ULONG64)SECONDARY_EPT_VIOLATION;
     HvVmWrite(VMCS_SECONDARY_CTLS, v);
-    InterlockedIncrement((LONG *)&g_HvEptDegrades);
+    HvAtomicInc((LONG *)&g_HvEptDegrades);
     g_SpoofHvState.EptDegrades = g_HvEptDegrades;
 }
 

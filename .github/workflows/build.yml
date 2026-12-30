@@ -71,7 +71,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path out | Out-Null
           zig version
           zig cc -target x86_64-windows-gnu -shared -nostdlib -fno-builtin '-Wl,--entry=DummyEntryPoint' driver/ntstub.c -o out/ntoskrnl.dll
-          zig cc -target x86_64-windows-gnu -c driver/spoofdrv_test.c -o out/spoofdrv_test.obj -Wall -Wextra -O2
+          zig cc -target x86_64-windows-gnu -c driver/spoofdrv_test.c -o out/spoofdrv_test.obj -Wall -Wextra -O2 -fno-stack-clash-protection
           zig cc -target x86_64-windows-gnu -shared -nostdlib '-Wl,--entry=DriverEntry' out/spoofdrv_test.obj out/ntoskrnl.dll -o out/spoofdrv-test.sys
       - name: Fix import DLL name (ntoskrnl.dll -> ntoskrnl.exe)
         shell: pwsh
@@ -138,17 +138,16 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          zig cc -target x86_64-windows-gnu -c driver/spoofdrv.c -o out/spoofdrv.obj -Wall -Wextra -O2
-          zig cc -target x86_64-windows-gnu -c driver/storageflt.c -o out/storageflt.obj -Wall -Wextra -O2
-          zig cc -target x86_64-windows-gnu -c driver/hypervisor.c -o out/hypervisor.obj -Wall -Wextra -O2 -mno-sse -mno-sse2 -mno-mmx -fno-stack-protector
-          zig cc -target x86_64-windows-gnu -c driver/acpi.c -o out/acpi.obj -Wall -Wextra -O2
-          zig cc -target x86_64-windows-gnu -c driver/monitorflt.c -o out/monitorflt.obj -Wall -Wextra -O2
+          zig cc -target x86_64-windows-gnu -c driver/spoofdrv.c -o out/spoofdrv.obj -Wall -Wextra -O2 -fno-stack-clash-protection
+          zig cc -target x86_64-windows-gnu -c driver/storageflt.c -o out/storageflt.obj -Wall -Wextra -O2 -fno-stack-clash-protection
+          zig cc -target x86_64-windows-gnu -c driver/hypervisor.c -o out/hypervisor.obj -Wall -Wextra -O2 -fno-stack-clash-protection -mno-sse -mno-sse2 -mno-mmx -fno-stack-protector
+          zig cc -target x86_64-windows-gnu -c driver/acpi.c -o out/acpi.obj -Wall -Wextra -O2 -fno-stack-clash-protection
+          zig cc -target x86_64-windows-gnu -c driver/monitorflt.c -o out/monitorflt.obj -Wall -Wextra -O2 -fno-stack-clash-protection
           zig cc -target x86_64-windows-gnu -shared -nostdlib '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/storageflt.obj out/hypervisor.obj out/acpi.obj out/monitorflt.obj out/ntoskrnl.dll -o out/msfirmware.sys
           go run ./cmd/fiximport -in out/msfirmware.sys -rename ntoskrnl.dll=ntoskrnl.exe -rename msfirmware.sys=drv0000000.sys -zerobuildtime -stripdebug
           python scripts/pecheck.py out/msfirmware.sys
           python scripts/peimp.py out/msfirmware.sys
-          python scripts/peexp.py "$env:SystemRoot\System32\ntoskrnl.exe" "DbgPrintEx,ExAllocatePoolWithTag,ExFreePoolWithTag,InterlockedIncrement,IoAllocateMdl,IoAttachDeviceToDeviceStack,IoCallDriver,IoCompleteRequest,IoCreateDevice,IoCreateSymbolicLink,IoDeleteDevice,IoDeleteSymbolicLink,IoDetachDevice,IoFreeMdl,KeQueryActiveProcessorCountEx,KeRevertToUserAffinityThreadEx,KeSetSystemAffinityThreadEx,MmCopyVirtualMemory,MmGetPhysicalAddress,MmGetSystemAddressForMdlSafe,MmMapIoSpace,MmMapIoSpaceEx,MmProbeAndLockPages,MmUnlockPages,MmUnmapIoSpace,PoCallDriver,PoStartNextPowerIrp,PsLoadedModuleList,RtlInitUnicodeString,ZwClose,ZwOpenKey,ZwQueryValueKey,ZwSetValueKey,___chkstk_ms,memcpy,memset,strlen"
-          python scripts/peexp.py "$env:SystemRoot\System32\hal.dll" "InterlockedIncrement"
+          python scripts/peexp.py "$env:SystemRoot\System32\ntoskrnl.exe" "DbgPrintEx,ExAllocatePoolWithTag,ExFreePoolWithTag,IoAllocateMdl,IoAttachDeviceToDeviceStack,IoCallDriver,IoCompleteRequest,IoCreateDevice,IoCreateSymbolicLink,IoDeleteDevice,IoDeleteSymbolicLink,IoDetachDevice,IoFreeMdl,KeQueryActiveProcessorCountEx,KeRevertToUserAffinityThreadEx,KeSetSystemAffinityThreadEx,MmCopyVirtualMemory,MmGetPhysicalAddress,MmGetSystemRoutineAddress,MmMapIoSpace,MmMapIoSpaceEx,MmProbeAndLockPages,MmUnlockPages,MmUnmapIoSpace,PoCallDriver,PoStartNextPowerIrp,PsLoadedModuleList,RtlInitUnicodeString,ZwClose,ZwOpenKey,ZwQueryValueKey,ZwSetValueKey,memcpy,memset,strlen"
           # The exe embeds internal/spoof/embed/msfirmware.sys. Overwrite it
           # with the image just built so the end-to-end run below exercises the
           # same bytes the loader validated; a committed embed that drifted

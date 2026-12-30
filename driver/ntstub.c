@@ -189,6 +189,9 @@ void __cdecl KeSetSystemAffinityThreadEx(unsigned long long AffinityMask) {}
 extern void __cdecl KeRevertToUserAffinityThreadEx(void);
 void __cdecl KeRevertToUserAffinityThreadEx(void) {}
 
+extern void *__cdecl MmGetSystemRoutineAddress(void *Name);
+void *__cdecl MmGetSystemRoutineAddress(void *Name) { return 0; }
+
 extern unsigned long long __cdecl MmGetPhysicalAddress(void *BaseAddress);
 unsigned long long __cdecl MmGetPhysicalAddress(void *BaseAddress) { return 0; }
 

@@ -784,7 +784,9 @@ static ULONG WideScanReplace(const WCHAR *Src, ULONG SrcLen, const SPOOF_TOKENPA
 static WCHAR *RewriteQueryIdBuffer(PDEVICE_OBJECT_X64 Fdo, const WCHAR *Src, ULONG TotalChars, int DeviceIds) {
     SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
     SPOOF_USB_PLAN *UsbPlan = g_UsbPlan;
-    SPOOF_TOKENPAIR Pairs[SPOOF_MAX_TOKEN_PAIRS];
+    /* Pool, not stack: 32 pairs x 648 bytes = 20KB, which made clang emit a
+     * ___chkstk_ms probe (not an ntoskrnl.exe export). */
+    SPOOF_TOKENPAIR *Pairs;
     ULONG npairs = 0, i, outLen;
     WCHAR *Dst;
     int changed = 0;
@@ -792,6 +794,8 @@ static WCHAR *RewriteQueryIdBuffer(PDEVICE_OBJECT_X64 Fdo, const WCHAR *Src, ULO
 
     if ((!Plan || Plan->Count == 0) && (!UsbPlan || UsbPlan->Count == 0)) return 0;
     if (!Src || TotalChars == 0) return 0;
+    Pairs = (SPOOF_TOKENPAIR *)ExAllocatePoolWithTag(NonPagedPool, SPOOF_MAX_TOKEN_PAIRS * sizeof(SPOOF_TOKENPAIR), SPOOF_IO_TAG);
+    if (!Pairs) return 0;
 
     if (Plan) {
         for (i = 0; i < Plan->Count && npairs < SPOOF_MAX_TOKEN_PAIRS; i++) {
@@ -807,14 +811,15 @@ static WCHAR *RewriteQueryIdBuffer(PDEVICE_OBJECT_X64 Fdo, const WCHAR *Src, ULO
             if (BuildUsbTokenPairs(&UsbPlan->Entries[i], &Pairs[npairs]) > 0) npairs++;
         }
     }
-    if (npairs == 0) return 0;
+    if (npairs == 0) { ExFreePoolWithTag(Pairs, SPOOF_IO_TAG); return 0; }
 
     WideScanReplace(Src, TotalChars, Pairs, npairs, 0, 0, &changed);
-    if (!changed) return 0;
+    if (!changed) { ExFreePoolWithTag(Pairs, SPOOF_IO_TAG); return 0; }
     outLen = WideScanReplace(Src, TotalChars, Pairs, npairs, 0, 0, 0);
     Dst = (WCHAR *)ExAllocatePoolWithTag(NonPagedPool, (outLen + 2) * (ULONG)sizeof(WCHAR), SPOOF_IO_TAG);
-    if (!Dst) return 0;
+    if (!Dst) { ExFreePoolWithTag(Pairs, SPOOF_IO_TAG); return 0; }
     WideScanReplace(Src, TotalChars, Pairs, npairs, Dst, outLen + 1, 0);
+    ExFreePoolWithTag(Pairs, SPOOF_IO_TAG);
     Dst[outLen] = 0;
     Dst[outLen + 1] = 0;
     return Dst;
@@ -936,12 +941,29 @@ static void RewriteUsbStringDescriptor(UCHAR *Sys, ULONG OutLen) {
     }
 }
 
+/* MmGetSystemAddressForMdlSafe is not an ntoskrnl.exe export on modern
+ * Windows (only MmGetSystemRoutineAddress is); resolve it lazily. */
+typedef PVOID (*PFN_MmGetSystemAddressForMdlSafe)(PMDL_X64 Mdl, ULONG Priority);
+extern PVOID MmGetSystemRoutineAddress(PUNICODE_STRING Name);
+
+static PFN_MmGetSystemAddressForMdlSafe g_MmGetSystemAddressForMdlSafe;
+
+static PVOID SpoofMdlSafe(PMDL_X64 Mdl) {
+    if (!g_MmGetSystemAddressForMdlSafe) {
+        UNICODE_STRING name;
+        RtlInitUnicodeString(&name, L"MmGetSystemAddressForMdlSafe");
+        g_MmGetSystemAddressForMdlSafe =
+            (PFN_MmGetSystemAddressForMdlSafe)MmGetSystemRoutineAddress(&name);
+    }
+    return g_MmGetSystemAddressForMdlSafe ? g_MmGetSystemAddressForMdlSafe(Mdl, NormalPagePriority) : 0;
+}
+
 static UCHAR *DirectBufferPtr(PSPOOF_IO_CTX C, PIRP_X64 Irp, UCHAR *Sys) {
     if (C && C->UserMdl) {
-        return (UCHAR *)MmGetSystemAddressForMdlSafe(C->UserMdl, NormalPagePriority);
+        return (UCHAR *)SpoofMdlSafe(C->UserMdl);
     }
     if (Irp->MdlAddress) {
-        return (UCHAR *)MmGetSystemAddressForMdlSafe((PMDL_X64)Irp->MdlAddress, NormalPagePriority);
+        return (UCHAR *)SpoofMdlSafe((PMDL_X64)Irp->MdlAddress);
     }
     if (Irp->RequestorMode == KernelMode) {
         return (UCHAR *)(ULONG_PTR)FltU64(Sys + 0x18);
