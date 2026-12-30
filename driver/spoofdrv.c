@@ -612,6 +612,10 @@ static NTSTATUS ApplyUnifiedPlan(PSPOOF_SMBIOS_EXTENSION Ext, UCHAR *Data, ULONG
             break;
         case SPOOF_SECTION_STORAGE:
             SpoofLoadStoragePlan(sec, slen);
+            /* Same GPU-style double load: the storageflt half rewrites the
+             * storage-stack identity; the shim half keeps RTC/ATA hardware
+             * I/O consistent with it. */
+            SpoofHvLoadStoragePlan(sec, slen);
             break;
         case SPOOF_SECTION_CPU:
             SetCpuPlan(sec, slen);

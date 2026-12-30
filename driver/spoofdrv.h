@@ -12,7 +12,7 @@
 #define SPOOF_EXT_MAGIC_FILTER  0x46494C54u /* 'FILT' */
 #define SPOOF_USB_MAX_ENTRIES   16
 #define SPOOF_USB_DESC_MAX      252  /* max string-descriptor payload bytes */
-#define SPOOF_GPU_MAX_BLOCKS    4
+/* SPOOF_GPU_MAX_BLOCKS lives in hypervisor.h (shared SGPU wire cap). */
 
 /* Storage identity table. Layout must match internal/spoof/storage.go
  * (STSP/SPST wire format: fixed-size NUL-padded ASCII fields). */

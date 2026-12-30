@@ -28,7 +28,9 @@ const (
 	ccSelfTest            = 0x00000143
 	ccReadPublic          = 0x00000173
 	ccPCRRead             = 0x0000017E
-	ccPCRExtend           = 0x0000017F
+	ccPCRExtend           = 0x00000182 // TPM_CC_PCR_Extend; 0x17F is PolicyPCR
+	ccNVIncrement         = 0x00000134
+	ccNVExtend            = 0x00000136
 	ccGetRandom           = 0x0000017B
 	ccCreatePrimary       = 0x00000131
 	ccCertify             = 0x00000148
@@ -338,6 +340,54 @@ func BuildNVWriteAuth(authHandle, handle uint32, data []byte, offset uint16) []b
 	return finish(b)
 }
 
+// BuildNVIncrement constructs TPM2_NV_Increment(authHandle, nvIndex): the
+// counter index is incremented in place, so the command carries no data
+// parameter at all — just the two handles. The new value is the old value
+// plus one (big-endian); callers that need to verify or reason about the
+// counter read the old value first.
+func BuildNVIncrement(authHandle, handle uint32) []byte {
+	b := buildHeader(ccNVIncrement)
+	b = binary.BigEndian.AppendUint32(b, authHandle)
+	b = binary.BigEndian.AppendUint32(b, handle)
+	return finish(b)
+}
+
+// BuildNVIncrementAuth constructs TPM2_NV_Increment with one empty-password
+// session — the fallback for counter indices whose attributes demand auth.
+func BuildNVIncrementAuth(authHandle, handle uint32) []byte {
+	b := buildHeaderTagged(stSessions, ccNVIncrement)
+	b = binary.BigEndian.AppendUint32(b, authHandle)
+	b = binary.BigEndian.AppendUint32(b, handle)
+	b = appendAuthAreaSession(b)
+	return finish(b)
+}
+
+// BuildNVExtend constructs TPM2_NV_Extend(authHandle, nvIndex, data). Like
+// NV_Write but with no offset: the TPM mixes data into the index's current
+// content using the index's name algorithm (for extend-type indices the
+// result is H(current || data)), so callers supply a full-size digest rather
+// than raw payload bytes.
+func BuildNVExtend(authHandle, handle uint32, data []byte) []byte {
+	b := buildHeader(ccNVExtend)
+	b = binary.BigEndian.AppendUint32(b, authHandle)
+	b = binary.BigEndian.AppendUint32(b, handle)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(data)))
+	b = append(b, data...)
+	return finish(b)
+}
+
+// BuildNVExtendAuth constructs TPM2_NV_Extend with one empty-password
+// session.
+func BuildNVExtendAuth(authHandle, handle uint32, data []byte) []byte {
+	b := buildHeaderTagged(stSessions, ccNVExtend)
+	b = binary.BigEndian.AppendUint32(b, authHandle)
+	b = binary.BigEndian.AppendUint32(b, handle)
+	b = appendAuthAreaSession(b)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(data)))
+	b = append(b, data...)
+	return finish(b)
+}
+
 // BuildStartup constructs TPM2_Startup(suClear). Sent only when the TPM
 // reports it has not been started yet (Windows normally starts it during
 // boot, so this is the rare path).
@@ -595,13 +645,18 @@ func ParsePublicUnique(body []byte) ([]byte, error) {
 	return out, nil
 }
 
-// pcrSelection marshals one PCR selection for hash algorithm alg.
+// pcrSelection marshals a TPML_PCR_SELECTION selecting exactly one PCR:
+// u32 count (=1), u16 hash algorithm, then one TPMS_PCR_SELECTION whose
+// sizeofSelect is a UINT8 fixed at TPM2_PCR_SELECT_MAX (3) — the bitmap is a
+// fixed-size array in the spec, not a variable-length blob. Emitting a
+// u16 size (or a trimmed bitmap) makes the TPM reject or misparse the
+// selection on real hardware.
 func pcrSelection(alg uint16, index uint32) []byte {
-	b := make([]byte, 0, 8)
-	b = binary.BigEndian.AppendUint32(b, 1) // count
+	b := make([]byte, 0, 10)
+	b = binary.BigEndian.AppendUint32(b, 1) // TPML_PCR_SELECTION count
 	b = binary.BigEndian.AppendUint16(b, alg)
-	b = binary.BigEndian.AppendUint16(b, uint16((index>>3)+1)) // size
-	for i := uint32(0); i <= index>>3; i++ {
+	b = append(b, 3) // sizeofSelect: TPM2_PCR_SELECT_MAX, always
+	for i := uint32(0); i < 3; i++ {
 		if i == index>>3 {
 			b = append(b, byte(1<<(index%8)))
 		} else {
@@ -618,27 +673,44 @@ func BuildPCRRead(index uint32) []byte {
 	return finish(b)
 }
 
-// BuildPCRExtend constructs TPM2_PCR_Extend(selection, digest) for one PCR.
+// BuildPCRExtend constructs TPM2_PCR_Extend(pcrHandle, digests) for one PCR.
+// The parameter is a TPMI_DH_PCR — the PCR index itself as a u32 handle, NOT
+// a PCR selection — followed by a TPML_DIGEST (u32 count + TPM2B entries).
+// The old PolicyPCR-shaped wire (selection + bare digest) was rejected by
+// conforming firmware.
 func BuildPCRExtend(index uint32, digest []byte) []byte {
 	b := buildHeader(ccPCRExtend)
-	b = append(b, pcrSelection(AlgSHA256, index)...)
+	b = binary.BigEndian.AppendUint32(b, index) // TPMI_DH_PCR = PCR index
+	b = binary.BigEndian.AppendUint32(b, 1)     // TPML_DIGEST count
 	b = binary.BigEndian.AppendUint16(b, uint16(len(digest)))
 	b = append(b, digest...)
 	return finish(b)
 }
 
-// ParsePCRRead decodes the PCR_Read response body: TPMS_PCR_SELECTION
-// followed by TPML_DIGEST_VALUES. Returns the first digest.
+// ParsePCRRead decodes the PCR_Read response body: a TPML_PCR_SELECTION
+// followed by a TPML_DIGEST_VALUES, returning the first digest. The selection
+// entries carry hash u16 + sizeofSelect as a UINT8 (fixed at
+// TPM2_PCR_SELECT_MAX = 3 on conforming firmware) + the 3-byte bitmap;
+// reading that size as a u16 misparses every real response.
 func ParsePCRRead(body []byte) ([]byte, error) {
-	if len(body) < 8 {
+	if len(body) < 4 {
 		return nil, &Error{Msg: "PCR read truncated"}
 	}
-	off := 4 // count
-	if off+4 > len(body) {
-		return nil, &Error{Msg: "PCR selection truncated"}
+	selCount := int(binary.BigEndian.Uint32(body[0:4]))
+	if selCount < 1 {
+		return nil, &Error{Msg: "PCR selection empty"}
 	}
-	selSize := int(binary.BigEndian.Uint16(body[off+2 : off+4]))
-	off += 4 + selSize
+	off := 4
+	for i := 0; i < selCount; i++ {
+		if off+3 > len(body) {
+			return nil, &Error{Msg: "PCR selection truncated"}
+		}
+		selSize := int(body[off+2]) // sizeofSelect is a UINT8
+		if off+3+selSize > len(body) {
+			return nil, &Error{Msg: "PCR selection bitmap out of range"}
+		}
+		off += 3 + selSize
+	}
 	if off+4 > len(body) {
 		return nil, &Error{Msg: "digest list truncated"}
 	}

@@ -80,13 +80,32 @@ func broadcastEnvChange() {
 // are collected as warnings instead of aborting the whole apply.
 func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []string, error) {
 	bitLockerVols := bitLockerProtectedVolumes()
+	var warnings []string
+	// Suspend BitLocker BEFORE any UEFI variable write: the SecureBoot,
+	// PK/KEK and db/dbx writes change the inputs firmware re-measures into
+	// PCR7 at the next boot, and an active BitLocker can turn that into a
+	// recovery prompt. Suspension without -rc resumes protection on the
+	// next boot, so there is nothing to re-enable here.
+	bitLockerSuspended := false
+	if len(bitLockerVols) > 0 {
+		bitLockerSuspended = suspendBitLocker(bitLockerVols)
+		if bitLockerSuspended {
+			warnings = append(warnings, fmt.Sprintf(
+				"BitLocker suspended on %s: UEFI variable writes applied; on-disk disk-signature/GPT-GUID rewrites applied during suspension",
+				strings.Join(bitLockerVols, ", ")))
+		} else {
+			warnings = append(warnings, fmt.Sprintf(
+				"BitLocker active on %s (suspend failed): UEFI variable writes keep PCR7 stable; on-disk disk-signature/GPT-GUID rewrites skipped to avoid a recovery prompt",
+				strings.Join(bitLockerVols, ", ")))
+		}
+	}
 	changes := resolveDeviceClassKeys(RegistryChanges(report))
-	if len(bitLockerVols) > 0 && isUEFIFirmware(report) {
-		// applySecureBootVar skips the UEFI variable under BitLocker (to keep
-		// PCR7 stable); drop the registry mirror too so both agree.
+	if len(bitLockerVols) > 0 && !bitLockerSuspended && isUEFIFirmware(report) {
+		// Suspend failed: applySecureBootVar skips the UEFI variable under
+		// BitLocker (to keep PCR7 stable); drop the registry mirror too so
+		// both agree.
 		changes = dropChangeByKey(changes, regSecureBoot)
 	}
-	var warnings []string
 	for _, c := range changes {
 		if err := setRegistryChange(c, st); err != nil {
 			warnings = append(warnings, fmt.Sprintf("registry %s: %v", c.Key, err))
@@ -124,7 +143,7 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	// The UEFI SecureBoot variable: Confirm-SecureBootUEFI reads the variable
 	// store directly, so the registry mirror above is not enough for tools
 	// that bypass the registry.
-	uefiChangesList, uefiWarnings := applySecureBootVar(report, st)
+	uefiChangesList, uefiWarnings := applySecureBootVar(report, st, bitLockerSuspended)
 	changes = append(changes, uefiChangesList...)
 	warnings = append(warnings, uefiWarnings...)
 
@@ -135,19 +154,19 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	changes = append(changes, tpmChangesList...)
 	warnings = append(warnings, tpmWarnings...)
 
-	// TPM endorsement key + PCRs 0/2/4/7: read the EK public key and extend
+	// TPM endorsement key + PCRs 0..22: read the EK public key and extend
 	// the firmware/SecureBoot measurement PCRs with random digests.
 	ekChangesList, ekWarnings := applyTPMIdentity(report, st)
 	changes = append(changes, ekChangesList...)
 	warnings = append(warnings, ekWarnings...)
 
 	// UEFI PK/KEK: replace the trust-root cert blobs with planned fakes.
-	pkChangesList, pkWarnings := applyUEFIPKKEK(report, st)
+	pkChangesList, pkWarnings := applyUEFIPKKEK(report, st, bitLockerSuspended)
 	changes = append(changes, pkChangesList...)
 	warnings = append(warnings, pkWarnings...)
 
 	// UEFI db/dbx: rewrite each signature hash with a random digest.
-	dbChangesList, dbWarnings := applyUEFIDbDbx(report, st)
+	dbChangesList, dbWarnings := applyUEFIDbDbx(report, st, bitLockerSuspended)
 	changes = append(changes, dbChangesList...)
 	warnings = append(warnings, dbWarnings...)
 
@@ -163,22 +182,11 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	// partition offset, or GPT partition GUID). Boot-time anti-cheat and disk
 	// tools read it, and the volume GUIDs are a stable machine fingerprint, so
 	// they must carry the spoofed identity. MBR signatures are patched on disk
-	// too, or the next reboot reverts them. On a BitLocker-protected system the
-	// on-disk disk/partition GUID rewrites are skipped (they can trigger a
-	// recovery prompt); volume-GUID link renames still apply.
-	skipDiskIDs := false
-	if len(bitLockerVols) > 0 {
-		if suspendBitLocker(bitLockerVols) {
-			warnings = append(warnings, fmt.Sprintf(
-				"BitLocker suspended on %s: on-disk disk-signature/GPT-GUID rewrites applied during suspension",
-				strings.Join(bitLockerVols, ", ")))
-		} else {
-			skipDiskIDs = true
-			warnings = append(warnings, fmt.Sprintf(
-				"BitLocker active on %s (suspend failed): skipped on-disk disk-signature/GPT-GUID rewrites to avoid a recovery prompt",
-				strings.Join(bitLockerVols, ", ")))
-		}
-	}
+	// too, or the next reboot reverts them. On a BitLocker-protected system
+	// whose suspension failed the on-disk disk/partition GUID rewrites are
+	// skipped (they can trigger a recovery prompt); volume-GUID link renames
+	// still apply.
+	skipDiskIDs := len(bitLockerVols) > 0 && !bitLockerSuspended
 	mountChangesList, mountWarnings := applyMountedDevicesSpoof(report, st, skipDiskIDs)
 	changes = append(changes, mountChangesList...)
 	warnings = append(warnings, mountWarnings...)
@@ -229,6 +237,15 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 	var changes []Change
 	var warnings []string
 	bitLockerVols := bitLockerProtectedVolumes()
+	// Apply suspends BitLocker before the UEFI variable writes, so the dry
+	// run mirrors the suspended path optimistically; a suspend failure on
+	// the real machine would fall back to the PCR7-stable skips.
+	bitLockerSuspended := len(bitLockerVols) > 0
+	if bitLockerSuspended {
+		warnings = append(warnings, fmt.Sprintf(
+			"BitLocker on %s: Apply suspends protection before the UEFI writes (protection resumes at the next boot)",
+			strings.Join(bitLockerVols, ", ")))
+	}
 	describe := func(c Change) {
 		if old, _, err := readRegistryReadOnly(c.Key); err == nil {
 			c.Old = old
@@ -238,7 +255,7 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 		changes = append(changes, c)
 	}
 	regChanges := resolveDeviceClassKeys(RegistryChanges(report))
-	if len(bitLockerVols) > 0 && isUEFIFirmware(report) {
+	if len(bitLockerVols) > 0 && !bitLockerSuspended && isUEFIFirmware(report) {
 		regChanges = dropChangeByKey(regChanges, regSecureBoot)
 	}
 	for _, c := range regChanges {
@@ -308,7 +325,7 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 
 	// UEFI SecureBoot variable: read the variable store, report the write
 	// Apply would make. Nothing is written and nothing is recorded.
-	uefiDryChanges, uefiDryWarnings := dryRunSecureBootVar(report)
+	uefiDryChanges, uefiDryWarnings := dryRunSecureBootVar(report, bitLockerSuspended)
 	changes = append(changes, uefiDryChanges...)
 	warnings = append(warnings, uefiDryWarnings...)
 
@@ -321,7 +338,13 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 	changes = append(changes, ekDryChanges...)
 	warnings = append(warnings, ekDryWarnings...)
 
-	dbDryChanges, dbDryWarnings := dryRunUEFIDbDbx(report)
+	// UEFI PK/KEK and db/dbx: same reads and plans as apply, reported
+	// instead of written.
+	pkDryChanges, pkDryWarnings := dryRunUEFIPKKEK(report, bitLockerSuspended)
+	changes = append(changes, pkDryChanges...)
+	warnings = append(warnings, pkDryWarnings...)
+
+	dbDryChanges, dbDryWarnings := dryRunUEFIDbDbx(report, bitLockerSuspended)
 	changes = append(changes, dbDryChanges...)
 	warnings = append(warnings, dbDryWarnings...)
 
@@ -333,12 +356,14 @@ func (b *windowsBackend) DryRun(report *model.Report) ([]Change, []string) {
 	// enumeration reproduces apply's plan exactly. The value names contain
 	// backslashes, so the generic describe() (which splits at the last
 	// backslash) cannot read them back — the current blob is already in each
-	// record's OldData, so the change is reported directly.
+	// record's OldData, so the change is reported directly. Apply suspends
+	// BitLocker first, so the on-disk rewrites are always planned here; only
+	// a suspend failure on the real machine would skip them.
 	skipDiskIDs := false
-	if len(bitLockerVols) > 0 {
+	if len(bitLockerVols) > 0 && !bitLockerSuspended {
 		skipDiskIDs = true
 		warnings = append(warnings, fmt.Sprintf(
-			"BitLocker active on %s: would skip on-disk disk-signature/GPT-GUID rewrites",
+			"BitLocker active on %s (suspend failed): would skip on-disk disk-signature/GPT-GUID rewrites",
 			strings.Join(bitLockerVols, ", ")))
 	}
 	if vals := enumerateMountedDevices(); len(vals) > 0 {

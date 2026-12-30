@@ -156,17 +156,10 @@ typedef struct _SPOOF_USB_PLAN {
     SPOOF_USB_ENTRY Entries[SPOOF_USB_MAX_ENTRIES];
 } SPOOF_USB_PLAN;
 
-typedef struct _SPOOF_GPU_EDID_BLOCK {
-    ULONG AdapterIndex;
-    UCHAR Old[128];
-    UCHAR New[128];
-} SPOOF_GPU_EDID_BLOCK;
-
 typedef struct _SPOOF_GPU_PLAN {
     ULONG Count;
     USHORT SubSysVid;
     USHORT SubSysDid;
-    SPOOF_GPU_EDID_BLOCK Blocks[SPOOF_GPU_MAX_BLOCKS];
 } SPOOF_GPU_PLAN;
 
 static SPOOF_USB_PLAN * volatile g_UsbPlan = 0;
@@ -227,31 +220,25 @@ VOID SpoofLoadUsbPlan(const UCHAR *Data, ULONG Length) {
 }
 
 VOID SpoofLoadGpuPlan(const UCHAR *Data, ULONG Length) {
-    ULONG count, i, off;
+    ULONG count;
     if (!Data || Length < 28) return;
     if (Data[0] != 'S' || Data[1] != 'G' || Data[2] != 'P' || Data[3] != 'U') return;
     if (FltU32(Data + 4) != 1) return;
     count = FltU32(Data + 8);
+    /* The filter consumes the plan's count and subsystem IDs only — the EDID
+     * block bytes are the registry applier's business. Validate the wire
+     * length (header 12 + tail 16 + count x 260) so a truncated section
+     * cannot under-report its blocks; reject rather than half-load. */
     if (count > SPOOF_GPU_MAX_BLOCKS) count = SPOOF_GPU_MAX_BLOCKS;
+    if (Length < 12u + 16u + count * 260u) return;
     {
         SPOOF_GPU_PLAN *Plan = (SPOOF_GPU_PLAN *)ExAllocatePoolWithTag(NonPagedPool,
             sizeof(SPOOF_GPU_PLAN), SPOOF_PLAN_TAG);
         if (!Plan) return;
         FltZero(Plan, sizeof(SPOOF_GPU_PLAN));
+        Plan->Count = count;
         Plan->SubSysVid = FltU16(Data + 12);
         Plan->SubSysDid = FltU16(Data + 14);
-        off = 12 + 16;
-        for (i = 0; i < count; i++) {
-            ULONG j;
-            if (off + 4 + 256 > Length) break;
-            Plan->Blocks[i].AdapterIndex = FltU32(Data + off);
-            for (j = 0; j < 128; j++) {
-                Plan->Blocks[i].Old[j] = Data[off + 4 + j];
-                Plan->Blocks[i].New[j] = Data[off + 4 + 128 + j];
-            }
-            Plan->Count++;
-            off += 4 + 256;
-        }
         g_GpuPlan = Plan;
     }
 }

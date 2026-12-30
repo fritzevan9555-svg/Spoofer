@@ -159,21 +159,23 @@ func writeUEFIVariable(name string, value []byte, attrs uint32) error {
 // applySecureBootVar writes the UEFI SecureBoot variable so it agrees with
 // the spoofed report — the surface Confirm-SecureBootUEFI reads directly.
 // Skipped (silently) on legacy-BIOS systems and when the variable already
-// holds the wanted value; skipped with a warning when BitLocker is active,
-// because the firmware re-measures PCR7 from the variable at the next boot
-// and a changed PCR7 can trip a recovery prompt. The original value and
-// attributes are recorded in the state for restore.
-func applySecureBootVar(r *model.Report, st *State) ([]Change, []string) {
+// holds the wanted value; skipped with a warning when BitLocker is active
+// and NOT suspended (the caller suspends before the UEFI writes; a changed
+// PCR7 under active protection can trip a recovery prompt). The original
+// value and attributes are recorded in the state for restore.
+func applySecureBootVar(r *model.Report, st *State, suspended bool) ([]Change, []string) {
 	var changes []Change
 	var warnings []string
 	if !isUEFIFirmware(r) {
 		return changes, warnings
 	}
-	if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
-		warnings = append(warnings, fmt.Sprintf(
-			"BitLocker active on %s: skipped the UEFI SecureBoot variable write (PCR7 re-measurement could trip recovery)",
-			strings.Join(bl, ", ")))
-		return changes, warnings
+	if !suspended {
+		if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
+			warnings = append(warnings, fmt.Sprintf(
+				"BitLocker active on %s (not suspended): skipped the UEFI SecureBoot variable write (PCR7 re-measurement could trip recovery)",
+				strings.Join(bl, ", ")))
+			return changes, warnings
+		}
 	}
 	old, oldAttrs, present, err := readUEFIVariable("SecureBoot")
 	if err != nil {
@@ -237,18 +239,21 @@ func applySecureBootVar(r *model.Report, st *State) ([]Change, []string) {
 }
 
 // dryRunSecureBootVar reports the SecureBoot variable change Apply would
-// make, reading the current value back but writing nothing.
-func dryRunSecureBootVar(r *model.Report) ([]Change, []string) {
+// make, reading the current value back but writing nothing. suspended
+// mirrors apply's BitLocker state (see applySecureBootVar).
+func dryRunSecureBootVar(r *model.Report, suspended bool) ([]Change, []string) {
 	var changes []Change
 	var warnings []string
 	if !isUEFIFirmware(r) {
 		return changes, warnings
 	}
-	if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
-		warnings = append(warnings, fmt.Sprintf(
-			"BitLocker active on %s: would skip the UEFI SecureBoot variable write",
-			strings.Join(bl, ", ")))
-		return changes, warnings
+	if !suspended {
+		if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
+			warnings = append(warnings, fmt.Sprintf(
+				"BitLocker active on %s (not suspended): would skip the UEFI SecureBoot variable write",
+				strings.Join(bl, ", ")))
+			return changes, warnings
+		}
 	}
 	old, _, present, err := readUEFIVariable("SecureBoot")
 	if err != nil {
@@ -349,16 +354,21 @@ func verifySecureBootVar(st *State) []VerifyItem {
 // applyUEFIDbDbx rewrites the hash entries of the db and dbx UEFI variables
 // with random digests, so direct firmware reads (Confirm-SecureBootUEFI and
 // Vanguard's own UEFI reads) see a different allowed/blocked set. Skipped
-// under BitLocker (PCR7) like the SecureBoot variable.
-func applyUEFIDbDbx(r *model.Report, st *State) ([]Change, []string) {
+// when BitLocker is active and not suspended (PCR7), like the SecureBoot
+// variable.
+func applyUEFIDbDbx(r *model.Report, st *State, suspended bool) ([]Change, []string) {
 	var changes []Change
 	var warnings []string
 	if !isUEFIFirmware(r) {
 		return changes, warnings
 	}
-	if len(bitLockerProtectedVolumes()) > 0 {
-		warnings = append(warnings, "BitLocker active: skipped UEFI db/dbx hash rewrites (PCR7)")
-		return changes, warnings
+	if !suspended {
+		if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
+			warnings = append(warnings, fmt.Sprintf(
+				"BitLocker active on %s (not suspended): skipped the UEFI db/dbx hash rewrites (PCR7)",
+				strings.Join(bl, ", ")))
+			return changes, warnings
+		}
 	}
 	for _, name := range []string{"db", "dbx"} {
 		old, attrs, present, err := readUEFIVariable(name)
@@ -386,11 +396,19 @@ func applyUEFIDbDbx(r *model.Report, st *State) ([]Change, []string) {
 	return changes, warnings
 }
 
-func dryRunUEFIDbDbx(r *model.Report) ([]Change, []string) {
+func dryRunUEFIDbDbx(r *model.Report, suspended bool) ([]Change, []string) {
 	var changes []Change
 	var warnings []string
-	if !isUEFIFirmware(r) || len(bitLockerProtectedVolumes()) > 0 {
+	if !isUEFIFirmware(r) {
 		return changes, warnings
+	}
+	if !suspended {
+		if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
+			warnings = append(warnings, fmt.Sprintf(
+				"BitLocker active on %s (not suspended): would skip the UEFI db/dbx hash rewrites",
+				strings.Join(bl, ", ")))
+			return changes, warnings
+		}
 	}
 	for _, name := range []string{"db", "dbx"} {
 		old, _, present, err := readUEFIVariable(name)

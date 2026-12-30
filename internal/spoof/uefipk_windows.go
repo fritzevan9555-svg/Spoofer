@@ -5,22 +5,28 @@ package spoof
 import (
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
 // applyUEFIPKKEK replaces the PK and KEK UEFI variables with planned
-// fake signature databases. Skipped under BitLocker (PCR7). Absent
-// variables are created with the default platform attributes.
-func applyUEFIPKKEK(r *model.Report, st *State) ([]Change, []string) {
+// fake signature databases. Skipped when BitLocker is active and not
+// suspended (PCR7). Absent variables are created with the default platform
+// attributes.
+func applyUEFIPKKEK(r *model.Report, st *State, suspended bool) ([]Change, []string) {
 	var changes []Change
 	var warnings []string
 	if !isUEFIFirmware(r) {
 		return changes, warnings
 	}
-	if len(bitLockerProtectedVolumes()) > 0 {
-		warnings = append(warnings, "BitLocker active: skipped UEFI PK/KEK writes (PCR7)")
-		return changes, warnings
+	if !suspended {
+		if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
+			warnings = append(warnings, fmt.Sprintf(
+				"BitLocker active on %s (not suspended): skipped the UEFI PK/KEK writes (PCR7)",
+				strings.Join(bl, ", ")))
+			return changes, warnings
+		}
 	}
 	for _, v := range []struct {
 		name string
@@ -48,6 +54,44 @@ func applyUEFIPKKEK(r *model.Report, st *State) ([]Change, []string) {
 			Name: v.name, OldHex: hex.EncodeToString(old), OldAttrs: attrs,
 			Present: present, NewHex: hex.EncodeToString(v.want),
 		})
+		changes = append(changes, Change{Target: "uefi", Key: v.name, Type: "BINARY",
+			Old: fmt.Sprintf("%d bytes", len(old)), New: fmt.Sprintf("%d bytes (planned cert)", len(v.want))})
+	}
+	return changes, warnings
+}
+
+// dryRunUEFIPKKEK reports the PK/KEK writes Apply would make, reading the
+// current values back but writing nothing. suspended mirrors apply's
+// BitLocker state (see applyUEFIPKKEK).
+func dryRunUEFIPKKEK(r *model.Report, suspended bool) ([]Change, []string) {
+	var changes []Change
+	var warnings []string
+	if !isUEFIFirmware(r) {
+		return changes, warnings
+	}
+	if !suspended {
+		if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
+			warnings = append(warnings, fmt.Sprintf(
+				"BitLocker active on %s (not suspended): would skip the UEFI PK/KEK writes",
+				strings.Join(bl, ", ")))
+			return changes, warnings
+		}
+	}
+	for _, v := range []struct {
+		name string
+		want []byte
+	}{
+		{"PK", planPK(r.Identifiers.MachineGUID)},
+		{"KEK", planKEK(r.Identifiers.MachineGUID)},
+	} {
+		old, _, present, err := readUEFIVariable(v.name)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("UEFI variable %s: %v", v.name, err))
+			continue
+		}
+		if present && equalBytes(old, v.want) {
+			continue
+		}
 		changes = append(changes, Change{Target: "uefi", Key: v.name, Type: "BINARY",
 			Old: fmt.Sprintf("%d bytes", len(old)), New: fmt.Sprintf("%d bytes (planned cert)", len(v.want))})
 	}

@@ -30,7 +30,9 @@ const (
 	// leaf(4) + subleaf(4) + regMask(4) + reserved(4) + EAX..EDX(16).
 	cpuIdEntrySize = 32
 	// cpuIdMaxEntries bounds the section (the driver stores it fixed-size).
-	cpuIdMaxEntries = 16
+	// 24 covers every leaf the planner can emit at once: vendor + 3 brand +
+	// hypervisor + 2 topology + 2 SMT + clocks + signature + 8 cache.
+	cpuIdMaxEntries = 24
 
 	cpuIdRegEax = 1 << 0
 	cpuIdRegEbx = 1 << 1
@@ -190,6 +192,39 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 		leaves = append(leaves, CpuIdLeafOverride{
 			Leaf: 0x7, RegMask: cpuIdRegEbx, Ebx: threads & 0xFFFF,
 		})
+	}
+
+	// SMT width: leaf 0xB subleaf 0 EBX[15:0] is the logical processors at
+	// the SMT level (threads per core) and subleaf 1 EBX[15:0] the cores at
+	// the core level. Patching both keeps 0xB enumeration consistent with
+	// the 0x80000008 ECX patch above; EDX (the executing CPU's x2APIC ID)
+	// stays real — it is per-CPU, not an identity field.
+	if real.CPU.ThreadsPerCore > 0 && spoofed.CPU.ThreadsPerCore > 0 &&
+		spoofed.CPU.ThreadsPerCore != real.CPU.ThreadsPerCore {
+		leaves = append(leaves, CpuIdLeafOverride{
+			Leaf: 0xB, Subleaf: 0, RegMask: cpuIdRegEbx,
+			Ebx: uint32(spoofed.CPU.ThreadsPerCore),
+		})
+	}
+	if real.CPU.CoresPerSocket > 0 && spoofed.CPU.CoresPerSocket > 0 &&
+		spoofed.CPU.CoresPerSocket != real.CPU.CoresPerSocket {
+		leaves = append(leaves, CpuIdLeafOverride{
+			Leaf: 0xB, Subleaf: 1, RegMask: cpuIdRegEbx,
+			Ebx: uint32(spoofed.CPU.CoresPerSocket),
+		})
+	}
+
+	// Cache geometry: leaves 4 and 0x8000001D mirror the SMBIOS Type 7
+	// cache records (see planCacheLeaves). ISA feature bits (leaf 1 ECX/EDX,
+	// leaf 7, 0x80000001 ECX) stay real on purpose: the catalog's feature
+	// strings map to multi-bit bundles spread across those leaves, and
+	// setting ISA bits the physical chip lacks would #UD any guest that
+	// dispatches on them.
+	for _, c := range planCacheLeaves(real, spoofed) {
+		leaves = append(leaves,
+			CpuIdLeafOverride{Leaf: 0x4, Subleaf: c.sub, RegMask: c.mask, Eax: c.eax, Ebx: c.ebx, Ecx: c.ecx},
+			CpuIdLeafOverride{Leaf: 0x8000001D, Subleaf: c.sub, RegMask: c.mask, Eax: c.eax, Ebx: c.ebx, Ecx: c.ecx},
+		)
 	}
 
 	// Clocks: leaf 0x16 (base MHz in EAX, max MHz in EBX) when the profile
@@ -386,4 +421,94 @@ func parseUintField(s string) (uint32, error) {
 		}
 	}
 	return n, nil
+}
+
+// cacheSubleaf is one derived cache entry for leaves 4 / 0x8000001D.
+type cacheSubleaf struct {
+	sub  uint32
+	mask uint32
+	eax  uint32
+	ebx  uint32
+	ecx  uint32
+}
+
+// planCacheLeaves derives cache geometry from the spoofed report, mirroring
+// the SMBIOS Type 7 cache records so CPUID and SMBIOS agree:
+//   - L1 uses the per-core figure smbiosL1CacheKB already computes for Type
+//     7, emitted as separate data (type 1) and instruction (type 2)
+//     subleaves at the conventional positions 0/1 — every x86 firmware
+//     enumerates L1d/L1i in that order and the shim matches entries by
+//     (leaf, subleaf).
+//   - L2 (subleaf 2) and L3 (subleaf 3) use the level totals Type 7
+//     reports, with the EAX sharing fields describing the whole socket.
+//
+// Geometry inside a level is derived, not measured: line size from the
+// profile (CacheLineBytes, 64 when unset), 8 ways, no partitioning. The
+// guest's size formula (sets+1)*(ways+1)*(partition+1)*(line+1) then
+// reproduces the Type 7 figure exactly, because every size is a KB multiple
+// and 8*64 = 512 divides it. Only levels that changed (or that the real
+// report does not carry — Windows detection fills no L1/line data) are
+// emitted; leaf 0x8000001D mirrors leaf 4 subleaf-for-subleaf.
+func planCacheLeaves(real, spoofed *model.Report) []cacheSubleaf {
+	if real == nil || spoofed == nil {
+		return nil
+	}
+	line := spoofed.CPU.CacheLineBytes
+	if line <= 0 || line > 4096 {
+		line = 64
+	}
+	cores := spoofed.CPU.CoresPerSocket
+	if cores < 1 {
+		cores = 1
+	}
+	shareThreads := uint32(0)
+	if spoofed.CPU.LogicalProcessors > 1 {
+		shareThreads = uint32(spoofed.CPU.LogicalProcessors - 1)
+	}
+	shareCores := uint32(0)
+	if cores > 1 {
+		shareCores = uint32(cores - 1)
+	}
+	changed := func(spoofKB, realKB float64) bool {
+		return spoofKB > 0 && (realKB <= 0 || realKB != spoofKB)
+	}
+	var out []cacheSubleaf
+	if kb := smbiosL1CacheKB(spoofed); kb > 0 && changed(spoofed.CPU.L1CacheKB, real.CPU.L1CacheKB) {
+		size := uint64(kb) * 1024
+		out = append(out, cacheEntry(0, 1, 1, size, line, 0, 0)) // L1 data
+		out = append(out, cacheEntry(1, 2, 1, size, line, 0, 0)) // L1 instruction
+	}
+	if changed(spoofed.CPU.L2CacheKB, real.CPU.L2CacheKB) {
+		size := uint64(spoofed.CPU.L2CacheKB+0.5) * 1024
+		out = append(out, cacheEntry(2, 1, 2, size, line, shareThreads, shareCores)) // L2
+	}
+	if changed(spoofed.CPU.L3CacheKB, real.CPU.L3CacheKB) {
+		size := uint64(spoofed.CPU.L3CacheKB+0.5) * 1024
+		out = append(out, cacheEntry(3, 3, 3, size, line, shareThreads, shareCores)) // L3
+	}
+	return out
+}
+
+// cacheEntry builds one cache subleaf at sub-leaf position sub. typ/level
+// identify the cache (leaf 4 EAX bits 4:0 / 7:5); shareThreads/shareCores
+// are the EAX "maximum threads (cores) sharing this cache" fields, already
+// minus one. ways is fixed at 8 and partitioning off: the guest's size
+// formula reproduces size exactly for any KB-multiple size with line 64.
+func cacheEntry(sub, typ, level uint32, size uint64, line int, shareThreads, shareCores uint32) cacheSubleaf {
+	const ways = uint64(8)
+	sets := size / (ways * uint64(line))
+	if sets < 1 {
+		sets = 1
+	}
+	eax := typ | (level << 5) | (1 << 8)         // self-initializing
+	eax |= (shareThreads & 0xFFF) << 14          // bits 25:14
+	eax |= (shareCores & 0x3F) << 26             // bits 31:26
+	ebx := uint32(line-1) | uint32((ways-1)<<22) // partition field = 0
+	return cacheSubleaf{
+		sub:  sub,
+		mask: cpuIdRegEax | cpuIdRegEbx | cpuIdRegEcx,
+		eax:  eax,
+		ebx:  ebx,
+		ecx:  uint32(sets - 1),
+	}
 }

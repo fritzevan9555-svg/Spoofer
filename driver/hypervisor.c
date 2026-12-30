@@ -4,15 +4,24 @@
  * See hypervisor.h for the contract. The shim VMXONs each active CPU, loads a
  * per-CPU VMCS and VMLAUNCHes into a guest that is all of Windows. Every CPUID
  * exits back into the root-mode handler, which executes the real CPUID on the
- * logical processor and overlays the planned register values. I/O port
- * 0xCF8/0xCFC..0xCFF (PCI config mechanism #1) is also trapped via an I/O
- * bitmap so config-space reads observe the planned GPU header/subsystem
- * patches without touching any other I/O port.
+ * logical processor and overlays the planned register values. I/O ports
+ * 0xCF8/0xCFC..0xCFF (PCI config mechanism #1), 0x70/0x71 (RTC CMOS) and
+ * 0x1F0..0x1F7/0x3F6 (legacy-ATA PIO) are trapped via an I/O bitmap so the
+ * hardware-direct surfaces observe the same spoofed identity the rest of the
+ * driver publishes: config-space reads see the planned GPU header/subsystem
+ * patches, CMOS reads see seed-derived machine identity bytes, and an ATA
+ * IDENTIFY on the legacy channel returns the planned SATA drive's strings.
+ * String I/O (INSB/INSW/INSD) to any trapped port is emulated element by
+ * element through the same dispatch.
  *
  * All failures degrade to native operation; nothing here is required for the
  * rest of the driver to work.
  */
 #include "hypervisor.h"
+/* Shared wire formats (SPST storage entries, GPU plan) live in spoofdrv.h,
+ * which in turn includes hypervisor.h — no cycle. The shim parses the same
+ * SPST section the storageflt half consumes. */
+#include "spoofdrv.h"
 
 #ifndef HV_TAG
 #define HV_TAG 0x56534D53u /* 'SMSV' */
@@ -130,8 +139,9 @@
 #define VMCS_GUEST_SYSENTER_ESP 0x6824u
 #define VMCS_GUEST_SYSENTER_EIP 0x6826u
 #define VMCS_GUEST_DEBUGCTL     0x2802u
-#define VMCS_GUEST_EFER         0xC0E0u
-#define VMCS_HOST_EFER          0x8200u
+#define VMCS_GUEST_EFER         0x2806u
+#define VMCS_HOST_EFER          0x2C02u
+#define VMCS_XSS_EXIT_BITMAP    0x202Cu
 
 #define VMCS_HOST_CR0           0x6C00u
 #define VMCS_HOST_CR3           0x6C02u
@@ -278,6 +288,22 @@ static FORCE_INLINE ULONG HvInl(USHORT Port) {
 static FORCE_INLINE void HvOutl(USHORT Port, ULONG v) {
     __asm__ volatile("outl %0, %1" : : "a"(v), "Nd"(Port));
 }
+static FORCE_INLINE ULONG HvInb(USHORT Port) {
+    UCHAR v;
+    __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(Port));
+    return v;
+}
+static FORCE_INLINE void HvOutb(USHORT Port, UCHAR v) {
+    __asm__ volatile("outb %0, %1" : : "a"(v), "Nd"(Port));
+}
+static FORCE_INLINE USHORT HvInw(USHORT Port) {
+    USHORT v;
+    __asm__ volatile("inw %1, %0" : "=a"(v) : "Nd"(Port));
+    return v;
+}
+static FORCE_INLINE void HvOutw(USHORT Port, USHORT v) {
+    __asm__ volatile("outw %0, %1" : : "a"(v), "Nd"(Port));
+}
 
 static FORCE_INLINE ULONG HvRawReadConfigDword(ULONG Bus, ULONG Dev, ULONG Fn, ULONG Reg) {
     ULONG addr = 0x80000000u | ((Bus & 0xFFu) << 16) | ((Dev & 0x1Fu) << 11) |
@@ -351,12 +377,56 @@ static SPOOF_PCI_OVERRIDE g_HvPciRaw[SPOOF_PCI_MAX_ENTRIES];
 static ULONG g_HvPciRawCount = 0;
 static USHORT g_HvGpuRealVid = 0;
 static USHORT g_HvGpuRealDid = 0;
-static ULONG g_HvGpuEdidBlocks = 0;
 static ULONG g_HvResolvedGpuBus = 0xFFFFFFFFu;
 static ULONG g_HvResolvedGpuDev = 0;
 static ULONG g_HvResolvedGpuFn = 0;
 static SPOOF_HV_PLAN * volatile g_HvPlan = 0;
 SPOOF_HV_STATE g_SpoofHvState;
+
+/* ---- extra kernel imports used by the hypervisor shim (driver v3) ---- */
+extern NTSTATUS MmCopyVirtualMemory(PVOID SourceProcess, ULONG64 SourceAddress,
+    PVOID TargetProcess, ULONG64 TargetAddress, ULONG64 BufferSize,
+    KPROCESSOR_MODE PreviousMode, ULONG64 *ReturnSize);
+
+/* ---- hardware-direct I/O identity (RTC + legacy ATA), from the SPST plan ----
+ *
+ * The shim answers the surfaces the storage stack never sees: CMOS bytes and
+ * the legacy-ATA channel. Everything identity-bearing derives from one FNV-1a
+ * seed over the plan's new serial/firmware/model strings, so every surface
+ * agrees on "which machine is this" without any new entropy source.
+ *
+ * g_HvAtaWords[256] is the ATA IDENTIFY image in wire order (ATA words are
+ * stored big-endian on the wire; ReadAtaString in storageflt.c reads Raw[i^1]
+ * to undo the per-word byte swap — the same convention is kept here).
+ * g_HvCmosBytes[128] is the CMOS RAM image; bytes outside the spoofed
+ * identity bands pass through to real hardware at read time. */
+static USHORT g_HvAtaWords[256];
+static UCHAR g_HvCmosBytes[128];
+static ULONG g_HvAtaIdValid = 0;   /* 1 = a SATA entry populated the image */
+static ULONG g_HvAtaCapacity = 0;  /* LBA28 sector count (words 60/61) */
+static ULONG64 g_HvSeed = 0;       /* FNV-1a over the plan's new strings */
+
+/* ATA command set the shim models (linux ata.h / T13):
+ *   0xEC IDENTIFY DEVICE, 0x20 READ SECTORS, 0x30 WRITE SECTORS,
+ *   0xC4 READ MULTIPLE, 0x91 DEVICE CONFIGURATION (identify-packet family).
+ * Anything else (NVMe-era 0x25/0x35, PACKET 0xA0, ...) leaves the model idle
+ * so the data ports read 0xFFFF — the "no device on this channel" answer. */
+#define HV_ATA_CMD_IDENTIFY 0xECu
+#define HV_ATA_CMD_READ     0x20u
+#define HV_ATA_CMD_WRITE    0x30u
+#define HV_ATA_CMD_READMULT 0xC4u
+#define HV_ATA_STATUS_READY 0x50u /* DRDY | DRAT | (ERR=0) */
+#define HV_ATA_STATUS_DATA  0x58u /* + DRQ: data pending in the buffer */
+#define HV_ATA_ERR_NONE     0x01u /* idle error register value */
+
+/* Per-CPU hardware-I/O state, keyed like g_HvConfigAddr (see below). */
+static volatile ULONG g_HvRtcIndex[256];  /* latched 0x70 index (bit7 = NMI off) */
+static volatile ULONG g_HvAtaCmd[256];    /* last command written to 0x1F7 */
+static volatile ULONG g_HvAtaCount[256];  /* sector count (0x1F2) */
+static volatile ULONG g_HvAtaLba[256];    /* 28-bit LBA (0x1F3-0x1F5) */
+static volatile ULONG g_HvAtaHead[256];   /* drive/head (0x1F6) */
+static volatile ULONG g_HvAtaOff[256];    /* byte offset inside the sector buffer */
+static volatile ULONG g_HvAtaFeat[256];   /* features (0x1F1) */
 
 /* Per-CPU state indexed by the low 8 bits of the APIC id: the exit
  * handler only knows the current CPU's APIC id, so per-CPU tables must be
@@ -389,6 +459,7 @@ static ULONG g_HvSlotCount = 0;
 static ULONG g_HvCpuCount = 0;
 static PUCHAR g_HvPml4Raw = 0;
 static PUCHAR g_HvPml4 = 0;
+static PUCHAR g_HvStringBounce = 0;
 static ULONG64 g_HvHostCr3 = 0;
 static volatile LONG g_HvActive = 0;
 
@@ -414,6 +485,128 @@ static PUCHAR HvAllocAligned(ULONG Size, PUCHAR *RawOut) {
     if (!raw) return 0;
     *RawOut = raw;
     return (PUCHAR)(((ULONG_PTR)raw + HV_PAGE_SIZE - 1) & ~((ULONG_PTR)HV_PAGE_SIZE - 1));
+}
+
+/* ---- hardware-direct identity derivation (RTC/ATA) ---- */
+
+/* FNV-1a over a NUL-terminated ASCII string. The seed ties every spoofed
+ * hardware-direct surface (CMOS identity bytes, ATA sector data) to the same
+ * storage identity the rest of the driver publishes. */
+static ULONG64 HvSeedBytes(ULONG64 H, const char *S) {
+    ULONG i;
+    if (!S) return H;
+    for (i = 0; S[i]; i++) {
+        H ^= (ULONG64)(UCHAR)S[i];
+        H *= 0x100000001B3ULL; /* FNV-1a 64-bit prime */
+    }
+    return H;
+}
+
+/* splitmix64 finalizer — one well-mixed 64-bit value per call. */
+static ULONG64 HvMix(ULONG64 Z) {
+    Z += 0x9E3779B97F4A7C15ULL;
+    Z = (Z ^ (Z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    Z = (Z ^ (Z >> 27)) * 0x94D049BB133111EBULL;
+    return Z ^ (Z >> 31);
+}
+
+/* A byte of deterministic per-(slot, register) identity noise. */
+static UCHAR HvSeedByte(ULONG Slot, ULONG Reg) {
+    return (UCHAR)(HvMix(g_HvSeed ^ ((ULONG64)Slot << 32) ^ ((ULONG64)Reg << 8)) & 0xFFu);
+}
+
+/* Copy up to Cap bytes of an identity field, trimming trailing spaces the way
+ * the storageflt writer does (fields are space-padded on the wire). */
+static ULONG HvFieldCopy(char *Dst, ULONG Cap, const char *Src) {
+    ULONG n = 0, len = 0;
+    char tmp[64];
+    if (!Src) return 0;
+    while (Src[len] && len < sizeof(tmp)) { tmp[len] = Src[len]; len++; }
+    while (len > 0 && tmp[len - 1] == ' ') len--;
+    for (n = 0; n < len && n + 1 < Cap; n++) Dst[n] = tmp[n];
+    Dst[n] = 0;
+    return n;
+}
+
+/* Pad an ATA identity string field (Bytes/2 words) with trailing spaces and
+ * store it byte-swapped inside each 16-bit word (the wire convention the
+ * storageflt ReadAtaString/WriteAtaString pair implements). */
+static void HvAtaPutString(ULONG WordOff, ULONG Bytes, const char *Val) {
+    char tmp[64];
+    ULONG len = 0, i;
+    if (!Val) Val = "";
+    while (Val[len] && len < sizeof(tmp)) len++;
+    for (i = 0; i < Bytes; i++) tmp[i] = (i < len) ? Val[i] : ' ';
+    for (i = 0; i < Bytes; i++) {
+        USHORT w = (USHORT)(((ULONG)tmp[i ^ 1] << 8) | (ULONG)tmp[i]);
+        g_HvAtaWords[WordOff + (i >> 1)] = w;
+    }
+}
+
+/* Build the IDENTIFY image + CMOS identity bands from one SPST entry.
+ * Entry layout mirrors SPOOF_STORAGE_ENTRY in spoofdrv.h (240 bytes). */
+static void HvAtaBuildImage(const UCHAR *E) {
+    ULONG i;
+    char serial[32], model[48], fw[16];
+    ULONG64 cap;
+    UCHAR busType;
+
+    HvZero(g_HvAtaWords, sizeof(g_HvAtaWords));
+    HvFieldCopy(serial, sizeof(serial), (const char *)(E + 176)); /* NewSerial */
+    HvFieldCopy(model, sizeof(model), (const char *)(E + 128));   /* NewModel */
+    HvFieldCopy(fw, sizeof(fw), (const char *)(E + 160));         /* NewFirmware */
+    cap = 0;
+    for (i = 0; i < 8; i++) cap |= (ULONG64)E[224 + i] << (8 * i); /* NewCapacityBytes */
+    busType = E[232]; /* NewBusType */
+
+    /* Word 0: fixed device, non-removable, ATA-1 capability set. */
+    g_HvAtaWords[0] = 0x0040;
+    /* Word 21: ATA-1 buffer size in 512-byte increments = 1 (QEMU reports
+     * 512; the earlier 0x0020 note was wrong — see hw/ide/core.c). */
+    g_HvAtaWords[21] = 1;
+    /* Words 23-26: firmware (8 bytes), 27-46: model (40 bytes),
+     * 10-25: serial (20 bytes). */
+    HvAtaPutString(23, 8, fw);
+    HvAtaPutString(27, 40, model);
+    HvAtaPutString(10, 20, serial);
+    /* Word 48: dword I/O; 49: LBA + DMA supported (QEMU-identical bits). */
+    g_HvAtaWords[48] = 1;
+    g_HvAtaWords[49] = (1u << 11) | (1u << 9) | (1u << 8);
+    /* Word 53: valid-words bitmap (54-58, 64-70, 88 valid). */
+    g_HvAtaWords[53] = 1u | (1u << 1) | (1u << 2);
+    /* Word 82/83: command-set support (NOP/WCACHE/SMART; LBA48 + flushes). */
+    g_HvAtaWords[82] = (1u << 14) | (1u << 5) | 1u;
+    g_HvAtaWords[83] = (1u << 14) | (1u << 13) | (1u << 12) | (1u << 10);
+    /* Word 88: UDMA modes supported. */
+    g_HvAtaWords[88] = 0x3Fu | (1u << 13);
+    /* Word 93: parallel-ATA flag (QEMU: 1 | bit14 | 0x2000). */
+    g_HvAtaWords[93] = 1u | (1u << 14) | 0x2000u;
+    /* Word 106: logical sector size — 0 means the legacy 512-byte size. */
+    g_HvAtaWords[106] = 0;
+    /* Capacity: LBA28 (words 60/61) clamped like QEMU, LBA48 (words 100-103)
+     * full. NVMe-bus entries keep the same strings but no CHS geometry. */
+    if (busType == 11u || busType == 0u) {
+        ULONG64 lba28 = cap / 512ull;
+        if (lba28 > 0xFFFFFFFULL) lba28 = 0xFFFFFFFULL;
+        g_HvAtaWords[60] = (USHORT)(lba28 & 0xFFFFu);
+        g_HvAtaWords[61] = (USHORT)(lba28 >> 16);
+        g_HvAtaCapacity = (ULONG)lba28;
+        g_HvAtaWords[100] = (USHORT)(cap & 0xFFFFu);
+        g_HvAtaWords[101] = (USHORT)((cap >> 16) & 0xFFFFu);
+        g_HvAtaWords[102] = (USHORT)((cap >> 32) & 0xFFFFu);
+        g_HvAtaWords[103] = (USHORT)((cap >> 48) & 0xFFFFu);
+    }
+    g_HvAtaIdValid = 1;
+}
+
+/* Fill the CMOS identity bands (0x30-0x3D extended config, 0x62-0x7F second
+ * bank) with seed-derived bytes. The remaining 0x00-0x2F standard block
+ * (RTC + equipment + checksums) and 0x40-0x61 stay pass-through: reading them
+ * hits real hardware, so the wall-clock and POST bytes remain genuine. */
+static void HvCmosBuildBands(void) {
+    ULONG reg;
+    for (reg = 0x30; reg <= 0x3D; reg++) g_HvCmosBytes[reg] = HvSeedByte(1, reg);
+    for (reg = 0x62; reg <= 0x7F; reg++) g_HvCmosBytes[reg] = HvSeedByte(2, reg);
 }
 
 /* Resolve wildcard SCFG entries against the GPU (real VID/DID from SGPU when
@@ -603,9 +796,10 @@ static ULONG64 *HvRegPtr(PHV_REGS Regs, ULONG Reg) {
     }
 }
 
-/* MOV to CR4 is trapped only for the masked VMXE bit so the guest never sees
- * CR4.VMXE=1 (VMX root/non-root presence tell). Keep VMXE in the actual CR4
- * while the read shadow reflects whatever the guest wrote. */
+/* CR-access handler (dead code: no CR-exit control is enabled, so MOVs to CR
+ * run natively and the CR4 mask hides VMXE from guest reads). Kept for the
+ * day CR exits are enabled. Keep VMXE in the actual CR4 while the read
+ * shadow reflects whatever the guest wrote. */
 static VOID HvHandleCrAccess(PHV_REGS Regs) {
     ULONG64 qual = HvVmRead(VMCS_EXIT_QUAL);
     ULONG cr = (ULONG)(qual & 0xFu);
@@ -622,20 +816,177 @@ static VOID HvHandleCrAccess(PHV_REGS Regs) {
     }
 }
 
-static VOID HvHandleIo(PHV_REGS Regs) {
-    ULONG64 qual = HvVmRead(VMCS_EXIT_QUAL);
-    ULONG sizeCode = (ULONG)(qual & 0x7u);
-    ULONG size = sizeCode + 1u;
-    /* SDM IO exit qual: bits 2:0 size, bit 3 string, bit 4 direction (1=IN). */
-    int isIn = (int)((qual >> 4) & 1u);
-    int isString = (int)((qual >> 3) & 1u);
-    ULONG port = (ULONG)((qual >> 16) & 0xFFFFu);
-    ULONG lapic = HvLapicId();
+/* ---- RTC (0x70/0x71) ----
+ *
+ * The guest latches an index through 0x70 (bit 7 disables NMI) and reads the
+ * byte through 0x71. Identity bands 0x30-0x3D and 0x62-0x7F answer from the
+ * seed-derived image; every other register passes through to real CMOS RAM
+ * (index forwarded, byte read back) so the clock and equipment bytes stay
+ * genuine. Writes to 0x71 are swallowed: the image is immutable once built,
+ * and the real CMOS keeps its own values. */
+static ULONG HvRtcRead(ULONG Index) {
+    ULONG idx = Index & 0x7Fu;
+    if (idx >= 0x30u && idx <= 0x3Du) return g_HvCmosBytes[idx];
+    if (idx >= 0x62u && idx <= 0x7Fu) return g_HvCmosBytes[idx];
+    /* Pass-through: set the real index, read the real byte. */
+    HvOutb(0x70, (UCHAR)(Index & 0x7Fu));
+    return HvInb(0x71);
+}
+
+static VOID HvHandleRtc(PHV_REGS Regs, int isIn, ULONG lapic) {
+    ULONG port = (ULONG)(HvVmRead(VMCS_EXIT_QUAL) >> 16) & 0xFFFFu;
+    ULONG val = (ULONG)Regs->Rax;
+    if (port == 0x70u) {
+        if (isIn) {
+            HvSetGuestRax(Regs, 1, g_HvRtcIndex[lapic & 0xFFu] & 0x7Fu);
+        } else {
+            g_HvRtcIndex[lapic & 0xFFu] = val & 0xFFu; /* bit 7 = NMI mask */
+        }
+        return;
+    }
+    /* 0x71: data register. */
+    if (isIn) {
+        HvSetGuestRax(Regs, 1, HvRtcRead(g_HvRtcIndex[lapic & 0xFFu]));
+    }
+    /* writes swallowed */
+}
+
+/* ---- legacy ATA (0x1F0-0x1F7 + 0x3F6) ----
+ *
+ * A minimal PIO device model for the primary channel. IDENTIFY (0xEC) serves
+ * the planned SATA entry's image; READ SECTORS / READ MULTIPLE (0x20/0xC4)
+ * serve seed-derived per-LBA data; WRITE SECTORS (0x30) and everything else
+ * (NVMe-era commands, PACKET) leave the model idle so the data ports read
+ * 0xFFFF — the "no device" answer an NVMe-only system would give anyway.
+ * Status: 0x50 idle/ready, 0x58 with DRQ while data is pending. */
+static ULONG HvAtaStatus(ULONG Cmd) {
+    if (Cmd == HV_ATA_CMD_IDENTIFY || Cmd == HV_ATA_CMD_READ ||
+        Cmd == HV_ATA_CMD_READMULT) {
+        return HV_ATA_STATUS_DATA; /* DRDY | DRAT | DRQ */
+    }
+    return HV_ATA_STATUS_READY;
+}
+
+/* Seed-derived sector payload: one splitmix64 stream per (seed, LBA), the
+ * same mixer the CMOS bands use, so sector content is deterministic and
+ * per-LBA distinct without storing 512 bytes per sector. */
+static USHORT HvAtaSectorWord(ULONG64 Seed, ULONG Lba, ULONG Off) {
+    ULONG64 z = HvMix(Seed ^ ((ULONG64)Lba << 20) ^ ((ULONG64)Off << 1));
+    return (USHORT)(z & 0xFFFFu);
+}
+
+static ULONG HvAtaReadData(ULONG lapic) {
+    ULONG cmd = g_HvAtaCmd[lapic & 0xFFu];
+    ULONG off = g_HvAtaOff[lapic & 0xFFu];
+    if (cmd == HV_ATA_CMD_IDENTIFY) {
+        if (!g_HvAtaIdValid) return 0xFFFFu;
+        if (off >= 512u) return 0xFFFFu;
+        return g_HvAtaWords[off >> 1];
+    }
+    if (cmd == HV_ATA_CMD_READ || cmd == HV_ATA_CMD_READMULT) {
+        ULONG lba = g_HvAtaLba[lapic & 0xFFu];
+        /* NVMe-only channel (no IDENTIFY device): the drive answers nothing,
+         * just like the IDENTIFY path — 0xFF, not seed data. */
+        if (!g_HvAtaIdValid) return 0xFFFFu;
+        if (g_HvAtaCapacity && lba >= g_HvAtaCapacity) return 0xFFFFu;
+        if (off >= 512u) return 0xFFFFu;
+        return HvAtaSectorWord(g_HvSeed, lba, off);
+    }
+    return 0xFFFFu;
+}
+
+static VOID HvHandleAta(PHV_REGS Regs, int isIn, int size, ULONG port, ULONG lapic) {
+    ULONG val = (ULONG)Regs->Rax;
+    ULONG *cmd = &g_HvAtaCmd[lapic & 0xFFu];
+
+    if (port == 0x3F6u) {
+        /* Alternate status / control: reads mirror the status register;
+         * writes (nIEN, software reset) are absorbed. */
+        if (isIn) HvSetGuestRax(Regs, size, HvAtaStatus(*cmd));
+        return;
+    }
+    if (port == 0x1F0u) {
+        /* Data register: word accesses only in practice; byte reads return
+         * the low half of the current word. */
+        ULONG w = HvAtaReadData(lapic);
+        if (isIn) {
+            ULONG v = (size == 1) ? (w & 0xFFu) : w;
+            HvSetGuestRax(Regs, size, v);
+        }
+        /* Data writes (WRITE SECTORS payload) are swallowed. */
+        g_HvAtaOff[lapic & 0xFFu] = (g_HvAtaOff[lapic & 0xFFu] + (ULONG)size) & 0x1FFu;
+        return;
+    }
+    if (port == 0x1F1u) {
+        if (isIn) HvSetGuestRax(Regs, size, HV_ATA_ERR_NONE);
+        else g_HvAtaFeat[lapic & 0xFFu] = val & 0xFFu;
+        return;
+    }
+    if (port == 0x1F2u) {
+        if (isIn) HvSetGuestRax(Regs, size, g_HvAtaCount[lapic & 0xFFu] & 0xFFu);
+        else g_HvAtaCount[lapic & 0xFFu] = val & 0xFFu;
+        return;
+    }
+    if (port >= 0x1F3u && port <= 0x1F5u) {
+        ULONG shift = (port - 0x1F3u) * 8;
+        if (isIn) {
+            HvSetGuestRax(Regs, size, (g_HvAtaLba[lapic & 0xFFu] >> shift) & 0xFFu);
+        } else {
+            ULONG lba = g_HvAtaLba[lapic & 0xFFu];
+            ULONG mask = 0xFFu << shift;
+            lba = (lba & ~mask) | ((val << shift) & mask);
+            g_HvAtaLba[lapic & 0xFFu] = lba;
+        }
+        return;
+    }
+    if (port == 0x1F6u) {
+        if (isIn) {
+            HvSetGuestRax(Regs, size, g_HvAtaHead[lapic & 0xFFu] & 0xFFu);
+        } else {
+            g_HvAtaHead[lapic & 0xFFu] = val & 0xFFu;
+        }
+        return;
+    }
+    /* 0x1F7: status (read) / command (write). */
+    if (isIn) {
+        HvSetGuestRax(Regs, size, HvAtaStatus(*cmd));
+        return;
+    }
+    *cmd = val & 0xFFu;
+    g_HvAtaOff[lapic & 0xFFu] = 0; /* any command restarts the buffer */
+    if (*cmd == HV_ATA_CMD_READ || *cmd == HV_ATA_CMD_READMULT) {
+        /* LBA comes from the drive/head register's low nibble + 0x1F3-0x1F5;
+         * re-assemble with the head's LBA bit 24 already in g_HvAtaLba. */
+        ULONG head = g_HvAtaHead[lapic & 0xFFu];
+        ULONG lba = g_HvAtaLba[lapic & 0xFFu];
+        lba = (lba & 0x0FFFFFFFu) | ((head & 0x0Fu) << 24);
+        g_HvAtaLba[lapic & 0xFFu] = lba;
+    }
+}
+
+/* ---- unified I/O dispatch (single-access + string element) ----
+ *
+ * Returns 1 when the port was handled by the shim (config latch, RTC, ATA),
+ * 0 when the caller should fall back to real hardware. String I/O elements
+ * route through the same function so INS/OUTS to a trapped port see exactly
+ * what a single IN/OUT would. */
+static int HvIoDispatch(PHV_REGS Regs, int isIn, ULONG size, ULONG port, ULONG lapic) {
     ULONG latch = g_HvConfigAddr[lapic & 0xFFu];
 
-    if (isString) return;
-    if (size != 1u && size != 2u && size != 4u) return;
+    if (size != 1u && size != 2u && size != 4u) return 0;
 
+    if (port == 0x70u || port == 0x71u) {
+        HvHandleRtc(Regs, isIn, lapic);
+        return 1;
+    }
+    if (port >= 0x1F0u && port <= 0x1F7u) {
+        HvHandleAta(Regs, isIn, size, port, lapic);
+        return 1;
+    }
+    if (port == 0x3F6u) {
+        HvHandleAta(Regs, isIn, size, port, lapic);
+        return 1;
+    }
     if (port == 0xCF8u) {
         if (isIn) {
             ULONG val;
@@ -654,7 +1005,7 @@ static VOID HvHandleIo(PHV_REGS Regs) {
             }
             g_HvConfigAddr[lapic & 0xFFu] = latch;
         }
-        return;
+        return 1;
     }
     if (port >= 0xCFCu && port <= 0xCFFu) {
         ULONG bus = (latch >> 16) & 0xFFu;
@@ -664,7 +1015,7 @@ static VOID HvHandleIo(PHV_REGS Regs) {
         ULONG lane = port & 3u;
         if (!(latch & 0x80000000u)) {
             if (isIn) HvSetGuestRax(Regs, size, 0xFFFFFFFFu);
-            return;
+            return 1;
         }
         if (size > 1 && lane + size > 4) {
             ULONG shift = lane * 8u;
@@ -684,7 +1035,7 @@ static VOID HvHandleIo(PHV_REGS Regs) {
                 HvRawWriteConfigDword(bus, dev, fn, reg, (ULONG)merged);
                 HvRawWriteConfigDword(bus, dev, fn, reg + 4, (ULONG)(merged >> 32));
             }
-            return;
+            return 1;
         }
         if (isIn) {
             ULONG v = HvReadConfigVirtual(bus, dev, fn, reg);
@@ -699,7 +1050,147 @@ static VOID HvHandleIo(PHV_REGS Regs) {
             v = (v & ~(mask << shift)) | ((val & mask) << shift);
             HvRawWriteConfigDword(bus, dev, fn, reg, v);
         }
+        return 1;
     }
+    return 0;
+}
+
+/* ---- string I/O (INSB/INSW/INSD, OUTS*) ----
+ *
+ * A trapped string instruction is emulated element by element: the loop runs
+ * in the exit handler with the guest's architectural state (ES:DI / DS:SI
+ * bases, DF from RFLAGS bit 10, element count = ECX when the qual's REP bit
+ * (bit 5) is set, else 1) driving each access through HvIoDispatch. INS and
+ * OUTS touch no flags and no accumulator (SDM "Flags Affected: None"); only
+ * DI/SI (and ECX when REP) are updated. The handler runs on the shim stack
+ * with the host CR3, so guest memory is reached through a pre-mapped bounce
+ * buffer + MmCopyVirtualMemory (a raw dereference of a guest VA under the
+ * host page tables would fault); an element that cannot be copied aborts the
+ * loop with the partial transfer already applied (documented residual — the
+ * guest's own retry sees a consistent state). ECX=0 transfers nothing
+ * (architectural). */
+
+static ULONG64 HvStringBase(ULONG Which) {
+    /* Which: 0 = ES (INS dest), 1 = DS (OUTS src). */
+    return HvVmRead(Which == 0 ? VMCS_GUEST_ES_BASE : VMCS_GUEST_DS_BASE);
+}
+
+/* Copy Len bytes between a guest VA and the bounce buffer. Returns 1 on
+ * success. PreviousMode = KernelMode so a kernel caller's VA works too. */
+static int HvStringCopy(ULONG64 GuestVa, VOID *Bounce, ULONG Len, int ToGuest) {
+    ULONG64 written = 0;
+    NTSTATUS S;
+    if (ToGuest) {
+        S = MmCopyVirtualMemory(0, (ULONG64)Bounce, 0, GuestVa, Len, KernelMode, &written);
+    } else {
+        S = MmCopyVirtualMemory(0, GuestVa, 0, (ULONG64)Bounce, Len, KernelMode, &written);
+    }
+    return (S == STATUS_SUCCESS && written == (ULONG64)Len) ? 1 : 0;
+}
+
+static VOID HvHandleStringIo(PHV_REGS Regs) {
+    ULONG64 qual = HvVmRead(VMCS_EXIT_QUAL);
+    ULONG sizeCode = (ULONG)(qual & 0x7u);
+    ULONG size = sizeCode + 1u;
+    /* I/O exit qual (SDM; KVM handle_io and FreeBSD vmx.c agree):
+     * bits 2:0 access size, bit 3 direction (1 = IN), bit 4 string,
+     * bit 5 REP prefix, bits 31:16 port. */
+    int isIn = (int)((qual >> 3) & 1u);
+    int rep = (int)((qual >> 5) & 1u);
+    ULONG port = (ULONG)((qual >> 16) & 0xFFFFu);
+    ULONG lapic = HvLapicId();
+    ULONG64 flags = HvVmRead(VMCS_GUEST_RFLAGS);
+    int df = (int)((flags >> 10) & 1u);
+    ULONG count;
+    ULONG64 savedRax = Regs->Rax;
+    ULONG64 base;
+    ULONG64 idx;
+    ULONG i;
+    ULONG j;
+
+    if (size != 1u && size != 2u && size != 4u) return;
+
+    /* REP (qual bit 5) uses ECX as the element count; a plain INS/OUTS
+     * executes exactly one element (FreeBSD inout_str_count). */
+    count = rep ? (ULONG)Regs->Rcx : 1u;
+    if (count == 0) return;
+
+    /* 64-bit guests address through the full RDI/RSI (ES/DS base 0);
+     * 32-bit guests leave the high halves zero, so the full value is
+     * right in both modes. Segment overrides are not decoded (ES:DI /
+     * DS:SI assumed — what the Windows HAL emits). */
+    base = (isIn ? HvStringBase(0) : HvStringBase(1)) & 0xFFFFFFFFFULL;
+    idx = isIn ? Regs->Rdi : Regs->Rsi;
+
+    for (i = 0; i < count; i++) {
+        ULONG64 addr = base + idx;
+        ULONG64 val;
+        if (isIn) {
+            /* INS m8/m16/m32, DX: port value into the element. The dispatch
+             * and raw paths carry it through Rax; the guest's own Rax is
+             * restored after the loop (INS does not touch the accumulator). */
+            if (!HvIoDispatch(Regs, isIn, size, port, lapic)) {
+                ULONG v = (size == 1) ? HvInb((USHORT)port)
+                       : (size == 2) ? (ULONG)HvInw((USHORT)port)
+                                     : HvInl((USHORT)port);
+                Regs->Rax = v;
+            }
+            val = Regs->Rax;
+            for (j = 0; j < size; j++) {
+                g_HvStringBounce[j] = (UCHAR)(val >> (8 * j)); /* little-endian */
+            }
+            if (!HvStringCopy(addr, g_HvStringBounce, size, 1)) break; /* fault: abort */
+        } else {
+            /* OUTS m8/m16/m32, DX: source is DS:SI memory. The dispatch
+             * paths read the element through Rax, so stage it there; the
+             * guest's own Rax is restored after the loop (OUTS does not
+             * touch the accumulator). */
+            if (!HvStringCopy(addr, g_HvStringBounce, size, 0)) break; /* fault: abort */
+            val = (size == 1) ? g_HvStringBounce[0]
+               : (size == 2) ? (ULONG)(USHORT)((g_HvStringBounce[0]) | ((ULONG)g_HvStringBounce[1] << 8))
+               : (ULONG)(ULONG)((g_HvStringBounce[0]) | ((ULONG)g_HvStringBounce[1] << 8) |
+                                ((ULONG)g_HvStringBounce[2] << 16) | ((ULONG)g_HvStringBounce[3] << 24));
+            Regs->Rax = val;
+            if (!HvIoDispatch(Regs, isIn, size, port, lapic)) {
+                if (size == 1) HvOutb((USHORT)port, (UCHAR)val);
+                else if (size == 2) HvOutw((USHORT)port, (USHORT)val);
+                else HvOutl((USHORT)port, (ULONG)val);
+            }
+        }
+        idx = df ? (idx - size) : (idx + size);
+    }
+
+    if (isIn) {
+        Regs->Rdi = idx;
+    } else {
+        Regs->Rsi = idx;
+    }
+    Regs->Rax = savedRax; /* INS/OUTS affect no registers but DI/SI (and ECX when REP) */
+    /* DF preserved: INS/OUTS affect no flags (SDM "Flags Affected: None").
+     * ECX: REP counts down to 0; a plain INS/OUTS leaves ECX untouched. */
+    if (rep) {
+        Regs->Rcx = 0;
+    }
+}
+
+static VOID HvHandleIo(PHV_REGS Regs) {
+    ULONG64 qual = HvVmRead(VMCS_EXIT_QUAL);
+    ULONG sizeCode = (ULONG)(qual & 0x7u);
+    ULONG size = sizeCode + 1u;
+    /* I/O exit qual (SDM; KVM handle_io and FreeBSD vmx.c agree):
+     * bits 2:0 size, bit 3 direction (1 = IN), bit 4 string, bit 5 REP,
+     * bits 31:16 port. */
+    int isIn = (int)((qual >> 3) & 1u);
+    int isString = (int)((qual >> 4) & 1u);
+    ULONG port = (ULONG)((qual >> 16) & 0xFFFFu);
+    ULONG lapic = HvLapicId();
+
+    if (isString) {
+        HvHandleStringIo(Regs);
+        return;
+    }
+    if (size != 1u && size != 2u && size != 4u) return;
+    (VOID)HvIoDispatch(Regs, isIn, size, port, lapic);
 }
 
 ULONG SpoofHvExitHandlerC(PHV_REGS Regs) {
@@ -931,6 +1422,13 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     g_HvOrigCr0[lapic & 0xFFu] = origCr0;
     g_HvOrigCr4[lapic & 0xFFu] = origCr4;
     g_HvConfigAddr[lapic & 0xFFu] = 0;
+    g_HvRtcIndex[lapic & 0xFFu] = 0;
+    g_HvAtaCmd[lapic & 0xFFu] = 0;
+    g_HvAtaCount[lapic & 0xFFu] = 0;
+    g_HvAtaLba[lapic & 0xFFu] = 0;
+    g_HvAtaHead[lapic & 0xFFu] = 0;
+    g_HvAtaOff[lapic & 0xFFu] = 0;
+    g_HvAtaFeat[lapic & 0xFFu] = 0;
 
     HvWriteCr0(cr0);
     HvWriteCr4(cr4);
@@ -974,6 +1472,11 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     if (procCtls & CPU_BASED_ACTIVATE_2ND) {
         if (HvVmWrite(VMCS_SECONDARY_CTLS, secDesired)) goto fail_vmxoff;
     }
+    /* XSAVES/XRSTORS run natively when SECONDARY_ENABLE_XSAVES is set (KVM:
+     * vmx.c:4897, VMX_XSS_EXIT_BITMAP 0) so exit reasons 63/64 never fire;
+     * write the bitmap explicitly (page is HvZero'd at allocation) so a
+     * nonzero value can never leak in from a prior VMCS state. */
+    if (HvVmWrite(VMCS_XSS_EXIT_BITMAP, 0)) goto fail_vmxoff;
     if (procCtls & CPU_BASED_USE_IO_BITMAPS) {
         ULONG64 aPhys = MmGetPhysicalAddress(Slot->IoA).QuadPart & ~0xFFFULL;
         ULONG64 bPhys = MmGetPhysicalAddress(Slot->IoB).QuadPart & ~0xFFFULL;
@@ -1049,7 +1552,9 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     HvVmWrite(VMCS_GUEST_CR3, cr3);
     HvVmWrite(VMCS_GUEST_CR4, cr4);
     HvVmWrite(VMCS_CR0_GUEST_HOST_MASK, 0);
-    HvVmWrite(VMCS_CR4_GUEST_HOST_MASK, 1ULL << 13); /* trap MOV to CR4, hide VMXE */
+    /* Guest reads CR4 bit 13 (VMXE) from the read shadow (VMXE cleared);
+     * no CR-exit control is enabled, so MOVs to CR4 run natively. */
+    HvVmWrite(VMCS_CR4_GUEST_HOST_MASK, 1ULL << 13); /* mask CR4 bit 13 */
     HvVmWrite(VMCS_CR0_READ_SHADOW, origCr0);
     HvVmWrite(VMCS_CR4_READ_SHADOW, origCr4 & ~(1ULL << 13));
     HvVmWrite(VMCS_GUEST_ACTIVITY, 0);
@@ -1126,6 +1631,13 @@ VOID SpoofHvInit(VOID) {
     g_HvPml4 = HvAllocAligned(HV_PAGE_SIZE, &g_HvPml4Raw);
     if (!g_HvPml4) { g_SpoofHvState.Reason = (ULONG)STATUS_INSUFFICIENT_RESOURCES; return; }
     HvZero(g_HvPml4, HV_PAGE_SIZE);
+    /* Bounce buffer for string-I/O element copies (NonPagedPool: always
+     * mapped, so the exit handler can reach it with the host CR3). */
+    g_HvStringBounce = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, 4096u, HV_TAG);
+    if (!g_HvStringBounce) {
+        g_SpoofHvState.Reason = (ULONG)STATUS_INSUFFICIENT_RESOURCES;
+        return;
+    }
     phys.QuadPart = (LONGLONG)cr3Phys;
     mapped = (PUCHAR)MmMapIoSpace(phys, HV_PAGE_SIZE, MmCached);
     if (!mapped) { g_SpoofHvState.Reason = (ULONG)STATUS_INSUFFICIENT_RESOURCES; return; }
@@ -1160,6 +1672,16 @@ VOID SpoofHvInit(VOID) {
             for (p = 0xCFCu; p <= 0xCFFu; p++) {
                 S->IoA[p >> 3] |= (UCHAR)(1u << (p & 7u));
             }
+            /* RTC CMOS index/data. */
+            for (p = 0x70u; p <= 0x71u; p++) {
+                S->IoA[p >> 3] |= (UCHAR)(1u << (p & 7u));
+            }
+            /* Legacy-ATA primary channel: data + command/block registers and
+             * the alternate status/control register. */
+            for (p = 0x1F0u; p <= 0x1F7u; p++) {
+                S->IoA[p >> 3] |= (UCHAR)(1u << (p & 7u));
+            }
+            S->IoA[0x3F6u >> 3] |= (UCHAR)(1u << (0x3F6u & 7u));
         }
         g_HvSlotCount = i + 1;
     }
@@ -1217,6 +1739,8 @@ VOID SpoofHvUninit(VOID) {
         if (S->RawStack) ExFreePoolWithTag(S->RawStack, HV_TAG);
     }
     if (g_HvPml4Raw) ExFreePoolWithTag(g_HvPml4Raw, HV_TAG);
+    if (g_HvStringBounce) ExFreePoolWithTag(g_HvStringBounce, HV_TAG);
+    g_HvStringBounce = 0;
     HvZero(&g_HvSlots[0], sizeof(g_HvSlots));
     g_HvSlotCount = 0;
     g_HvCpuCount = 0;
@@ -1225,6 +1749,7 @@ VOID SpoofHvUninit(VOID) {
 }
 
 /* ---- plan loaders / config service ---- */
+
 
 NTSTATUS SpoofHvLoadCpuidPlan(const UCHAR *Data, ULONG Length) {
     ULONG count, i;
@@ -1283,11 +1808,53 @@ NTSTATUS SpoofHvLoadGpuPlan(const UCHAR *Data, ULONG Length) {
     version = (ULONG)Data[4] | ((ULONG)Data[5] << 8) | ((ULONG)Data[6] << 16) | ((ULONG)Data[7] << 24);
     if (version != 1u) return STATUS_INVALID_PARAMETER;
     count = (ULONG)Data[8] | ((ULONG)Data[9] << 8) | ((ULONG)Data[10] << 16) | ((ULONG)Data[11] << 24);
-    g_HvGpuEdidBlocks = count;
+    /* The shim consumes the header and tail only — the EDID block bytes are
+     * the registry applier's business. Validate the wire length so a
+     * truncated section cannot masquerade as complete (cap first so the
+     * multiply cannot overflow on garbage). */
+    if (count > SPOOF_GPU_MAX_BLOCKS) count = SPOOF_GPU_MAX_BLOCKS;
+    if (Length < 28u + count * 260u) return STATUS_INVALID_PARAMETER;
     /* tail at 12: SubSysVid(2) SubSysDid(2) RealVid(2) RealDid(2) LUID(8) */
     g_HvGpuRealVid = (USHORT)((ULONG)Data[16] | ((ULONG)Data[17] << 8));
     g_HvGpuRealDid = (USHORT)((ULONG)Data[18] | ((ULONG)Data[19] << 8));
     HvPublishPlan();
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS SpoofHvLoadStoragePlan(const UCHAR *Data, ULONG Length) {
+    ULONG count, ver, i;
+    const UCHAR *sata = 0;
+    if (!Data || Length < 12) return STATUS_INVALID_PARAMETER;
+    if (Data[0] != 'S' || Data[1] != 'P' || Data[2] != 'S' || Data[3] != 'T')
+        return STATUS_INVALID_PARAMETER;
+    ver = (ULONG)Data[4] | ((ULONG)Data[5] << 8) | ((ULONG)Data[6] << 16) | ((ULONG)Data[7] << 24);
+    if (ver != 2u) return STATUS_INVALID_PARAMETER;
+    count = (ULONG)Data[8] | ((ULONG)Data[9] << 8) | ((ULONG)Data[10] << 16) | ((ULONG)Data[11] << 24);
+    if (count > SPOOF_MAX_STORAGE_ENTRIES) count = SPOOF_MAX_STORAGE_ENTRIES;
+    if (Length < 12u + count * (ULONG)sizeof(SPOOF_STORAGE_ENTRY)) return STATUS_INVALID_PARAMETER;
+
+    /* Seed: FNV-1a over every entry's new serial/firmware/model strings —
+     * the same identity the storage stack publishes, so the RTC/ATA surfaces
+     * agree with it without a second source of truth. */
+    g_HvSeed = 0xCBF29CE484222325ULL; /* FNV-1a 64-bit offset basis */
+    for (i = 0; i < count; i++) {
+        const UCHAR *e = Data + 12u + i * (ULONG)sizeof(SPOOF_STORAGE_ENTRY);
+        g_HvSeed = HvSeedBytes(g_HvSeed, (const char *)(e + 128)); /* NewModel */
+        g_HvSeed = HvSeedBytes(g_HvSeed, (const char *)(e + 160)); /* NewFirmware */
+        g_HvSeed = HvSeedBytes(g_HvSeed, (const char *)(e + 176)); /* NewSerial */
+        /* First SATA entry (NewBusType == 11) feeds the ATA device model. */
+        if (!sata && e[232] == 11u) sata = e;
+    }
+    HvCmosBuildBands();
+    if (sata) {
+        HvAtaBuildImage(sata);
+    } else {
+        /* NVMe-only (or no plan): the legacy channel has no device; the
+         * model answers 0xFFFF like an empty port. */
+        g_HvAtaIdValid = 0;
+        g_HvAtaCapacity = 0;
+        HvZero(g_HvAtaWords, sizeof(g_HvAtaWords));
+    }
     return STATUS_SUCCESS;
 }
 
@@ -1296,9 +1863,13 @@ VOID SpoofHvClearPlans(VOID) {
     g_HvPciRawCount = 0;
     g_HvGpuRealVid = 0;
     g_HvGpuRealDid = 0;
-    g_HvGpuEdidBlocks = 0;
     g_HvPlan = 0;
     g_HvResolvedGpuBus = 0xFFFFFFFFu;
+    g_HvSeed = 0;
+    g_HvAtaIdValid = 0;
+    g_HvAtaCapacity = 0;
+    HvZero(g_HvAtaWords, sizeof(g_HvAtaWords));
+    HvZero(g_HvCmosBytes, sizeof(g_HvCmosBytes));
     g_SpoofHvState.CpuIdCount = 0;
     g_SpoofHvState.PciCount = 0;
 }

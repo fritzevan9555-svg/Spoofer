@@ -313,6 +313,77 @@ func TestBuildNVReadLayout(t *testing.T) {
 	}
 }
 
+func TestBuildNVIncrementLayout(t *testing.T) {
+	cmd := BuildNVIncrement(RhOwner, 0x01402000)
+	// header 10 + authHandle 4 + nvIndex 4 = 18; a counter carries no data
+	// parameter at all (NV_Increment is pure +1).
+	if len(cmd) != 18 {
+		t.Fatalf("len %d, want 18", len(cmd))
+	}
+	if got := binary.BigEndian.Uint16(cmd[0:2]); got != stNoSessions {
+		t.Fatalf("tag %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[2:6]); got != uint32(len(cmd)) {
+		t.Fatalf("size field %d != actual %d", got, len(cmd))
+	}
+	if got := binary.BigEndian.Uint32(cmd[6:10]); got != ccNVIncrement {
+		t.Fatalf("code %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[10:14]); got != RhOwner {
+		t.Fatalf("auth handle %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[14:18]); got != 0x01402000 {
+		t.Fatalf("nv index %#x", got)
+	}
+	// Auth variant: +13-byte authorization area = 31.
+	cmd2 := BuildNVIncrementAuth(RhOwner, 0x01402000)
+	if len(cmd2) != 31 {
+		t.Fatalf("auth len %d, want 31", len(cmd2))
+	}
+	if got := binary.BigEndian.Uint16(cmd2[0:2]); got != stSessions {
+		t.Fatalf("auth tag %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd2[18:22]); got != 9 {
+		t.Fatalf("auth area size %d, want 9 (session entries only)", got)
+	}
+}
+
+func TestBuildNVExtendLayout(t *testing.T) {
+	data := []byte{1, 2, 3}
+	cmd := BuildNVExtend(RhOwner, 0x01401000, data)
+	// header 10 + authHandle 4 + nvIndex 4 + TPM2B (2+3) = 23; unlike
+	// NV_Write there is no offset parameter.
+	if len(cmd) != 23 {
+		t.Fatalf("len %d, want 23", len(cmd))
+	}
+	if got := binary.BigEndian.Uint16(cmd[0:2]); got != stNoSessions {
+		t.Fatalf("tag %#x", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[6:10]); got != ccNVExtend {
+		t.Fatalf("code %#x", got)
+	}
+	if got := binary.BigEndian.Uint16(cmd[18:20]); got != 3 {
+		t.Fatalf("data size %d", got)
+	}
+	if string(cmd[20:23]) != string(data) {
+		t.Fatal("data mismatch")
+	}
+	// Auth variant: 36 bytes, auth area between handles and the TPM2B.
+	cmd2 := BuildNVExtendAuth(RhOwner, 0x01401000, data)
+	if len(cmd2) != 36 {
+		t.Fatalf("auth len %d, want 36", len(cmd2))
+	}
+	if got := binary.BigEndian.Uint32(cmd2[18:22]); got != 9 {
+		t.Fatalf("auth area size %d, want 9 (session entries only)", got)
+	}
+	if got := binary.BigEndian.Uint16(cmd2[31:33]); got != 3 {
+		t.Fatalf("data size after auth area %d", got)
+	}
+	if string(cmd2[33:36]) != string(data) {
+		t.Fatal("data mismatch after auth area")
+	}
+}
+
 func TestFirmwareVersion(t *testing.T) {
 	// 7.85.4352.0: v1 = (7<<16)|85, v2 = (4352<<16)|0.
 	props := []TaggedProperty{
@@ -398,9 +469,10 @@ func TestBuildReadPublic(t *testing.T) {
 
 func TestBuildPCRReadLayout(t *testing.T) {
 	cmd := BuildPCRRead(7)
-	// header 10 + selection: count 4 + alg 2 + size 2 + 1 byte = 9 -> 19
-	if len(cmd) != 19 || binary.BigEndian.Uint32(cmd[2:6]) != 19 {
-		t.Fatalf("len=%d size=%d, want 19", len(cmd), binary.BigEndian.Uint32(cmd[2:6]))
+	// header 10 + TPML_PCR_SELECTION: count 4 + alg 2 + sizeofSelect 1
+	// (a UINT8 fixed at TPM2_PCR_SELECT_MAX) + 3-byte bitmap = 20.
+	if len(cmd) != 20 || binary.BigEndian.Uint32(cmd[2:6]) != 20 {
+		t.Fatalf("len=%d size=%d, want 20", len(cmd), binary.BigEndian.Uint32(cmd[2:6]))
 	}
 	if got := binary.BigEndian.Uint32(cmd[10:14]); got != 1 {
 		t.Fatalf("selection count %d, want 1", got)
@@ -408,12 +480,18 @@ func TestBuildPCRReadLayout(t *testing.T) {
 	if got := binary.BigEndian.Uint16(cmd[14:16]); got != AlgSHA256 {
 		t.Fatalf("alg %#x, want SHA-256", got)
 	}
-	if cmd[18] != 0x80 {
-		t.Fatalf("pcr 7 mask byte %#x, want 0x80", cmd[18])
+	if cmd[16] != 3 {
+		t.Fatalf("sizeofSelect %#x, want 3 (TPM2_PCR_SELECT_MAX)", cmd[16])
 	}
-	// PCR 0 mask is 0x01, PCR 8 needs a second mask byte.
-	if cmd8 := BuildPCRRead(8); len(cmd8) != 20 || cmd8[19] != 0x01 || cmd8[18] != 0x00 {
-		t.Fatalf("pcr 8 layout %v", cmd8)
+	if cmd[17] != 0x80 || cmd[18] != 0x00 || cmd[19] != 0x00 {
+		t.Fatalf("pcr 7 bitmap %v, want 80 00 00", cmd[17:20])
+	}
+	// PCR 8 sets the second bitmap byte; PCR 0 the first.
+	if cmd8 := BuildPCRRead(8); cmd8[17] != 0x00 || cmd8[18] != 0x01 || cmd8[19] != 0x00 {
+		t.Fatalf("pcr 8 bitmap %v", cmd8[17:20])
+	}
+	if cmd0 := BuildPCRRead(0); cmd0[17] != 0x01 {
+		t.Fatalf("pcr 0 bitmap %v", cmd0[17:20])
 	}
 }
 
@@ -422,15 +500,29 @@ func TestBuildPCRExtendLayout(t *testing.T) {
 	for i := range digest {
 		digest[i] = byte(i)
 	}
-	cmd := BuildPCRExtend(0, digest)
-	if len(cmd) != 10+9+2+32 {
-		t.Fatalf("len=%d, want 53", len(cmd))
+	cmd := BuildPCRExtend(7, digest)
+	// TPM2_PCR_Extend: header 10 + TPMI_DH_PCR (the PCR index itself as a
+	// u32 handle) 4 + TPML_DIGEST count 4 + TPM2B (2+32) = 52.
+	if len(cmd) != 10+4+4+2+32 {
+		t.Fatalf("len=%d, want 52", len(cmd))
 	}
-	if got := binary.BigEndian.Uint16(cmd[19:21]); got != 32 {
+	if got := binary.BigEndian.Uint32(cmd[6:10]); got != ccPCRExtend {
+		t.Fatalf("code %#x, want TPM_CC_PCR_Extend", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[10:14]); got != 7 {
+		t.Fatalf("pcr handle %d, want 7", got)
+	}
+	if got := binary.BigEndian.Uint32(cmd[14:18]); got != 1 {
+		t.Fatalf("digest count %d, want 1", got)
+	}
+	if got := binary.BigEndian.Uint16(cmd[18:20]); got != 32 {
 		t.Fatalf("digest size %d, want 32", got)
 	}
+	if string(cmd[20:52]) != string(digest) {
+		t.Fatal("digest bytes mismatch")
+	}
 	if binary.BigEndian.Uint32(cmd[2:6]) != uint32(len(cmd)) {
-		t.Fatalf("size field mismatch")
+		t.Fatal("size field mismatch")
 	}
 }
 
@@ -439,17 +531,26 @@ func TestParsePCRRead(t *testing.T) {
 	for i := range digest {
 		digest[i] = 0xAB
 	}
+	// Conforming response: TPML_PCR_SELECTION (count, alg, sizeofSelect u8,
+	// 3-byte bitmap) + TPML_DIGEST_VALUES.
 	var body []byte
 	body = binary.BigEndian.AppendUint32(body, 1) // selection count
 	body = binary.BigEndian.AppendUint16(body, AlgSHA256)
-	body = binary.BigEndian.AppendUint16(body, 1) // size
-	body = append(body, 0x01)
+	body = append(body, 3)                        // sizeofSelect (u8, fixed)
+	body = append(body, 0x80, 0x00, 0x00)         // PCR 7 bitmap
 	body = binary.BigEndian.AppendUint32(body, 1) // digest count
 	body = binary.BigEndian.AppendUint16(body, 32)
 	body = append(body, digest...)
 	got, err := ParsePCRRead(body)
 	if err != nil || len(got) != 32 || got[0] != 0xAB {
 		t.Fatalf("got %v err=%v", got, err)
+	}
+	// Truncated selection errors instead of misparsing.
+	if _, err := ParsePCRRead(body[:6]); err == nil {
+		t.Fatal("truncated selection should error")
+	}
+	if _, err := ParsePCRRead([]byte{0, 0, 0, 0}); err == nil {
+		t.Fatal("empty selection should error")
 	}
 }
 

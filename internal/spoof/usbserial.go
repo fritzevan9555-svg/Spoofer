@@ -121,25 +121,33 @@ func ParseUSBSpoof(data []byte) ([]UsbSerialOverride, error) {
 }
 
 // planUSBSerialSpoof derives the serial substitutions from a real/spoofed
-// report pair. Pure: real devices are joined with profile entries by VID/PID;
-// a substitution is emitted only when both sides carry the same IDs and the
-// serials differ. Generated instance-path tails (containing '&', e.g.
-// "5&26A2E0B&0&4") are skipped — they are not string-descriptor content.
-// Returns nil when nothing is spoofable.
+// report pair. Pure. The profile replaces the USB list wholesale and the
+// registry rewrites DriverDesc per instance position, so pairing works the
+// same way: a real device first joins with a profile entry by VID/PID; a
+// device the join cannot pair takes the serial of the first profile entry
+// no earlier join claimed. A substitution is emitted only when both sides
+// carry usable serials that differ. Generated instance-path tails
+// (containing '&', e.g. "5&26A2E0B&0&4") are skipped — they are not
+// string-descriptor content — and so are devices whose VID/PID cannot be
+// parsed (the wire format reports the pair). Profile entries with no real
+// counterpart are not emitted; real devices beyond the profile's list (or
+// beyond the 16-entry wire cap) keep their real serials — a documented
+// limit. Returns nil when nothing is spoofable.
 func planUSBSerialSpoof(real, spoofed *model.Report) []UsbSerialOverride {
 	if real == nil || spoofed == nil || len(real.USB) == 0 {
 		return nil
 	}
 	type key struct{ vid, pid uint16 }
-	byID := map[key]model.USBDevice{}
-	for _, u := range spoofed.USB {
+	byID := map[key]int{} // VID/PID -> profile index (last entry wins)
+	for i, u := range spoofed.USB {
 		vid, ok1 := parseHexU16(u.VendorID)
 		pid, ok2 := parseHexU16(u.ProductID)
 		if !ok1 || !ok2 {
 			continue
 		}
-		byID[key{vid, pid}] = u
+		byID[key{vid, pid}] = i
 	}
+	claimed := make([]bool, len(spoofed.USB))
 	var out []UsbSerialOverride
 	for _, u := range real.USB {
 		orig := strings.TrimSpace(u.Serial)
@@ -151,14 +159,27 @@ func planUSBSerialSpoof(real, spoofed *model.Report) []UsbSerialOverride {
 		if !ok1 || !ok2 {
 			continue
 		}
-		s, ok := byID[key{vid, pid}]
-		if !ok {
-			continue
+		idx := -1
+		if ci, hit := byID[key{vid, pid}]; hit {
+			idx = ci
+		} else {
+			// Positional fallback: the first profile entry no earlier
+			// join claimed.
+			for j := range spoofed.USB {
+				if !claimed[j] {
+					idx = j
+					break
+				}
+			}
 		}
-		newSerial := strings.TrimSpace(s.Serial)
+		if idx < 0 {
+			continue // profile exhausted: the device keeps its real serial
+		}
+		newSerial := strings.TrimSpace(spoofed.USB[idx].Serial)
 		if newSerial == "" || newSerial == orig || len([]rune(newSerial)) > usbSerialMaxRunes {
 			continue
 		}
+		claimed[idx] = true
 		out = append(out, UsbSerialOverride{
 			Vid:     vid,
 			Pid:     pid,

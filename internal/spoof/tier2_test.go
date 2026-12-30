@@ -3,6 +3,7 @@ package spoof
 import (
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"testing"
 
 	"github.com/fritzevan9555-svg/msfirmware/internal/model"
@@ -330,16 +331,56 @@ func TestPlanUSBSerialSpoofJoinsByVIDPID(t *testing.T) {
 	if ov[0].Vid != 0x046D || ov[0].Pid != 0xC534 || ov[0].Orig != "REAL123" || ov[0].New != "SPOOFED123" {
 		t.Errorf("entry = %+v", ov[0])
 	}
-	// No match on the spoofed side -> nothing.
-	ov = planUSBSerialSpoof(real, &model.Report{USB: []model.USBDevice{
-		{VendorID: "1111", ProductID: "2222", Serial: "X"},
-	}})
-	if len(ov) != 0 {
-		t.Errorf("unmatched VID/PID should produce nothing, got %d", len(ov))
-	}
 	// Empty real list -> nil.
 	if planUSBSerialSpoof(&model.Report{}, spoofed) != nil {
 		t.Error("empty real USB list should produce nil")
+	}
+}
+
+// TestPlanUSBSerialSpoofPositionalFallback covers the gap a strict VID/PID
+// join leaves open: the profile replaces the USB list wholesale (profile.go)
+// and the registry rewrites DriverDesc per instance position, so a real
+// device the join cannot pair must still get a spoofed serial — the first
+// profile entry no earlier join claimed.
+func TestPlanUSBSerialSpoofPositionalFallback(t *testing.T) {
+	real := &model.Report{USB: []model.USBDevice{
+		{VendorID: "046D", ProductID: "C534", Serial: "REAL123"}, // joins below
+		{VendorID: "1A2B", ProductID: "3C4D", Serial: "ORPHAN1"}, // unmatched
+		{VendorID: "5E6F", ProductID: "7A8B", Serial: "ORPHAN2"}, // unmatched
+	}}
+	spoofed := &model.Report{USB: []model.USBDevice{
+		{VendorID: "046D", ProductID: "C534", Serial: "SPOOFED123"},
+		{VendorID: "AAAA", ProductID: "BBBB", Serial: "FALLBACK-A"},
+		{VendorID: "CCCC", ProductID: "DDDD", Serial: "FALLBACK-B"},
+	}}
+	ov := planUSBSerialSpoof(real, spoofed)
+	if len(ov) != 3 {
+		t.Fatalf("override count = %d, want 3 (join + two fallbacks)", len(ov))
+	}
+	if ov[0].New != "SPOOFED123" {
+		t.Errorf("join entry = %+v", ov[0])
+	}
+	// ORPHAN1 joins nothing, so it takes the first entry the join did not
+	// claim (FALLBACK-A); ORPHAN2 takes the next (FALLBACK-B). Entries are
+	// never claimed twice.
+	if ov[1].Orig != "ORPHAN1" || ov[1].New != "FALLBACK-A" || ov[1].Vid != 0x1A2B || ov[1].Pid != 0x3C4D {
+		t.Errorf("first fallback = %+v", ov[1])
+	}
+	if ov[2].Orig != "ORPHAN2" || ov[2].New != "FALLBACK-B" || ov[2].Vid != 0x5E6F || ov[2].Pid != 0x7A8B {
+		t.Errorf("second fallback = %+v", ov[2])
+	}
+
+	// Profile exhausted: extra real devices keep their real serials.
+	real2 := &model.Report{USB: []model.USBDevice{
+		{VendorID: "046D", ProductID: "C534", Serial: "REAL123"},
+		{VendorID: "1A2B", ProductID: "3C4D", Serial: "ORPHAN1"},
+	}}
+	spoofed2 := &model.Report{USB: []model.USBDevice{
+		{VendorID: "046D", ProductID: "C534", Serial: "SPOOFED123"},
+	}}
+	ov2 := planUSBSerialSpoof(real2, spoofed2)
+	if len(ov2) != 1 || ov2[0].New != "SPOOFED123" {
+		t.Fatalf("exhausted profile = %+v", ov2)
 	}
 }
 
@@ -425,5 +466,111 @@ func TestPlanGPUIdentitySpoofSubsystemAndEDID(t *testing.T) {
 	// Identical reports + no EDID change -> nil.
 	if planGPUIdentitySpoof(real, real, nil) != nil {
 		t.Error("identical reports should produce nil")
+	}
+}
+
+func TestPlanCPUIDSpoofSMTWidth(t *testing.T) {
+	real := &model.Report{CPU: model.CPU{ThreadsPerCore: 1, CoresPerSocket: 8, LogicalProcessors: 8}}
+	spoofed := &model.Report{CPU: model.CPU{ThreadsPerCore: 2, CoresPerSocket: 16, LogicalProcessors: 32}}
+	leaves := planCPUIDSpoof(real, spoofed)
+	var sub0, sub1 *CpuIdLeafOverride
+	for i := range leaves {
+		if leaves[i].Leaf != 0xB {
+			continue
+		}
+		switch leaves[i].Subleaf {
+		case 0:
+			sub0 = &leaves[i]
+		case 1:
+			sub1 = &leaves[i]
+		}
+	}
+	if sub0 == nil || sub0.RegMask != cpuIdRegEbx || sub0.Ebx != 2 {
+		t.Errorf("0xB subleaf 0 (threads per core) = %+v", sub0)
+	}
+	if sub1 == nil || sub1.RegMask != cpuIdRegEbx || sub1.Ebx != 16 {
+		t.Errorf("0xB subleaf 1 (cores per socket) = %+v", sub1)
+	}
+	// Same SMT width -> no 0xB leaves.
+	for _, l := range planCPUIDSpoof(real, real) {
+		if l.Leaf == 0xB {
+			t.Errorf("unchanged 0xB subleaf %d", l.Subleaf)
+		}
+	}
+}
+
+// cacheSubleafSize applies the guest's leaf-4 size formula to an override.
+func cacheSubleafSize(l CpuIdLeafOverride) uint64 {
+	line := uint64((l.Ebx & 0xFFF) + 1)
+	part := uint64(((l.Ebx >> 12) & 0x3FF) + 1)
+	ways := uint64(((l.Ebx >> 22) & 0x3FF) + 1)
+	return line * part * ways * (uint64(l.Ecx) + 1)
+}
+
+func TestPlanCPUIDSpoofCacheLeaves(t *testing.T) {
+	real := &model.Report{CPU: model.CPU{
+		LogicalProcessors: 16, CoresPerSocket: 8, ThreadsPerCore: 2,
+		L2CacheKB: 512, L3CacheKB: 32768, // Windows reports carry no L1/line
+	}}
+	spoofed := &model.Report{CPU: model.CPU{
+		LogicalProcessors: 32, CoresPerSocket: 16, ThreadsPerCore: 2,
+		L1CacheKB: 1024, L2CacheKB: 2048, L3CacheKB: 256000, CacheLineBytes: 64,
+	}}
+	leaves := planCPUIDSpoof(real, spoofed)
+	byKey := map[string]CpuIdLeafOverride{}
+	for _, l := range leaves {
+		if l.Leaf == 0x4 || l.Leaf == 0x8000001D {
+			byKey[fmt.Sprintf("%X/%d", l.Leaf, l.Subleaf)] = l
+		}
+	}
+	for _, leaf := range []uint32{0x4, 0x8000001D} {
+		p := fmt.Sprintf("%X/", leaf)
+		l1d, ok := byKey[p+"0"]
+		if !ok || l1d.Eax&0x1F != 1 || (l1d.Eax>>5)&0x7 != 1 {
+			t.Fatalf("leaf %#x L1 data subleaf = %+v", leaf, l1d)
+		}
+		l1i, ok := byKey[p+"1"]
+		if !ok || l1i.Eax&0x1F != 2 || (l1i.Eax>>5)&0x7 != 1 {
+			t.Fatalf("leaf %#x L1 instruction subleaf = %+v", leaf, l1i)
+		}
+		l2, ok := byKey[p+"2"]
+		if !ok || (l2.Eax>>5)&0x7 != 2 {
+			t.Fatalf("leaf %#x L2 subleaf = %+v", leaf, l2)
+		}
+		l3, ok := byKey[p+"3"]
+		if !ok || l3.Eax&0x1F != 3 || (l3.Eax>>5)&0x7 != 3 {
+			t.Fatalf("leaf %#x L3 subleaf = %+v", leaf, l3)
+		}
+		// Sizes reproduce the profile figures exactly: L1 = per-core
+		// (1024KB / 16 cores = 64KB), L2/L3 = level totals.
+		if got := cacheSubleafSize(l1d); got != 64*1024 {
+			t.Errorf("leaf %#x L1 size %d", leaf, got)
+		}
+		if got := cacheSubleafSize(l1i); got != 64*1024 {
+			t.Errorf("leaf %#x L1i size %d", leaf, got)
+		}
+		if got := cacheSubleafSize(l2); got != 2048*1024 {
+			t.Errorf("leaf %#x L2 size %d", leaf, got)
+		}
+		if got := cacheSubleafSize(l3); got != 256000*1024 {
+			t.Errorf("leaf %#x L3 size %d", leaf, got)
+		}
+		// Sharing fields: L1 per-core (0/0), L2/L3 whole socket.
+		if l1d.Eax&(0xFFF<<14) != 0 || l1d.Eax&(0x3F<<26) != 0 {
+			t.Errorf("leaf %#x L1 sharing fields = %#08x", leaf, l1d.Eax)
+		}
+		if l3.Eax&(0xFFF<<14) != 31<<14 || l3.Eax&(0x3F<<26) != 15<<26 {
+			t.Errorf("leaf %#x L3 sharing fields = %#08x", leaf, l3.Eax)
+		}
+		// 0x8000001D mirrors 0x4 subleaf-for-subleaf.
+		if byKey[p+"0"].Eax != byKey["4/0"].Eax || byKey[p+"3"].Ecx != byKey["4/3"].Ecx {
+			t.Errorf("leaf %#x does not mirror leaf 4", leaf)
+		}
+	}
+	// Identical reports -> no cache leaves (auto profile).
+	for _, l := range planCPUIDSpoof(real, real) {
+		if l.Leaf == 0x4 || l.Leaf == 0x8000001D {
+			t.Errorf("unchanged cache leaf %X/%d", l.Leaf, l.Subleaf)
+		}
 	}
 }

@@ -1,6 +1,9 @@
 package spoof
 
 import (
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
 	"sort"
@@ -14,9 +17,11 @@ import (
 //
 // The spoof targets the NV indices whose content is machine-fingerprintable
 // (OEM/vendor provisioning blobs, EK certificates with embedded serials,
-// platform strings) while leaving counters, bit fields, PCR-backed extend
-// indices and anything policy-protected untouched: those either have no
-// content to change or cannot be rewritten without the policy hash.
+// platform strings) and the two special index types whose values fingerprint
+// too: counter indices (NV_Increment shifts their absolute value) and extend
+// indices (NV_Extend mixes in a fresh digest). Bit fields, PIN counters and
+// anything policy-protected stay untouched: those either have no content to
+// change or cannot be rewritten without the policy hash.
 //
 // Candidate indices are the standard PC Client ranges a Windows fleet
 // actually sees:
@@ -49,9 +54,11 @@ const NVScanStep = 0x1000
 // — real firmware uses a handful.
 const NVScanLimit = 0x400000
 
-// spoofableNV reports whether an NV index's public attributes make it safe
-// and meaningful to rewrite. Rules (all must hold):
-//   - NT type is ORDINARY (counters/bits/extend/PIN have no general payload)
+// spoofableNV reports whether an ORDINARY NV index's public attributes make
+// it safe and meaningful to rewrite. Counter and extend indices are gated
+// separately (planOneCounterNV / planOneExtendNV); bits and PIN indices have
+// no payload at all. Rules (all must hold):
+//   - NT type is ORDINARY
 //   - no authPolicy bytes (a policy hash would need re-derivation, and the
 //     TPM would reject writes that don't satisfy it)
 //   - WRITTEN is set (an index that was never written has nothing to restore)
@@ -154,9 +161,19 @@ type TPMNVPlan struct {
 	Skipped map[string]int
 }
 
+// Rewrite kinds recorded on TPMNVRewrite / TPMNVRewriteRecord. The empty
+// kind is an ordinary payload rewrite applied with NV_Write; state files
+// written before kinds existed decode as ordinary.
+const (
+	nvKindCounter = "counter"
+	nvKindExtend  = "extend"
+)
+
 // TPMNVRewrite is one decided NV index rewrite.
 type TPMNVRewrite struct {
 	Index     uint32
+	Kind      string // "" = ordinary; nvKindCounter / nvKindExtend
+	NameAlg   uint16 // extend indices only: the bank H(value) uses
 	OrigLen   int
 	OrigBytes []byte // for restore
 	NewBytes  []byte
@@ -167,6 +184,8 @@ type TPMNVRewrite struct {
 // hex-encoded strings, matching the other blob records in State.
 type TPMNVRewriteRecord struct {
 	Index   uint32 `json:"index"`
+	Kind    string `json:"kind,omitempty"`
+	NameAlg uint16 `json:"nameAlg,omitempty"`
 	OrigHex string `json:"origHex"`
 	NewHex  string `json:"newHex"`
 }
@@ -233,6 +252,17 @@ func planOneNV(idx uint32, probe func(handle uint32) (tpm.NVPublic, bool),
 	if !ok {
 		return
 	}
+	// Special index types get their own gates: a counter has no payload to
+	// rewrite (NV_Increment is the only sensible change) and an extend index
+	// holds a digest, not text.
+	switch (pub.Attributes >> tpm.NvNTShift) & 0xF {
+	case tpm.NtCounter:
+		planOneCounterNV(idx, pub, readData, plan)
+		return
+	case tpm.NtExtend:
+		planOneExtendNV(idx, pub, readData, rng, plan)
+		return
+	}
 	if !spoofableNV(pub) {
 		plan.Skipped["not-spoofable-attributes"]++
 		return
@@ -259,12 +289,148 @@ func planOneNV(idx uint32, probe func(handle uint32) (tpm.NVPublic, bool),
 	})
 }
 
+// planOneCounterNV decides one NtCounter index: read its 8-byte big-endian
+// value and plan an NV_Increment. A counter's absolute value is itself a
+// fingerprint; shifting it by one keeps the index usable (Windows reads
+// counters for timing/entropy) while breaking the exact value. Restore is
+// best-effort: NV_Increment is one-way, so restore attempts NV_Write with
+// the original bytes and warns when firmware rejects it.
+func planOneCounterNV(idx uint32, pub tpm.NVPublic,
+	readData func(handle uint32, size int) ([]byte, bool), plan *TPMNVPlan) {
+	if pub.PolicyLen != 0 {
+		plan.Skipped["counter-policy"]++
+		return
+	}
+	if pub.DataSize != 8 {
+		plan.Skipped["counter-size"]++
+		return
+	}
+	data, ok := readData(idx, 8)
+	if !ok || len(data) != 8 {
+		plan.Skipped["counter-read-failed"]++
+		return
+	}
+	plan.Rewrites = append(plan.Rewrites, TPMNVRewrite{
+		Index:     idx,
+		Kind:      nvKindCounter,
+		OrigLen:   8,
+		OrigBytes: data,
+		NewBytes:  counterIncrement(data),
+	})
+}
+
+// planOneExtendNV decides one NtExtend index: read the current digest and
+// plan an NV_Extend with a fresh digest drawn from the plan RNG (deterministic
+// per machine, like the ordinary rewrites). The mixed result is
+// H(current || digest) — one-way, like a PCR; the concatenation order matches
+// TPM_CC_PCR_Extend (see microsoft/ms-tpm-20-ref's NV_Extend.c).
+func planOneExtendNV(idx uint32, pub tpm.NVPublic,
+	readData func(handle uint32, size int) ([]byte, bool),
+	rng *rand.Rand, plan *TPMNVPlan) {
+	if pub.PolicyLen != 0 {
+		plan.Skipped["extend-policy"]++
+		return
+	}
+	digestLen, ok := extendDigestLen(pub.NameAlg)
+	if !ok || int(pub.DataSize) != digestLen {
+		plan.Skipped["extend-alg"]++
+		return
+	}
+	data, ok2 := readData(idx, digestLen)
+	if !ok2 || len(data) != digestLen {
+		plan.Skipped["extend-read-failed"]++
+		return
+	}
+	plan.Rewrites = append(plan.Rewrites, TPMNVRewrite{
+		Index:     idx,
+		Kind:      nvKindExtend,
+		NameAlg:   pub.NameAlg,
+		OrigLen:   digestLen,
+		OrigBytes: data,
+		NewBytes:  randomBytes(rng, digestLen),
+	})
+}
+
+// extendDigestLen maps an index's name algorithm to its digest width. Only
+// SHA-1 and SHA-256 are supported (the banks Windows fleets actually use).
+func extendDigestLen(nameAlg uint16) (int, bool) {
+	switch nameAlg {
+	case tpm.AlgSHA1:
+		return 20, true
+	case tpm.AlgSHA256:
+		return 32, true
+	default:
+		return 0, false
+	}
+}
+
+// counterIncrement returns the value an NV_Increment would produce: the
+// current 8-byte big-endian counter plus one, wrapping at 2^64.
+func counterIncrement(cur []byte) []byte {
+	out := make([]byte, 8)
+	copy(out, cur)
+	var v uint64
+	for i := 0; i < 8; i++ {
+		v = v<<8 | uint64(out[i])
+	}
+	v++
+	for i := 7; i >= 0; i-- {
+		out[i] = byte(v)
+		v >>= 8
+	}
+	return out
+}
+
+// randomBytes draws n deterministic bytes from the plan RNG.
+func randomBytes(rng *rand.Rand, n int) []byte {
+	out := make([]byte, 0, n)
+	for len(out) < n {
+		var b [8]byte
+		binary.BigEndian.PutUint64(b[:], rng.Uint64())
+		out = append(out, b[:]...)
+	}
+	return out[:n]
+}
+
+// extendDigest computes what NV_Extend leaves in an index: the name-bank
+// hash of (original value || extended digest). The concatenation order
+// matches TPM_CC_PCR_Extend (confirmed against microsoft/ms-tpm-20-ref's
+// NV_Extend.c). Banks other than SHA-1 and SHA-256 yield nil — the planner
+// never creates them, but hand-edited state could carry one.
+func extendDigest(nameAlg uint16, orig, digest []byte) []byte {
+	joined := make([]byte, 0, len(orig)+len(digest))
+	joined = append(joined, orig...)
+	joined = append(joined, digest...)
+	switch nameAlg {
+	case tpm.AlgSHA256:
+		sum := sha256.Sum256(joined)
+		return sum[:]
+	case tpm.AlgSHA1:
+		sum := sha1.Sum(joined)
+		return sum[:]
+	default:
+		return nil
+	}
+}
+
 // DescribeTPMNV renders the plan for dry-run output.
 func DescribeTPMNV(plan TPMNVPlan) []string {
 	var lines []string
 	for _, r := range plan.Rewrites {
-		lines = append(lines, fmt.Sprintf("  TPM NV 0x%08X: %d bytes rewritten (original kept for restore)",
-			r.Index, r.OrigLen))
+		if r.Kind == "" {
+			lines = append(lines, fmt.Sprintf("  TPM NV 0x%08X: %d bytes rewritten (original kept for restore)",
+				r.Index, r.OrigLen))
+			continue
+		}
+		label := "rewritten"
+		switch r.Kind {
+		case nvKindCounter:
+			label = "counter incremented"
+		case nvKindExtend:
+			label = "extended with a fresh digest"
+		}
+		lines = append(lines, fmt.Sprintf("  TPM NV 0x%08X: %s (%d bytes, original kept for restore)",
+			r.Index, label, r.OrigLen))
 	}
 	if len(plan.Skipped) > 0 {
 		lines = append(lines, fmt.Sprintf("  TPM NV: %d indices probed but skipped (%v)",

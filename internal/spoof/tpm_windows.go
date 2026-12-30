@@ -223,6 +223,96 @@ func (s *tpmSession) write(handle uint32, data []byte) (bool, error) {
 	return false, lastErr
 }
 
+// nvExtend mixes a digest into one extend index (NV_Extend). The index's
+// value afterwards is H(current || digest) under its name bank — one-way,
+// like a PCR; the order matches TPM_CC_PCR_Extend (see
+// microsoft/ms-tpm-20-ref's NV_Extend.c).
+func (s *tpmSession) nvExtend(handle uint32, digest []byte) (bool, error) {
+	var lastErr error
+	for _, auth := range authHandles(handle) {
+		for _, build := range []func(uint32, uint32, []byte) []byte{
+			tpm.BuildNVExtend,
+			tpm.BuildNVExtendAuth,
+		} {
+			cmd := build(auth, handle, digest)
+			resp, err := s.client.Submit(cmd)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			code, _, _, herr := tpm.ParseHeader(resp)
+			if herr != nil {
+				lastErr = herr
+				continue
+			}
+			if code == tpm.RcInitialize {
+				if e := s.client.EnsureStarted(); e != nil {
+					return false, e
+				}
+				resp, err = s.client.Submit(cmd)
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				code, _, _, herr = tpm.ParseHeader(resp)
+				if herr != nil {
+					lastErr = herr
+					continue
+				}
+			}
+			if code == tpm.RcSuccess {
+				return true, nil
+			}
+			lastErr = &tpm.Error{Code: code, Msg: fmt.Sprintf("NV 0x%08X extend", handle)}
+		}
+	}
+	return false, lastErr
+}
+
+// nvIncrement shifts one counter index by one (NV_Increment is a pure +1:
+// no data parameter). The caller verifies by reading the new value back.
+func (s *tpmSession) nvIncrement(handle uint32) (bool, error) {
+	var lastErr error
+	for _, auth := range authHandles(handle) {
+		for _, build := range []func(uint32, uint32) []byte{
+			tpm.BuildNVIncrement,
+			tpm.BuildNVIncrementAuth,
+		} {
+			cmd := build(auth, handle)
+			resp, err := s.client.Submit(cmd)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			code, _, _, herr := tpm.ParseHeader(resp)
+			if herr != nil {
+				lastErr = herr
+				continue
+			}
+			if code == tpm.RcInitialize {
+				if e := s.client.EnsureStarted(); e != nil {
+					return false, e
+				}
+				resp, err = s.client.Submit(cmd)
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				code, _, _, herr = tpm.ParseHeader(resp)
+				if herr != nil {
+					lastErr = herr
+					continue
+				}
+			}
+			if code == tpm.RcSuccess {
+				return true, nil
+			}
+			lastErr = &tpm.Error{Code: code, Msg: fmt.Sprintf("NV 0x%08X increment", handle)}
+		}
+	}
+	return false, lastErr
+}
+
 // ekUnique reads the endorsement key's public unique buffer via
 // TPM2_ReadPublic(RH_ENDORSEMENT). The EK itself is immutable without a
 // platform hierarchy reset, so this records the real key; the PCR extends
@@ -271,8 +361,19 @@ func (s *tpmSession) pcrExtend(index uint32, digest []byte) bool {
 	return herr == nil && code == tpm.RcSuccess
 }
 
-// tpmPCRIndexes are the firmware/SecureBoot measurement PCRs Vanguard reads.
-var tpmPCRIndexes = []uint32{0, 2, 4, 7}
+// tpmPCRIndexes are the PCRs the shim extends: the whole 0..22 range, so no
+// reader — Vanguard included — finds a PCR still holding the OEM's boot-time
+// values. 0/2/4/7 are the SecureBoot/boot-chain PCRs Windows itself checks;
+// the rest carry boot events and dynamic-APC state that fingerprint just as
+// clearly. PCR 23 keeps its boot value: nothing in the Windows boot path
+// measures it.
+var tpmPCRIndexes = func() []uint32 {
+	out := make([]uint32, 0, 23)
+	for i := uint32(0); i <= 22; i++ {
+		out = append(out, i)
+	}
+	return out
+}()
 
 // tpmPCRSeed derives the extend digest seed from the machine GUID.
 func tpmPCRSeed(r *model.Report) uint64 {
@@ -296,9 +397,10 @@ func tpmPCRDigest(seed uint64, index uint32) []byte {
 	return sum[:]
 }
 
-// applyTPMIdentity records the EK public key and extends PCRs 0/2/4/7 with
-// deterministic random digests. Extending is irreversible; restore re-extends
-// with the original digest (it cannot un-extend) and says so.
+// applyTPMIdentity records the EK public key and extends every PCR in
+// tpmPCRIndexes (0..22) with deterministic random digests. Extending is
+// irreversible; restore re-extends with the original digest (it cannot
+// un-extend) and says so.
 func applyTPMIdentity(r *model.Report, st *State) ([]Change, []string) {
 	var changes []Change
 	var warnings []string
@@ -469,19 +571,39 @@ func applyTPMNVSpoof(r *model.Report, st *State) ([]Change, []string) {
 		return changes, warnings
 	}
 	for _, rec := range plan.Rewrites {
-		ok, werr := s.write(rec.Index, rec.NewBytes)
+		var ok bool
+		var werr error
+		switch rec.Kind {
+		case nvKindCounter:
+			ok, werr = s.nvIncrement(rec.Index)
+		case nvKindExtend:
+			ok, werr = s.nvExtend(rec.Index, rec.NewBytes)
+		default:
+			ok, werr = s.write(rec.Index, rec.NewBytes)
+		}
 		if werr != nil {
 			warnings = append(warnings, fmt.Sprintf("TPM NV 0x%08X: %v", rec.Index, werr))
 			continue
 		}
 		if !ok {
-			warnings = append(warnings, fmt.Sprintf("TPM NV 0x%08X: write rejected by every auth form", rec.Index))
+			warnings = append(warnings, fmt.Sprintf("TPM NV 0x%08X: operation rejected by every auth form", rec.Index))
 			continue
 		}
-		back, okRead := s.read(rec.Index, len(rec.NewBytes))
-		if !okRead || string(back) != string(rec.NewBytes) {
-			warnings = append(warnings, fmt.Sprintf("TPM NV 0x%08X: read-back mismatch after write", rec.Index))
-			continue
+		// Read-back: ordinary and counter indices store the planned bytes
+		// exactly; an extend index stores H(original || digest), which
+		// verifyTPMNVSpoof recomputes from the stored name algorithm, so
+		// here only the width is checked.
+		if rec.Kind == nvKindExtend {
+			if back, okRead := s.read(rec.Index, rec.OrigLen); !okRead || len(back) != rec.OrigLen {
+				warnings = append(warnings, fmt.Sprintf("TPM NV 0x%08X: read-back mismatch after extend", rec.Index))
+				continue
+			}
+		} else {
+			back, okRead := s.read(rec.Index, len(rec.NewBytes))
+			if !okRead || string(back) != string(rec.NewBytes) {
+				warnings = append(warnings, fmt.Sprintf("TPM NV 0x%08X: read-back mismatch after write", rec.Index))
+				continue
+			}
 		}
 		changes = append(changes, Change{
 			Target: "tpmnv",
@@ -491,6 +613,8 @@ func applyTPMNVSpoof(r *model.Report, st *State) ([]Change, []string) {
 		})
 		st.TPMNVSpoofed = append(st.TPMNVSpoofed, TPMNVRewriteRecord{
 			Index:   rec.Index,
+			Kind:    rec.Kind,
+			NameAlg: rec.NameAlg,
 			OrigHex: hex.EncodeToString(rec.OrigBytes),
 			NewHex:  hex.EncodeToString(rec.NewBytes),
 		})
@@ -530,7 +654,12 @@ func dryRunTPMNV(r *model.Report) ([]Change, []string) {
 	return changes, warnings
 }
 
-// restoreTPMNVSpoof writes the backed-up original bytes back to their indices.
+// restoreTPMNVSpoof writes the backed-up original bytes back to their
+// indices. Counter and extend restores are best-effort: NV_Increment and
+// NV_Extend are one-way, so the original value is only recoverable when
+// firmware accepts a plain NV_Write on a counter (counter) or when the
+// original digest is mixed back in (extend — the index ends at
+// H(current || original), never the original itself). Both cases warn.
 func restoreTPMNVSpoof(st *State) ([]Change, []string) {
 	var changes []Change
 	var warnings []string
@@ -548,26 +677,51 @@ func restoreTPMNVSpoof(st *State) ([]Change, []string) {
 			warnings = append(warnings, fmt.Sprintf("TPM NV 0x%08X: bad stored hex", rec.Index))
 			continue
 		}
-		ok, werr := s.write(rec.Index, orig)
+		var ok bool
+		var werr error
+		oneWay := false
+		switch rec.Kind {
+		case nvKindCounter:
+			// NV_Increment is one-way; the only route back is NV_Write.
+			ok, werr = s.write(rec.Index, orig)
+		case nvKindExtend:
+			// Re-extend with the original digest (one-way, like a PCR).
+			ok, werr = s.nvExtend(rec.Index, orig)
+			oneWay = true
+		default:
+			ok, werr = s.write(rec.Index, orig)
+		}
 		if werr != nil {
 			warnings = append(warnings, fmt.Sprintf("TPM NV 0x%08X restore: %v", rec.Index, werr))
 			continue
 		}
 		if !ok {
-			warnings = append(warnings, fmt.Sprintf("TPM NV 0x%08X restore: write rejected", rec.Index))
+			detail := "operation rejected by every auth form"
+			if rec.Kind == nvKindCounter {
+				detail = "NV_Write rejected (counter restore needs it; NV_Increment is one-way)"
+			}
+			warnings = append(warnings, fmt.Sprintf("TPM NV 0x%08X restore: %s", rec.Index, detail))
 			continue
+		}
+		newText := "(restored)"
+		if oneWay {
+			newText = "(re-extended)"
+			warnings = append(warnings, fmt.Sprintf(
+				"TPM NV 0x%08X restore: extend is one-way — re-extended with the original digest, value is H(current || digest)", rec.Index))
 		}
 		changes = append(changes, Change{
 			Target: "tpmnv",
 			Key:    fmt.Sprintf("0x%08X", rec.Index),
-			New:    "(restored)",
+			New:    newText,
 		})
 	}
 	return changes, warnings
 }
 
 // verifyTPMNVSpoof reads every recorded index back and compares with the
-// spoofed bytes the apply persisted.
+// spoofed bytes the apply persisted. Extend indices store H(original ||
+// digest) under their name bank, which is recomputed here (ms-tpm-20-ref's
+// NV_Extend.c confirms the concatenation order).
 func verifyTPMNVSpoof(st *State) ([]VerifyItem, []string) {
 	var items []VerifyItem
 	var warnings []string
@@ -585,11 +739,23 @@ func verifyTPMNVSpoof(st *State) ([]VerifyItem, []string) {
 			Expected: rec.NewHex,
 		}
 		want, derr := hex.DecodeString(rec.NewHex)
-		if derr != nil {
+		orig, oerr := hex.DecodeString(rec.OrigHex)
+		if derr != nil || (rec.Kind == nvKindExtend && oerr != nil) {
 			item.Status = "mismatch"
 			item.Detail = "bad stored hex"
 			items = append(items, item)
 			continue
+		}
+		if rec.Kind == nvKindExtend {
+			mixed := extendDigest(rec.NameAlg, orig, want)
+			if mixed == nil {
+				item.Status = "skipped"
+				item.Detail = "unsupported name algorithm"
+				items = append(items, item)
+				continue
+			}
+			want = mixed
+			item.Expected = hex.EncodeToString(want)
 		}
 		got, ok := s.read(rec.Index, len(want))
 		switch {

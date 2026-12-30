@@ -15,19 +15,20 @@ import (
 //
 //   - the GPU's PCI subsystem vendor/device IDs (config 0x2C/0x2E), which
 //     DXGI's DXGI_ADAPTER_DESC reports as SubSysId and which OEM cards bake
-//     into the board's VBIOS;
-//   - the monitor EDID the miniport reads over the DDC cable at boot, which
-//     carries the manufacturer code, product code, and serial that
-//     WmiMonitorID / Enum\DISPLAY derive their identity from. The userland
-//     EDID rewrite covers the registry copy; this section covers the cable;
+//     into the board's VBIOS. The SCFG config-register plan patches them;
+//     this section's tail carries the real GPU VID/DID so the driver can
+//     resolve wildcard SCFG entries to the exact GPU function instead of
+//     guessing from the PCI class code;
+//   - the monitor EDID (manufacturer code, product code, serial) that
+//     WmiMonitorID / Device Manager derive their identity from. The applier
+//     rewrites the registry copy under Enum\DISPLAY\...\Device Parameters\EDID
+//     in place; the DDC cable read itself is GPU MMIO and is not intercepted
+//     (README "Limits" residual), and the Enum\DISPLAY key paths keep the
+//     real manufacturer/product codes. The blocks ride this section's wire
+//     so state and verify can confirm the registry rewrite stayed applied;
 //   - the adapter LUID, which dxgkrnl assigns per boot from the (already
 //     spoofed) device instance path — no separate patch needed, but it is
 //     recorded here so verify can confirm the assignment stayed stable.
-//
-// The display filter intercepts the miniport's EDID reads and EDID-over-cable
-// queries and substitutes the planned blocks (content-matched, like every
-// other filter here); the PCI subsystem patch rides the config-space service
-// alongside the GPU's vendor/device header.
 const (
 	gpuPlanMagic   = "SGPU"
 	gpuPlanVersion = 1
@@ -36,13 +37,13 @@ const (
 	gpuEdidMaxBlocks = 4
 	// gpuEdidBlockLen is the base EDID block length (128 bytes).
 	gpuEdidBlockLen = 128
-	// gpuTailSize: SubSysVid(2) + SubSysDid(2) + reserved(4) + LuidLow(4) + LuidHigh(4).
+	// gpuTailSize: SubSysVid(2) + SubSysDid(2) + RealVid(2) + RealDid(2) + LuidLow(4) + LuidHigh(4).
 	gpuTailSize = 16
 )
 
-// GpuEdidBlock is one monitor EDID base block the display filter should
-// substitute for a cable read. Old/New are full 128-byte blocks; both carry
-// valid EDID checksums.
+// GpuEdidBlock is one monitor EDID base block of the registry rewrite: Old
+// is the block the device reports, New the substituted one. Old/New are full
+// 128-byte blocks; both carry valid EDID checksums.
 type GpuEdidBlock struct {
 	AdapterIndex uint32 `json:"adapterIndex"`
 	OldHex       string `json:"oldHex"`
@@ -54,8 +55,8 @@ type GpuEdidBlock struct {
 // restore clears the driver-side plan.
 type GpuIdentitySpoofRecord struct {
 	// RealVid/RealDid are the real GPU vendor/device IDs (from the real
-	// report). They ride the SGPU tail's reserved DWORD so the driver can
-	// resolve wildcard SCFG entries to the exact GPU function instead of
+	// report). They ride the SGPU tail's RealVid/RealDid fields so the driver
+	// can resolve wildcard SCFG entries to the exact GPU function instead of
 	// guessing from PCI class code.
 	RealVid uint16 `json:"realVid,omitempty"`
 	RealDid uint16 `json:"realDid,omitempty"`
@@ -69,7 +70,9 @@ type GpuIdentitySpoofRecord struct {
 	// follows the identity rather than being patched directly.
 	AdapterLuidLow  uint32 `json:"adapterLuidLow,omitempty"`
 	AdapterLuidHigh uint32 `json:"adapterLuidHigh,omitempty"`
-	// EdidBlocks are the cable-side EDID substitutions.
+	// EdidBlocks are the registry-side EDID substitutions (Old/New 128-byte
+	// base blocks per monitor); the driver counts them, the applier rewrites
+	// the registry copies, verify re-reads them.
 	EdidBlocks []GpuEdidBlock `json:"edidBlocks,omitempty"`
 }
 
@@ -182,7 +185,7 @@ func planGPUIdentitySpoof(real, spoofed *model.Report, edidInputs []EDIDInput) *
 	}
 
 	// EDID blocks: same sort-by-path/position mapping as planEDIDSpoof, so
-	// the cable substitution and the registry rewrite always agree.
+	// this section's record and the registry rewrite always agree.
 	if len(edidInputs) > 0 {
 		sorted := append([]EDIDInput(nil), edidInputs...)
 		sort.Slice(sorted, func(i, j int) bool { return sorted[i].KeyPath < sorted[j].KeyPath })

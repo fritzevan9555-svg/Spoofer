@@ -15,8 +15,10 @@
  *     signature: Hyper-V / KVM / VMware all skip VMXON).
  *   - Any setup failure disables the shim and leaves Windows running natively;
  *     the STATUS IOCTL reports the reason.
- *   - Only CPUID exits are intercepted. Interrupts, MSRs, I/O, and CR access
- *     are not exiting-enabled, so they run natively at full speed.
+ *   - CPUID exits, PCI config I/O (0xCF8/0xCFC-0xCFF), RTC CMOS I/O
+ *     (0x70/0x71), legacy-ATA PIO I/O (0x1F0-0x1F7/0x3F6) and CR4 access
+ *     (to hide VMXE) exit into the shim. Interrupts and MSR access are not
+ *     exiting-enabled, so they run natively at full speed.
  *   - Plans are immutable structs swapped by pointer (the storageflt pattern):
  *     a VMEXIT reader may observe an older plan mid-swap but never a freed one.
  */
@@ -27,8 +29,10 @@
 
 /* CPUID leaf override — wire format mirrors SCPD in internal/spoof/cpuid.go:
  * "SCPD" + u32 version + u32 count, then 32-byte entries
- * (leaf, subleaf, regMask, reserved, EAX, EBX, ECX, EDX). */
-#define SPOOF_CPUID_MAX_ENTRIES 16
+ * (leaf, subleaf, regMask, reserved, EAX, EBX, ECX, EDX). The cap matches
+ * cpuIdMaxEntries in cpuid.go (24): vendor + brand + topology + SMT + clocks
+ * + signature + the 8 cache subleaves the planner can emit at once. */
+#define SPOOF_CPUID_MAX_ENTRIES 24
 #define SPOOF_CPUID_REG_EAX 0x1u
 #define SPOOF_CPUID_REG_EBX 0x2u
 #define SPOOF_CPUID_REG_ECX 0x4u
@@ -59,6 +63,12 @@ typedef struct _SPOOF_CPUID_LEAF {
 #define SPOOF_PCI_CFG_REVISION   0x08u /* low byte = revision */
 #define SPOOF_PCI_CFG_SUBSYS_VID 0x2Cu /* subsystem vendor */
 #define SPOOF_PCI_CFG_SUBSYS_DID 0x2Eu /* subsystem device */
+
+/* SGPU section cap: how many EDID blocks the wire can carry (the Go writer
+ * caps at gpuEdidMaxBlocks in internal/spoof/gpuident.go). Both C halves use
+ * it to validate the SGPU wire length; the block bytes themselves are the
+ * registry applier's business, never consumed in the driver. */
+#define SPOOF_GPU_MAX_BLOCKS 4
 
 typedef struct _SPOOF_PCI_OVERRIDE {
     ULONG Addr;
@@ -102,6 +112,10 @@ VOID SpoofHvUninit(VOID);
 NTSTATUS SpoofHvLoadCpuidPlan(const UCHAR *Data, ULONG Length);
 NTSTATUS SpoofHvLoadPciPlan(const UCHAR *Data, ULONG Length);
 NTSTATUS SpoofHvLoadGpuPlan(const UCHAR *Data, ULONG Length);
+/* SPST storage identity for the shim's hardware-direct I/O surfaces (RTC
+ * seed + legacy-ATA IDENTIFY/sector model). Wire format is the same SPST
+ * section storageflt.c parses; the shim keeps its own copy. */
+NTSTATUS SpoofHvLoadStoragePlan(const UCHAR *Data, ULONG Length);
 VOID SpoofHvClearPlans(VOID);
 /* Apply the resolved config overrides to live config space (GPU header). */
 NTSTATUS SpoofHvApplyPciPlan(VOID);
