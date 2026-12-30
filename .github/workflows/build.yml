@@ -219,12 +219,16 @@ jobs:
           if ($startVal -ne 0) { throw "$dname Start registry value after apply: $startVal (want 0 = Boot)" }
           Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$dname" -Name Start -Value 3
           Write-Host "Start after demand switch: $((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$dname" -Name Start).Start)"
-          & sc.exe qc $dname
-          Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$dname" | Format-List Type,Start,Tag,Group,ErrorControl,ImagePath,DisplayName
+          & reg.exe query "HKLM\SYSTEM\CurrentControlSet\Services\$dname" /v ImagePath
           & sc.exe start $dname
-          Write-Host "sc start exit: $LASTEXITCODE"
+          Write-Host "sc start exit 1: $LASTEXITCODE"
+          & sc.exe query $dname
+          & sc.exe start $dname
+          Write-Host "sc start exit 2: $LASTEXITCODE"
           & sc.exe query $dname
           Get-AuthenticodeSignature "$env:SystemRoot\System32\drivers\$dname.sys" | Format-List Status,StatusMessage
+          Get-FileHash "$env:SystemRoot\System32\drivers\$dname.sys" -Algorithm SHA256
+          Get-FileHash internal/spoof/embed/drv.sys -Algorithm SHA256
           # The STATUS IOCTL then reports real trap flags. Under Hyper-V the
           # shim correctly skips VMXON (hv=false); bare metal shows
           # msr/cr/rdtsc/ept=true.
