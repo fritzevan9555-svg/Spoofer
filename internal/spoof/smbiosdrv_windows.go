@@ -110,6 +110,7 @@ const (
 	serviceQueryStatus     = 0x00000004
 	serviceStart           = 0x00000010
 	serviceStop            = 0x00000020
+	serviceDelete          = 0x00010000
 	serviceControlStop     = 0x00000001
 	serviceStopped         = 0x00000001
 	serviceStartPending    = 0x00000002
@@ -131,6 +132,7 @@ var (
 	procControlService     = advapi32.NewProc("ControlService")
 	procQueryServiceStatus = advapi32.NewProc("QueryServiceStatusEx")
 	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
+	procDeleteService      = advapi32.NewProc("DeleteService")
 	// kernel32 is the same lazy DLL backend_windows.go uses for CreateFileW.
 	procDeviceIoControl = kernel32.NewProc("DeviceIoControl")
 	procMoveFileEx      = kernel32.NewProc("MoveFileExW")
@@ -722,14 +724,39 @@ func serviceState(svc syscall.Handle) (uint32, error) {
 // stop is best-effort, and a locked image is scheduled for deletion on the
 // next reboot (MoveFileEx DELAY_UNTIL_REBOOT). The service key and UpperFilters
 // entry are removed immediately, so the next boot starts without it.
+// deleteServiceNamed removes the service registration via DeleteService.
+// Registry DeleteKey alone fails while SCM holds the key for a running
+// service; DeleteService marks it for removal and unregisters it.
+func deleteServiceNamed(name string) error {
+	scm, err := openSCM()
+	if err != nil {
+		return err
+	}
+	defer procCloseServiceHandle.Call(uintptr(scm))
+	svc, err := openServiceNamed(scm, name, serviceDelete)
+	if err != nil {
+		var errno syscall.Errno
+		if errors.As(err, &errno) && errno == 1060 { // ERROR_SERVICE_DOES_NOT_EXIST
+			return nil
+		}
+		return err
+	}
+	defer procCloseServiceHandle.Call(uintptr(svc))
+	if r1, _, err1 := procDeleteService.Call(uintptr(svc)); r1 == 0 {
+		return fmt.Errorf("DeleteService(%s): %w", name, err1)
+	}
+	return nil
+}
+
 func uninstallDriverService() error {
 	_ = stopDriverService()
 	deleteDriverPlanValue()
+	_ = deleteServiceNamed(driverSvcName)
 
 	// Delete the service key itself (registry.DeleteKey removes the named
 	// subkey under the receiver; the key has no subkeys of its own).
 	pk, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services`,
-		registry.QUERY_VALUE|registry.SET_VALUE)
+		registry.QUERY_VALUE|registry.SET_VALUE|registry.DELETE)
 	if err == nil {
 		if err := registry.DeleteKey(pk, driverSvcName); err != nil && err != registry.ErrNotExist {
 			pk.Close()
