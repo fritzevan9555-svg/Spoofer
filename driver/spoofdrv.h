@@ -64,6 +64,9 @@ VOID SpoofClearUsbPlan(VOID);
 ULONG SpoofUsbPlanCount(VOID);
 VOID SpoofLoadGpuPlan(const UCHAR *Data, ULONG Length);
 VOID SpoofClearGpuPlan(VOID);
+VOID SpoofLoadMonitorPlan(const UCHAR *Data, ULONG Length);
+VOID SpoofClearMonitorPlan(VOID);
+VOID SpoofMonitorRewrite(PIRP_X64 Irp);
 ULONG SpoofGpuPlanCount(VOID);
 
 /* spoofdrv.c exports */

@@ -869,6 +869,7 @@ static NTSTATUS QueryIdComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Irp, P
     if ((LONG)Irp->IoStatus.Status >= 0 && Irp->IoStatus.Information != 0) {
         PDEVICE_OBJECT_X64 Fdo = (PDEVICE_OBJECT_X64)Context;
         if (Fdo) RewriteQueryId(Fdo, Irp);
+        SpoofMonitorRewrite(Irp);
     }
     return STATUS_SUCCESS;
 }

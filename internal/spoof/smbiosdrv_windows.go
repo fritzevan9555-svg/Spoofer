@@ -1053,7 +1053,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	// GPU identity (subsystem IDs + cable EDID). All pure planners; the GPU
 	// section also needs the enumerated EDID registry values, which is why
 	// this lives in the Windows file.
-	var cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan []byte
+	var cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan, monPlan []byte
 	var cpuIDRec *CpuIdSpoofRecord
 	var pciRec *PciConfigSpoofRecord
 	var usbRec *UsbSerialSpoofRecord
@@ -1071,6 +1071,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 			usbPlan = USBSerialSpoofFor(usbs)
 			usbRec = &UsbSerialSpoofRecord{Overrides: usbs}
 		}
+		monPlan = MonitorPlanFor(enumerateEDIDValues(), spoofed.Displays)
 		if g := planGPUIdentitySpoof(real, spoofed, enumerateEDIDValues()); g != nil {
 			gpuPlan = GPUIdentitySpoofFor(g)
 			gpuRec = g
@@ -1249,7 +1250,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	if len(storageEntries) > 0 {
 		storageBlob = EncodeStoragePlan(storageEntries)
 	}
-	plain := BuildDriverData(smbiosBlob, storageBlob, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan)
+	plain := BuildDriverData(smbiosBlob, storageBlob, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan, monPlan)
 	stored := ObfuscateDriverData(plain)
 
 	// Persist the boot plan first: an APPLY failure still leaves a plan the

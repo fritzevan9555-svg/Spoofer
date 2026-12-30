@@ -62,9 +62,11 @@ TAG4=$((RANDOM * 65536 + RANDOM))
   -Wall -Wextra -O2 -mno-sse -mno-sse2 -mno-mmx -fno-stack-protector -D HV_TAG=0x${TAG4}u
 "$ZIG" cc -target x86_64-windows-gnu -c driver/acpi.c -o out/acpi.obj \
   -Wall -Wextra -O2 -D SPOOF_ACPI_TAG=0x${TAG4}u
+"$ZIG" cc -target x86_64-windows-gnu -c driver/monitorflt.c -o out/monitorflt.obj \
+  -Wall -Wextra -O2 -D SPOOF_MON_TAG=0x${TAG4}u
 
 "$ZIG" cc -target x86_64-windows-gnu -shared -nostdlib \
-  '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/storageflt.obj out/hypervisor.obj out/acpi.obj out/ntoskrnl.dll -o out/msfirmware.sys
+  '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/storageflt.obj out/hypervisor.obj out/acpi.obj out/monitorflt.obj out/ntoskrnl.dll -o out/msfirmware.sys
 
 "$GO" run ./cmd/fiximport -in out/msfirmware.sys -rename ntoskrnl.dll=ntoskrnl.exe -rename msfirmware.sys=drv0000000.sys -zerobuildtime -stripdebug
 

@@ -71,6 +71,7 @@
 #define SPOOF_SECTION_GPU     7u
 #define SPOOF_SECTION_ACPI    8u
 #define SPOOF_SECTION_MSDM    9u
+#define SPOOF_SECTION_MONITOR 10u
 
 #define SPOOF_CPU_PLAN_MAGIC0 'S'
 #define SPOOF_CPU_PLAN_MAGIC1 'C'
@@ -587,6 +588,7 @@ static NTSTATUS ApplyUnifiedPlan(PSPOOF_SMBIOS_EXTENSION Ext, UCHAR *Data, ULONG
     SpoofHvClearPlans();
     SpoofClearUsbPlan();
     SpoofClearGpuPlan();
+    SpoofClearMonitorPlan();
     SpoofClearAcpiPlan();
     g_CpuPlan = 0;
     g_CpuPlanLen = 0;
@@ -640,6 +642,9 @@ static NTSTATUS ApplyUnifiedPlan(PSPOOF_SMBIOS_EXTENSION Ext, UCHAR *Data, ULONG
             break;
         case SPOOF_SECTION_MSDM:
             if (slen > 0) SpoofLoadMsdmPlan(sec, slen);
+            break;
+        case SPOOF_SECTION_MONITOR:
+            if (slen > 0) SpoofLoadMonitorPlan(sec, slen);
             break;
         default:
             break;
