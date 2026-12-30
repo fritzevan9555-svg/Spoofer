@@ -213,7 +213,9 @@ jobs:
           # Load the signed driver on demand (no reboot): the STATUS IOCTL
           # then reports real trap flags. Under Hyper-V the shim correctly
           # skips VMXON (hv=false); bare metal shows msr/cr/rdtsc/ept=true.
-          & sc.exe start $dname | Out-Null
+          & sc.exe start $dname
+          Write-Host "sc start exit: $LASTEXITCODE"
+          & sc.exe query $dname
           Invoke-Exe -Label status -ArgList @("status")
           $statusLine = Get-Content out/status.out | Select-String 'Driver \(live\)'
           if ($statusLine) { Write-Host "STATUS live: $statusLine" } else { Write-Warning "no live STATUS line (driver not loaded?)" }
