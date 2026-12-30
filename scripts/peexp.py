@@ -27,5 +27,5 @@ imports = sys.argv[2].split(',')
 missing = [s for s in imports if s not in names]
 print('ntoskrnl exports:', len(names))
 print('MISSING:', missing)
-for prefix in ('Interlocked', 'MmGetSystemAddress', 'chkstk'):
+for prefix in ('Interlocked', 'MmGetSystemAddress', 'chkstk', 'MmGet', 'KeInterlocked', 'ExInterlocked'):
     print(prefix + '*:', sorted(n for n in names if n.startswith(prefix)))

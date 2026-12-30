@@ -148,6 +148,7 @@ jobs:
           python scripts/pecheck.py out/msfirmware.sys
           python scripts/peimp.py out/msfirmware.sys
           python scripts/peexp.py "$env:SystemRoot\System32\ntoskrnl.exe" "DbgPrintEx,ExAllocatePoolWithTag,ExFreePoolWithTag,InterlockedIncrement,IoAllocateMdl,IoAttachDeviceToDeviceStack,IoCallDriver,IoCompleteRequest,IoCreateDevice,IoCreateSymbolicLink,IoDeleteDevice,IoDeleteSymbolicLink,IoDetachDevice,IoFreeMdl,KeQueryActiveProcessorCountEx,KeRevertToUserAffinityThreadEx,KeSetSystemAffinityThreadEx,MmCopyVirtualMemory,MmGetPhysicalAddress,MmGetSystemAddressForMdlSafe,MmMapIoSpace,MmMapIoSpaceEx,MmProbeAndLockPages,MmUnlockPages,MmUnmapIoSpace,PoCallDriver,PoStartNextPowerIrp,PsLoadedModuleList,RtlInitUnicodeString,ZwClose,ZwOpenKey,ZwQueryValueKey,ZwSetValueKey,___chkstk_ms,memcpy,memset,strlen"
+          python scripts/peexp.py "$env:SystemRoot\System32\hal.dll" "InterlockedIncrement"
           # The exe embeds internal/spoof/embed/msfirmware.sys. Overwrite it
           # with the image just built so the end-to-end run below exercises the
           # same bytes the loader validated; a committed embed that drifted
