@@ -156,6 +156,18 @@ jobs:
             Write-Host "::warning::committed embed differs from the freshly built driver - rerun scripts/builddrv.sh and commit"
           }
           Copy-Item -Force out/msfirmware.sys $committed
+          # Sign the production image too (DSE rejects unsigned .sys on
+          # sc start); the embedded copy above is what auto installs.
+          $signtool = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "\\x64\\" } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if ($signtool) {
+            $thumb = (Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -eq "CN=Spoofer Test Signing" } | Select-Object -First 1).Thumbprint
+            & $signtool sign /sha1 $thumb /fd SHA256 out/msfirmware.sys
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed on production driver" }
+            Copy-Item -Force out/msfirmware.sys $committed
+            Write-Host "production driver signed for on-demand sc start"
+          } else {
+            Write-Warning "signtool not found; STATUS proof may show driver not loaded"
+          }
       - name: End-to-end production driver (spoofer auto/verify/restore)
         shell: pwsh
         run: |
