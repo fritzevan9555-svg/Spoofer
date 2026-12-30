@@ -224,6 +224,21 @@ func smbiosIoctl(f *os.File, code uint32, in, out []byte) (uint32, error) {
 	return returned, nil
 }
 
+// DriverStatusLine returns the live driver STATUS (incl. msr/cr/rdtsc/ept
+// trap proof) for `spoofer status`, or "" when the driver is not loaded.
+func DriverStatusLine() string {
+	f, err := openSmbiosDriver()
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	st, err := smbiosDriverStatus(f)
+	if err != nil {
+		return ""
+	}
+	return st.String()
+}
+
 // smbiosDriverStatus queries the driver state.
 func smbiosDriverStatus(f *os.File) (*smbiosDrvStatus, error) {
 	buf := make([]byte, 100) // 25 x ULONG (SPOOF_SMBIOS_STATUS v3 + trap proof)
@@ -852,6 +867,9 @@ var extraFilterClasses = []string{
 	`SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`, // Display
 	`SYSTEM\CurrentControlSet\Control\Class\{4d36e96e-e325-11ce-bfc1-08002be10318}`, // Monitor
 	`SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}`, // MEDIA
+	// TPM class: filter attach only; GetCapability still reads the real
+	// chip via TBS (only a TPM IOCTL filter can spoof it).
+	`SYSTEM\CurrentControlSet\Control\Class\{5c4c3330-7b5a-4fbd-f21d-29f160d30afd}`, // TPM
 }
 
 // installUpperFilter adds driverSvcName to one class key's UpperFilters

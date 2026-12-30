@@ -497,6 +497,9 @@ func cmdStatus(fs *flag.FlagSet, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Applied at:      %s\n", st.AppliedAt.Format(time.RFC3339))
 	fmt.Fprintf(stdout, "Registry/env backups: %d\n", len(st.Backups))
 	fmt.Fprintf(stdout, "Env vars:             %d\n", len(st.EnvVars))
+	if line := spoof.DriverStatusLine(); line != "" {
+		fmt.Fprintf(stdout, "Driver (live):        %s\n", line)
+	}
 	if st.Profile != nil && st.Profile.Description != "" {
 		fmt.Fprintf(stdout, "Description:         %s\n", st.Profile.Description)
 	}
