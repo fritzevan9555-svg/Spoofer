@@ -291,6 +291,10 @@ jobs:
           }
           # Restore must leave no driver artifact behind.
           Invoke-Exe -Label restore -ArgList @("restore")
+          & sc.exe query $dname
+          Write-Host "sc query exit: $LASTEXITCODE"
+          & sc.exe qc $dname
+          Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$dname"
           & sc.exe query $dname *> $null
           if ($LASTEXITCODE -eq 0) { throw "$dname service still present after restore" }
           $uf = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}' -Name UpperFilters).UpperFilters)
