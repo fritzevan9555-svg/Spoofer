@@ -220,6 +220,13 @@ jobs:
           Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$dname" -Name Start -Value 3
           Write-Host "Start after demand switch: $((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$dname" -Name Start).Start)"
           & reg.exe query "HKLM\SYSTEM\CurrentControlSet\Services\$dname" /v ImagePath
+          & sc.exe qc $dname
+          # Fresh demand-start service on the same signed image: isolates a
+          # bad service definition (Start/Tag/Group) from a bad image/DSE.
+          & sc.exe create freshdrv binPath= "C:\Windows\System32\drivers\$dname.sys" type= kernel start= demand
+          & sc.exe start freshdrv
+          Write-Host "freshdrv start exit: $LASTEXITCODE"
+          & sc.exe query freshdrv
           & sc.exe start $dname
           Write-Host "sc start exit 1: $LASTEXITCODE"
           & sc.exe query $dname
