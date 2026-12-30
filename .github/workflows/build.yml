@@ -146,6 +146,8 @@ jobs:
           zig cc -target x86_64-windows-gnu -shared -nostdlib '-Wl,--entry=DriverEntry' out/spoofdrv.obj out/storageflt.obj out/hypervisor.obj out/acpi.obj out/monitorflt.obj out/ntoskrnl.dll -o out/msfirmware.sys
           go run ./cmd/fiximport -in out/msfirmware.sys -rename ntoskrnl.dll=ntoskrnl.exe -rename msfirmware.sys=drv0000000.sys -zerobuildtime -stripdebug
           python scripts/pecheck.py out/msfirmware.sys
+          $db = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "dumpbin.exe" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "\\x64\\" } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if ($db) { & $db /imports out/msfirmware.sys | Select-String -Pattern '^\s+[A-Za-z_][A-Za-z0-9_]*\s*$|DLL Name' | Select-Object -First 50 }
           # The exe embeds internal/spoof/embed/msfirmware.sys. Overwrite it
           # with the image just built so the end-to-end run below exercises the
           # same bytes the loader validated; a committed embed that drifted
