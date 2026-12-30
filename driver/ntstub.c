@@ -192,6 +192,12 @@ void __cdecl KeRevertToUserAffinityThreadEx(void) {}
 extern unsigned long long __cdecl MmGetPhysicalAddress(void *BaseAddress);
 unsigned long long __cdecl MmGetPhysicalAddress(void *BaseAddress) { return 0; }
 
+extern long __cdecl MmMapIoSpaceEx(unsigned long long PhysBase, unsigned long long NumberOfBytes, int CacheType, unsigned long Priority);
+long __cdecl MmMapIoSpaceEx(unsigned long long PhysBase, unsigned long long NumberOfBytes, int CacheType, unsigned long Priority) { return 0; }
+
+extern long __cdecl InterlockedIncrement(long *Addend);
+long __cdecl InterlockedIncrement(long *Addend) { return 0; }
+
 void __cdecl ___chkstk_ms(long Size) { (void)Size; }
 
 void DummyEntryPoint(void) {}
