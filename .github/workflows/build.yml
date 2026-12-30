@@ -190,13 +190,6 @@ jobs:
             return ([Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json)
           }
           Invoke-Exe -Label auto -ArgList @("auto", "--seed", "424242")
-          # Live STATUS proof: the driver loads on demand here (no reboot),
-          # so the STATUS IOCTL reports real trap flags. Under Hyper-V the
-          # shim correctly skips VMXON (hv=false); bare metal shows msr/cr/
-          # rdtsc/ept=true.
-          Invoke-Exe -Label status -ArgList @("status")
-          $statusLine = Get-Content out/status.out | Select-String 'Driver \(live\)'
-          if ($statusLine) { Write-Host "STATUS live: $statusLine" } else { Write-Warning "no live STATUS line (driver not loaded?)" }
           # Driver identity is per-install (state.smbiosDriver.driverName,
           # e.g. drvXXXXXXXX); never hardcode "msfirmware".
           $state0 = Get-SpooferState
@@ -205,6 +198,13 @@ jobs:
             $dname = (Get-CimInstance Win32_Service | Where-Object { $_.PathName -match 'drivers\\[^ ]+\.sys' } | Select-Object -First 1).Name
           }
           if (-not $dname) { $dname = 'msfirmware' }
+          # Load the signed driver on demand (no reboot): the STATUS IOCTL
+          # then reports real trap flags. Under Hyper-V the shim correctly
+          # skips VMXON (hv=false); bare metal shows msr/cr/rdtsc/ept=true.
+          & sc.exe start $dname | Out-Null
+          Invoke-Exe -Label status -ArgList @("status")
+          $statusLine = Get-Content out/status.out | Select-String 'Driver \(live\)'
+          if ($statusLine) { Write-Host "STATUS live: $statusLine" } else { Write-Warning "no live STATUS line (driver not loaded?)" }
           # The SCM must hold a boot-start service after apply. The driver
           # itself only loads after a reboot (testsigning/DSE), so assert
           # registration here; Running is proven by the reboot leg below.
