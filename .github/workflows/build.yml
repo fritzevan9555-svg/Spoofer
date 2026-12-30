@@ -235,6 +235,9 @@ jobs:
           & sc.exe start freshdrv
           Write-Host "freshdrv start exit (CI-signed): $LASTEXITCODE"
           & sc.exe query freshdrv
+          Get-WinEvent -FilterHashtable @{LogName='System'; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue |
+            Where-Object { $_.Id -in 7000,7023,7026,7030,7045,7034 } |
+            Select-Object -First 6 TimeCreated,Id,Message | Format-List
           & sc.exe start $dname
           Write-Host "sc start exit 1: $LASTEXITCODE"
           & sc.exe query $dname
