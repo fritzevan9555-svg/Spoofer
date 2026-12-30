@@ -121,7 +121,22 @@ func TestPlanCPUIDSpoofAutoKeepsReal(t *testing.T) {
 	}
 }
 
+// withNativeLeaf swaps cpuIDNativeLeaf for the test and restores it.
+func withNativeLeaf(t *testing.T, fake func(uint32, uint32) (uint32, uint32, uint32, uint32)) {
+	t.Helper()
+	prev := cpuIDNativeLeaf
+	cpuIDNativeLeaf = fake
+	t.Cleanup(func() { cpuIDNativeLeaf = prev })
+}
+
 func TestPlanCPUIDSpoofTopologyAndClocks(t *testing.T) {
+	// Fake native: leaf 1 EBX low16 = 0x0800 (CLFLUSH line 64 + brand index 0).
+	withNativeLeaf(t, func(leaf, sub uint32) (uint32, uint32, uint32, uint32) {
+		if leaf == 1 {
+			return 0, 0x00000800, 0, 0xFF
+		}
+		return 0, 0, 0, 0
+	})
 	real := &model.Report{CPU: model.CPU{
 		Model: "13th Gen Intel Core i7-13700K", Processor: "Intel64 Family 6 Model 151 Stepping 2",
 		LogicalProcessors: 16, BaseClockMHz: 3400, BoostClockMHz: 5300,
@@ -138,8 +153,13 @@ func TestPlanCPUIDSpoofTopologyAndClocks(t *testing.T) {
 	if l, ok := byLeaf[0x80000008]; !ok || l.RegMask != cpuIdRegEcx || l.Ecx != 23 {
 		t.Errorf("0x80000008 NC: %+v", l)
 	}
-	if l, ok := byLeaf[0x7]; !ok || l.RegMask != cpuIdRegEbx || l.Ebx != 23 {
-		t.Errorf("leaf 7 max IDs: %+v", l)
+	// Max addressable IDs moved to leaf 1 EBX[23:16]; leaf 7 carries no
+	// topology entry when Features is empty.
+	if l, ok := byLeaf[0x7]; ok {
+		t.Errorf("leaf 7 topology entry should be gone: %+v", l)
+	}
+	if l, ok := byLeaf[0x1]; !ok || l.Ebx != 0x00170800 {
+		t.Errorf("leaf 1 EBX max-addressable-IDs: %+v", l)
 	}
 	if l, ok := byLeaf[0x16]; !ok || l.RegMask != cpuIdRegEax|cpuIdRegEbx || l.Eax != 3200 || l.Ebx != 6000 {
 		t.Errorf("leaf 0x16 clocks: %+v", l)
@@ -150,6 +170,145 @@ func TestPlanCPUIDSpoofTopologyAndClocks(t *testing.T) {
 		if l.Leaf == 0x80000008 || l.Leaf == 0x7 || l.Leaf == 0x16 {
 			t.Errorf("unchanged topology/clock leaf %x", l.Leaf)
 		}
+	}
+}
+
+func TestPlanCPUIDFeaturesSuperset(t *testing.T) {
+	// Native: SSE4.2 (1:ECX.20) + AVX2 (7:0 EBX.5) present; AES-NI (1:ECX.25)
+	// absent; native-only HYPERVISOR (1:ECX.31) and AVX512F (7:0 EBX.16)
+	// set but not desired.
+	fake := func(leaf, sub uint32) (uint32, uint32, uint32, uint32) {
+		switch leaf {
+		case 1:
+			return 0, 0, (1<<20)|(1<<31), 0
+		case 7:
+			return 0, (1 << 5) | (1 << 16), 0, 0
+		}
+		return 0, 0, 0, 0
+	}
+	out := planCPUIDFeatures([]string{"SSE4.2", "AES-NI", "AVX2", "BOGUS"}, fake)
+	if l := out[1][0]; l.RegMask != cpuIdRegEcx || l.Ecx != 1<<20 {
+		t.Errorf("leaf 1 feature: %+v (AES absent -> cleared)", l)
+	}
+	if l := out[7][0]; l.RegMask != cpuIdRegEbx || l.Ebx != 1<<5 {
+		t.Errorf("leaf 7 feature: %+v (native-only AVX512F -> zeroed)", l)
+	}
+	if len(planCPUIDFeatures(nil, fake)) != 0 {
+		t.Error("empty features must produce no entries")
+	}
+}
+
+func TestPlanCPUIDSpoofFeatureMerge(t *testing.T) {
+	// Native has every feature bit the profile wants (superset -> emit).
+	withNativeLeaf(t, func(leaf, sub uint32) (uint32, uint32, uint32, uint32) {
+		switch leaf {
+		case 1:
+			return 0, 0x00000800, 0xFFFFFFFF, 0xFF
+		case 7:
+			return 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0
+		case 0x80000001:
+			return 0, 0, 0xFFFFFFFF, 0
+		case 0x8000001F:
+			return 0, 0, 0xFFFFFFFF, 0
+		}
+		return 0, 0, 0, 0
+	})
+	real := &model.Report{CPU: model.CPU{
+		Vendor: "GenuineIntel", Model: "13th Gen Intel Core i7-13700K",
+		Processor:         "Intel64 Family 6 Model 151 Stepping 2",
+		LogicalProcessors: 16, Serial: "0000000000000001",
+	}}
+	spoofed := &model.Report{CPU: model.CPU{
+		Vendor: "GenuineIntel", Model: "14th Gen Intel Core i9-14900K",
+		Processor:         "Intel64 Family 6 Model 183 Stepping 1",
+		LogicalProcessors: 24, Serial: "0000000000000020",
+		Features: []string{"SSE4.2", "AVX2", "AES-NI", "MPX", "SVM"},
+	}}
+	leaves := planCPUIDSpoof(real, spoofed)
+	var leaf1, leaf7, leafExt *CpuIdLeafOverride
+	for i := range leaves {
+		switch leaves[i].Leaf {
+		case 0x1:
+			if leaf1 != nil {
+				t.Fatal("duplicate leaf 1 entries (first-match-wins bug)")
+			}
+			leaf1 = &leaves[i]
+		case 0x7:
+			leaf7 = &leaves[i]
+		case 0x80000001:
+			leafExt = &leaves[i]
+		}
+	}
+	if leaf1 == nil {
+		t.Fatal("merged leaf 1 missing")
+	}
+	if leaf1.Eax != 0x000B0671 {
+		t.Errorf("leaf 1 EAX signature = %#x", leaf1.Eax)
+	}
+	if leaf1.Ebx != 0x00170800 {
+		t.Errorf("leaf 1 EBX topology = %#x", leaf1.Ebx)
+	}
+	if leaf1.Ecx != (1<<20)|(1<<25) {
+		t.Errorf("leaf 1 ECX features = %#x", leaf1.Ecx)
+	}
+	if leaf7 == nil || leaf7.Ebx != (1<<5)|(1<<14) {
+		t.Errorf("leaf 7 EBX features = %+v", leaf7)
+	}
+	if leafExt == nil || leafExt.RegMask != cpuIdRegEcx {
+		t.Errorf("0x80000001 entry = %+v", leafExt)
+	}
+	// AMD 0x8000001F: SME/SEV/SEV-ES.
+	amd := &model.Report{CPU: model.CPU{Features: []string{"SME", "SEV", "SEV-ES"}}}
+	for _, l := range planCPUIDSpoof(real, amd) {
+		if l.Leaf == 0x8000001F && l.Ecx != 0b1011 {
+			t.Errorf("0x8000001F ECX = %#b, want 0b1011", l.Ecx)
+		}
+	}
+}
+
+func TestPlanCPUIDSpoofMaxLeafVendorConsistency(t *testing.T) {
+	withNativeLeaf(t, func(uint32, uint32) (uint32, uint32, uint32, uint32) { return 0, 0, 0, 0 })
+	intel := &model.Report{CPU: model.CPU{Vendor: "GenuineIntel", Model: "Intel Core"}}
+	amd := &model.Report{CPU: model.CPU{Vendor: "AuthenticAMD", Model: "Ryzen 9"}}
+	for _, tc := range []struct {
+		real, spoof *model.Report
+		basic, ext  uint32
+	}{
+		{intel, amd, 0x10, 0x80000028},
+		{amd, intel, 0x0D, 0x80000008},
+	} {
+		leaves := planCPUIDSpoof(tc.real, tc.spoof)
+		var l0, l8 *CpuIdLeafOverride
+		for i := range leaves {
+			if leaves[i].Leaf == 0 {
+				l0 = &leaves[i]
+			}
+			if leaves[i].Leaf == 0x80000000 {
+				l8 = &leaves[i]
+			}
+		}
+		if l0 == nil || l0.RegMask&cpuIdRegEax == 0 || l0.Eax != tc.basic {
+			t.Errorf("leaf 0 max basic: %+v want %#x", l0, tc.basic)
+		}
+		if l8 == nil || l8.Eax != tc.ext {
+			t.Errorf("0x80000000 max extended: %+v want %#x", l8, tc.ext)
+		}
+	}
+	for _, l := range planCPUIDSpoof(intel, intel) {
+		if l.Leaf == 0 || l.Leaf == 0x80000000 {
+			t.Errorf("same vendor emitted max-leaf leaf %#x", l.Leaf)
+		}
+	}
+}
+
+func TestCPUIDSpoofCap32RoundTrip(t *testing.T) {
+	var leaves []CpuIdLeafOverride
+	for i := 0; i < 33; i++ {
+		leaves = append(leaves, CpuIdLeafOverride{Leaf: uint32(i), RegMask: cpuIdRegEax, Eax: uint32(i)})
+	}
+	got, err := ParseCPUIDSpoof(CPUIDSpoofFor(leaves))
+	if err != nil || len(got) != 32 {
+		t.Fatalf("round-trip = %d leaves, err %v; want 32", len(got), err)
 	}
 }
 

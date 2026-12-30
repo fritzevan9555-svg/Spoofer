@@ -8,3 +8,5 @@ func cpuidLeaf(leaf, sub uint32) (eax, ebx, ecx, edx uint32)
 
 // cpuidSupported reports whether runtime CPUID read-back is available.
 func cpuidSupported() bool { return true }
+
+func init() { cpuIDNativeLeaf = cpuidLeaf }

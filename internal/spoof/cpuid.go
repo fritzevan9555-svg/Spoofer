@@ -30,15 +30,25 @@ const (
 	// leaf(4) + subleaf(4) + regMask(4) + reserved(4) + EAX..EDX(16).
 	cpuIdEntrySize = 32
 	// cpuIdMaxEntries bounds the section (the driver stores it fixed-size).
-	// 24 covers every leaf the planner can emit at once: vendor + 3 brand +
-	// hypervisor + 2 topology + 2 SMT + clocks + signature + 8 cache.
-	cpuIdMaxEntries = 24
+	// 32 covers every leaf the planner can emit at once: vendor + max-leaf +
+	// extended max-leaf + 3 brand + hypervisor + merged leaf 1 (signature /
+	// ProcessorId EDX / max-addressable-IDs EBX / feature ECX+EDX) + NC +
+	// 2 SMT + leaf 7 feature registers + 0x80000001 ECX + clocks + 8 cache.
+	cpuIdMaxEntries = 32
 
 	cpuIdRegEax = 1 << 0
 	cpuIdRegEbx = 1 << 1
 	cpuIdRegEcx = 1 << 2
 	cpuIdRegEdx = 1 << 3
 )
+
+// cpuIDNativeLeaf reads a real CPUID leaf directly from the chip, bypassing
+// the shim. It is a package-level var so tests on the macOS host (which has
+// no cpuidLeaf) can inject a fake; Windows init() in
+// cpuid_amd64_windows.go / cpuid_other_windows.go wires it to cpuidLeaf.
+// Zero-returning by default: with no native read the feature planner is a
+// no-op, which is the safe state for a host that cannot read CPUID.
+var cpuIDNativeLeaf func(leaf, sub uint32) (eax, ebx, ecx, edx uint32) = func(uint32, uint32) (uint32, uint32, uint32, uint32) { return 0, 0, 0, 0 }
 
 // CpuIdLeafOverride is one CPUID leaf the hypervisor shim should answer with
 // the given register values. Registers outside RegMask keep their real value.
@@ -121,6 +131,210 @@ func ParseCPUIDSpoof(data []byte) ([]CpuIdLeafOverride, error) {
 	return out, nil
 }
 
+// cpuIDFeatureBit locates one ISA feature bit in a CPUID leaf/register.
+type cpuIDFeatureBit struct {
+	leaf uint32
+	sub  uint32
+	reg  uint32
+	bit  uint
+}
+
+// cpuIDFeatureMap maps a normalized feature string (upper-cased, "_" -> "-")
+// from model.CPU.Features to the CPUID bits it claims. Bit positions are
+// pinned from Linux cpufeatures.h and the Intel SDM (2026-12-30). Leaf 7
+// EBX is purely feature flags; "maximum addressable IDs" lives in leaf 1
+// EBX[23:16], not leaf 7. Generic bundle names expand to their constituent
+// bits. Unknown strings are skipped gracefully by the planner.
+var cpuIDFeatureMap = map[string][]cpuIDFeatureBit{
+	"VT-X":         {{1, 0, cpuIdRegEcx, 5}},
+	"VMX":          {{1, 0, cpuIdRegEcx, 5}},
+	"VTX":          {{1, 0, cpuIdRegEcx, 5}},
+	"TXT":          {{1, 0, cpuIdRegEcx, 6}},
+	"SMX":          {{1, 0, cpuIdRegEcx, 6}},
+	"SSSE3":        {{1, 0, cpuIdRegEcx, 9}},
+	"FMA3":         {{1, 0, cpuIdRegEcx, 12}},
+	"FMA":          {{1, 0, cpuIdRegEcx, 12}},
+	"PCID":         {{1, 0, cpuIdRegEcx, 17}},
+	"SSE4.1":       {{1, 0, cpuIdRegEcx, 19}},
+	"SSE4.2":       {{1, 0, cpuIdRegEcx, 20}},
+	"X2APIC":       {{1, 0, cpuIdRegEcx, 21}},
+	"POPCNT":       {{1, 0, cpuIdRegEcx, 23}},
+	"TSC-DEADLINE": {{1, 0, cpuIdRegEcx, 24}},
+	"AES-NI":       {{1, 0, cpuIdRegEcx, 25}},
+	"XSAVE":        {{1, 0, cpuIdRegEcx, 26}},
+	"OSXSAVE":      {{1, 0, cpuIdRegEcx, 27}},
+	"AVX":          {{1, 0, cpuIdRegEcx, 28}},
+	"F16C":         {{1, 0, cpuIdRegEcx, 29}},
+	"RDRAND":       {{1, 0, cpuIdRegEcx, 30}},
+	"HYPERVISOR":   {{1, 0, cpuIdRegEcx, 31}},
+	"MSR":          {{1, 0, cpuIdRegEdx, 5}},
+	"CMOV":         {{1, 0, cpuIdRegEdx, 15}},
+	"CLFLUSH":      {{1, 0, cpuIdRegEdx, 19}},
+	"FSGSBASE":     {{7, 0, cpuIdRegEbx, 0}},
+	"TSC-ADJUST":   {{7, 0, cpuIdRegEbx, 1}},
+	"SGX":          {{7, 0, cpuIdRegEbx, 2}},
+	"BMI1":         {{7, 0, cpuIdRegEbx, 3}},
+	"HLE":          {{7, 0, cpuIdRegEbx, 4}},
+	"AVX2":         {{7, 0, cpuIdRegEbx, 5}},
+	"SMEP":         {{7, 0, cpuIdRegEbx, 7}},
+	"BMI2":         {{7, 0, cpuIdRegEbx, 8}},
+	"ERMS":         {{7, 0, cpuIdRegEbx, 9}},
+	"INVPCID":      {{7, 0, cpuIdRegEbx, 10}},
+	"RTM":          {{7, 0, cpuIdRegEbx, 11}},
+	"CQM":          {{7, 0, cpuIdRegEbx, 12}},
+	"MPX":          {{7, 0, cpuIdRegEbx, 14}},
+	"RDT-A":        {{7, 0, cpuIdRegEbx, 15}},
+	"AVX512":       {{7, 0, cpuIdRegEbx, 16}, {7, 0, cpuIdRegEbx, 17}, {7, 0, cpuIdRegEbx, 30}, {7, 0, cpuIdRegEbx, 31}},
+	"AVX512F":      {{7, 0, cpuIdRegEbx, 16}},
+	"AVX512DQ":     {{7, 0, cpuIdRegEbx, 17}},
+	"RDSEED":       {{7, 0, cpuIdRegEbx, 18}},
+	"ADX":          {{7, 0, cpuIdRegEbx, 19}},
+	"SMAP":         {{7, 0, cpuIdRegEbx, 20}},
+	"AVX512IFMA":   {{7, 0, cpuIdRegEbx, 21}},
+	"CLFLUSHOPT":   {{7, 0, cpuIdRegEbx, 23}},
+	"CLWB":         {{7, 0, cpuIdRegEbx, 24}},
+	"INTEL-PT":     {{7, 0, cpuIdRegEbx, 25}},
+	"AVX512PF":     {{7, 0, cpuIdRegEbx, 26}},
+	"AVX512ER":     {{7, 0, cpuIdRegEbx, 27}},
+	"AVX512CD":     {{7, 0, cpuIdRegEbx, 28}},
+	"SHA-NI":       {{7, 0, cpuIdRegEbx, 29}},
+	"AVX512BW":     {{7, 0, cpuIdRegEbx, 30}},
+	"AVX512VL":     {{7, 0, cpuIdRegEbx, 31}},
+	"UMIP":         {{7, 0, cpuIdRegEcx, 2}},
+	"PKU":          {{7, 0, cpuIdRegEcx, 3}},
+	"WAITPKG":      {{7, 0, cpuIdRegEcx, 5}},
+	"SHSTK":        {{7, 0, cpuIdRegEcx, 7}},
+	"GFNI":         {{7, 0, cpuIdRegEcx, 8}},
+	"VAES":         {{7, 0, cpuIdRegEcx, 9}},
+	"VPCLMULQDQ":   {{7, 0, cpuIdRegEcx, 10}},
+	"TME":          {{7, 0, cpuIdRegEcx, 13}},
+	"LA57":         {{7, 0, cpuIdRegEcx, 16}},
+	"CLDEMOTE":     {{7, 0, cpuIdRegEcx, 25}},
+	"MOVDIRI":      {{7, 0, cpuIdRegEcx, 27}},
+	"MOVDIR64B":    {{7, 0, cpuIdRegEcx, 28}},
+	"AVX-VNNI":     {{7, 1, cpuIdRegEax, 4}},
+	"LASS":         {{7, 1, cpuIdRegEax, 6}},
+	"FSRS":         {{7, 1, cpuIdRegEax, 11}},
+	"AMX-FP16":     {{7, 1, cpuIdRegEax, 21}},
+	"AMX-BF16":     {{7, 1, cpuIdRegEax, 22}},
+	"SRBDS-CTRL":   {{7, 1, cpuIdRegEcx, 9}},
+	"SERIALIZE":    {{7, 1, cpuIdRegEcx, 14}},
+	"AMX":          {{7, 1, cpuIdRegEcx, 24}, {7, 1, cpuIdRegEcx, 25}},
+	"AMX-TILE":     {{7, 1, cpuIdRegEcx, 24}},
+	"AMX-INT8":     {{7, 1, cpuIdRegEcx, 25}},
+	"FLUSH-L1D":    {{7, 1, cpuIdRegEcx, 28}},
+	"LAHF-LM":      {{0x80000001, 0, cpuIdRegEcx, 0}},
+	"SVM":          {{0x80000001, 0, cpuIdRegEcx, 2}},
+	"ABM":          {{0x80000001, 0, cpuIdRegEcx, 5}},
+	"SSE4A":        {{0x80000001, 0, cpuIdRegEcx, 6}},
+	"MMXEXT":       {{0x80000001, 0, cpuIdRegEdx, 22}},
+	"FXSR-OPT":     {{0x80000001, 0, cpuIdRegEdx, 25}},
+	"RDTSCP":       {{0x80000001, 0, cpuIdRegEdx, 27}},
+	"LM":           {{0x80000001, 0, cpuIdRegEdx, 29}},
+	"SME":          {{0x8000001F, 0, cpuIdRegEcx, 0}},
+	"SEV":          {{0x8000001F, 0, cpuIdRegEcx, 1}},
+	"SEV-ES":       {{0x8000001F, 0, cpuIdRegEcx, 3}},
+}
+
+// planCPUIDFeatures derives feature-bit overrides from the spoofed profile's
+// feature strings, superset rule: emitted = desired & native. A bit the
+// physical chip lacks is never set (setting it would #UD any guest that
+// dispatches on it), and native-only bits are zeroed so a reader sees
+// exactly the profile's ISA. Returns leaf -> subleaf -> override, grouped
+// per (leaf, subleaf) with RegMask union. An entry is emitted only when
+// emitted != 0 and emitted != native value.
+func planCPUIDFeatures(features []string, native func(leaf, sub uint32) (uint32, uint32, uint32, uint32)) map[uint32]map[uint32]CpuIdLeafOverride {
+	if len(features) == 0 || native == nil {
+		return nil
+	}
+	type key struct {
+		leaf, sub uint32
+	}
+	type acc struct {
+		desired [4]uint32
+		present bool
+	}
+	accs := map[key]*acc{}
+	for _, f := range features {
+		norm := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(f), "_", "-"))
+		for _, b := range cpuIDFeatureMap[norm] {
+			k := key{b.leaf, b.sub}
+			a := accs[k]
+			if a == nil {
+				a = &acc{}
+				accs[k] = a
+			}
+			regIdx := 0
+			switch b.reg {
+			case cpuIdRegEax:
+				regIdx = 0
+			case cpuIdRegEbx:
+				regIdx = 1
+			case cpuIdRegEcx:
+				regIdx = 2
+			case cpuIdRegEdx:
+				regIdx = 3
+			}
+			a.desired[regIdx] |= 1 << b.bit
+			a.present = true
+		}
+	}
+	out := map[uint32]map[uint32]CpuIdLeafOverride{}
+	for k, a := range accs {
+		if !a.present {
+			continue
+		}
+		vals := [4]uint32{}
+		vals[0], vals[1], vals[2], vals[3] = native(k.leaf, k.sub)
+		entry := CpuIdLeafOverride{Leaf: k.leaf, Subleaf: k.sub}
+		for regIdx, mask := range []uint32{cpuIdRegEax, cpuIdRegEbx, cpuIdRegEcx, cpuIdRegEdx} {
+			if a.desired[regIdx] == 0 {
+				continue
+			}
+			emitted := a.desired[regIdx] & vals[regIdx]
+			if emitted == 0 || emitted == vals[regIdx] {
+				continue
+			}
+			entry.RegMask |= mask
+			switch regIdx {
+			case 0:
+				entry.Eax = emitted
+			case 1:
+				entry.Ebx = emitted
+			case 2:
+				entry.Ecx = emitted
+			case 3:
+				entry.Edx = emitted
+			}
+		}
+		if entry.RegMask == 0 {
+			continue
+		}
+		if out[k.leaf] == nil {
+			out[k.leaf] = map[uint32]CpuIdLeafOverride{}
+		}
+		out[k.leaf][k.sub] = entry
+	}
+	return out
+}
+
+// cpuidMaxLeafForVendor returns the conservative maximum basic/extended leaf
+// for a spoofed vendor (Storm Peak 0x10 / 0x80000028, Haswell 0x0D /
+// 0x80000008). Advertising a max leaf above the physical chip's is safe for
+// the shim (unplanned leaves pass through), advertising a vendor max below
+// the profile's leaves would hide them.
+func cpuidMaxLeafForVendor(vendor string) (basic, extended uint32, ok bool) {
+	v := strings.ToLower(strings.TrimSpace(vendor))
+	switch {
+	case strings.Contains(v, "intel"):
+		return 0x0D, 0x80000008, true
+	case strings.Contains(v, "amd"), strings.Contains(v, "authenticamd"):
+		return 0x10, 0x80000028, true
+	default:
+		return 0, 0, false
+	}
+}
+
 // planCPUIDSpoof derives the leaf overrides from a real/spoofed report pair.
 // It is pure: the brand leaves come from the report strings, the signature
 // leaf from parsing the caption/revision text. Returns nil when nothing is
@@ -131,18 +345,33 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 	}
 	var leaves []CpuIdLeafOverride
 
+	feat := planCPUIDFeatures(spoofed.CPU.Features, cpuIDNativeLeaf)
+
 	// Vendor leaf 0 (EBX, EDX, ECX spell the 12-byte vendor string). Patch
-	// only the vendor registers and keep EAX (max basic leaf) native. When
-	// the spoofed vendor is known, always emit it if it differs from real.
+	// the vendor registers and, when the vendor changes, the EAX max basic
+	// leaf for the spoofed vendor too — the driver matches first (leaf,
+	// subleaf) and breaks, so leaf 0 and 0x80000000 are single merged
+	// entries, never two.
 	if realVendor, ok := cpuidVendorString(real.CPU.Vendor); ok {
 		if spoofVendor, ok2 := cpuidVendorString(spoofed.CPU.Vendor); ok2 && spoofVendor != realVendor {
-			leaves = append(leaves, CpuIdLeafOverride{
+			leaf0 := CpuIdLeafOverride{
 				Leaf:    0,
 				RegMask: cpuIdRegEbx | cpuIdRegEcx | cpuIdRegEdx,
 				Ebx:     binary.LittleEndian.Uint32([]byte(spoofVendor[0:4])),
 				Edx:     binary.LittleEndian.Uint32([]byte(spoofVendor[4:8])),
 				Ecx:     binary.LittleEndian.Uint32([]byte(spoofVendor[8:12])),
-			})
+			}
+			ext := CpuIdLeafOverride{Leaf: 0x80000000}
+			if basic, extended, ok3 := cpuidMaxLeafForVendor(spoofed.CPU.Vendor); ok3 {
+				leaf0.RegMask |= cpuIdRegEax
+				leaf0.Eax = basic
+				ext.RegMask |= cpuIdRegEax
+				ext.Eax = extended
+			}
+			leaves = append(leaves, leaf0)
+			if ext.RegMask != 0 {
+				leaves = append(leaves, ext)
+			}
 		}
 	}
 
@@ -180,17 +409,16 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 		RegMask: cpuIdRegEax | cpuIdRegEbx | cpuIdRegEcx | cpuIdRegEdx,
 	})
 
-	// Topology: leaf 0x80000008 ECX (NC = logical processors - 1, low byte)
-	// and leaf 7 subleaf 0 EBX bits 15:0 (max addressable IDs). Patching only
-	// the count fields keeps every feature bit real.
-	if real.CPU.LogicalProcessors > 0 && spoofed.CPU.LogicalProcessors > 0 &&
-		spoofed.CPU.LogicalProcessors != real.CPU.LogicalProcessors {
+	// Topology: leaf 0x80000008 ECX (NC = logical processors - 1, low byte).
+	// Max addressable IDs live in leaf 1 EBX[23:16] (merged into the single
+	// leaf 1 entry below); leaf 7 EBX is purely feature flags and is left
+	// to the feature planner, so no topology entry touches leaf 7.
+	topologyChanged := real.CPU.LogicalProcessors > 0 && spoofed.CPU.LogicalProcessors > 0 &&
+		spoofed.CPU.LogicalProcessors != real.CPU.LogicalProcessors
+	if topologyChanged {
 		threads := uint32(spoofed.CPU.LogicalProcessors - 1)
 		leaves = append(leaves, CpuIdLeafOverride{
 			Leaf: 0x80000008, RegMask: cpuIdRegEcx, Ecx: threads & 0xFF,
-		})
-		leaves = append(leaves, CpuIdLeafOverride{
-			Leaf: 0x7, RegMask: cpuIdRegEbx, Ebx: threads & 0xFFFF,
 		})
 	}
 
@@ -215,11 +443,10 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 	}
 
 	// Cache geometry: leaves 4 and 0x8000001D mirror the SMBIOS Type 7
-	// cache records (see planCacheLeaves). ISA feature bits (leaf 1 ECX/EDX,
-	// leaf 7, 0x80000001 ECX) stay real on purpose: the catalog's feature
-	// strings map to multi-bit bundles spread across those leaves, and
-	// setting ISA bits the physical chip lacks would #UD any guest that
-	// dispatches on them.
+	// cache records (see planCacheLeaves). ISA feature bits (leaf 1 ECX,
+	// leaf 7, 0x80000001 ECX, 0x8000001F ECX) come from the feature
+	// planner below, superset rule: emitted = desired & native, so a bit
+	// the physical chip lacks is never set.
 	for _, c := range planCacheLeaves(real, spoofed) {
 		leaves = append(leaves,
 			CpuIdLeafOverride{Leaf: 0x4, Subleaf: c.sub, RegMask: c.mask, Eax: c.eax, Ebx: c.ebx, Ecx: c.ecx},
@@ -250,23 +477,57 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 	captionChanged := !strings.EqualFold(strings.TrimSpace(real.CPU.Processor), strings.TrimSpace(spoofed.CPU.Processor))
 	brandChanged := real.CPU.Model != "" && spoofed.CPU.Model != "" &&
 		!strings.EqualFold(strings.TrimSpace(real.CPU.Model), strings.TrimSpace(spoofed.CPU.Model))
+
+	// Leaf 1: ONE merged entry. The driver matches first (leaf, subleaf)
+	// and breaks, so signature, max-addressable-IDs, feature bits, and
+	// the ProcessorId EDX must all live in a single entry. EBX preserves
+	// native [15:0] (CLFLUSH/brand index) and [31:24] (APIC ID), EDX
+	// preserves native low-8 bits; only bits 23:16 change on topology.
+	leaf1 := CpuIdLeafOverride{Leaf: 0x1}
 	if brandChanged || captionChanged {
 		if sig, ok := cpuSignatureFromReport(spoofed.CPU); ok {
-			leaf1 := CpuIdLeafOverride{
-				Leaf:    0x1,
-				RegMask: cpuIdRegEax,
-				Eax:     sig,
+			leaf1.RegMask |= cpuIdRegEax
+			leaf1.Eax = sig
+		}
+	}
+	if topologyChanged {
+		_, nativeEBX, _, _ := cpuIDNativeLeaf(1, 0)
+		ebx := nativeEBX & 0xFF00FFFF
+		if ebx&0xFFFF == 0 {
+			ebx = 0x00000800
+		}
+		ebx |= (uint32(spoofed.CPU.LogicalProcessors-1) << 16) & 0x00FF0000
+		leaf1.RegMask |= cpuIdRegEbx
+		leaf1.Ebx = ebx
+	}
+	if fe, ok := feat[1][0]; ok {
+		if fe.RegMask&cpuIdRegEcx != 0 {
+			leaf1.RegMask |= cpuIdRegEcx
+			leaf1.Ecx = fe.Ecx
+		}
+	}
+	realEDX, okR := processorIDHighDword(real.CPU.Serial)
+	spoofEDX, okS := processorIDHighDword(spoofed.CPU.Serial)
+	if okR && okS && realEDX != spoofEDX {
+		_, _, _, nativeEDX := cpuIDNativeLeaf(1, 0)
+		leaf1.RegMask |= cpuIdRegEdx
+		leaf1.Edx = (spoofEDX & 0xFFFFFF00) | (nativeEDX & 0xFF)
+	}
+	if leaf1.RegMask != 0 {
+		leaves = append(leaves, leaf1)
+	}
+
+	// Feature leaves: every planned entry except leaf 1 (merged above),
+	// in deterministic leaf order 0x7, 0x80000001, 0x8000001F.
+	for _, leaf := range []uint32{0x7, 0x80000001, 0x8000001F} {
+		subs, ok := feat[leaf]
+		if !ok {
+			continue
+		}
+		for _, sub := range []uint32{0, 1} {
+			if e, ok := subs[sub]; ok {
+				leaves = append(leaves, e)
 			}
-			// Keep leaf 1 EDX consistent with the WMI/SMBIOS ProcessorId high
-			// dword when both reports carry a 16-hex ProcessorId and the
-			// profile changed vendor/features (e.g. Intel -> AMD).
-			realEDX, okR := processorIDHighDword(real.CPU.Serial)
-			spoofEDX, okS := processorIDHighDword(spoofed.CPU.Serial)
-			if okR && okS && realEDX != spoofEDX {
-				leaf1.RegMask |= cpuIdRegEdx
-				leaf1.Edx = spoofEDX
-			}
-			leaves = append(leaves, leaf1)
 		}
 	}
 	return leaves
