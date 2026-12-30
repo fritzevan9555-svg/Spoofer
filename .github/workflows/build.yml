@@ -210,25 +210,24 @@ jobs:
             $dname = (Get-CimInstance Win32_Service | Where-Object { $_.PathName -match 'drivers\\[^ ]+\.sys' } | Select-Object -First 1).Name
           }
           if (-not $dname) { $dname = 'msfirmware' }
-          # Load the signed driver on demand (no reboot): the STATUS IOCTL
-          # then reports real trap flags. Under Hyper-V the shim correctly
-          # skips VMXON (hv=false); bare metal shows msr/cr/rdtsc/ept=true.
-          & sc.exe config $dname start= demand | Out-Null
-          & sc.exe start $dname
-          Write-Host "sc start exit: $LASTEXITCODE"
-          & sc.exe query $dname
-          Invoke-Exe -Label status -ArgList @("status")
-          $statusLine = Get-Content out/status.out | Select-String 'Driver \(live\)'
-          if ($statusLine) { Write-Host "STATUS live: $statusLine" } else { Write-Warning "no live STATUS line (driver not loaded?)" }
-          # The SCM must hold a boot-start service after apply. The driver
-          # itself only loads after a reboot (testsigning/DSE), so assert
-          # registration here; Running is proven by the reboot leg below.
-          # Win32_Service does not reliably list kernel-driver services;
-          # sc.exe + the registry Start value are authoritative here.
+          # Assert the boot-start registration apply created, then switch to
+          # demand-start so the signed driver can be loaded on demand here
+          # (boot-start drivers cannot be sc-started; a reboot loads them).
           $scOut = & sc.exe query $dname 2>&1 | Out-String
           if ($LASTEXITCODE -ne 0) { throw "$dname service missing after apply (sc query: $scOut)" }
           $startVal = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$dname" -Name Start).Start
           if ($startVal -ne 0) { throw "$dname Start registry value after apply: $startVal (want 0 = Boot)" }
+          Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$dname" -Name Start -Value 3
+          Write-Host "Start after demand switch: $((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$dname" -Name Start).Start)"
+          & sc.exe start $dname
+          Write-Host "sc start exit: $LASTEXITCODE"
+          & sc.exe query $dname
+          # The STATUS IOCTL then reports real trap flags. Under Hyper-V the
+          # shim correctly skips VMXON (hv=false); bare metal shows
+          # msr/cr/rdtsc/ept=true.
+          Invoke-Exe -Label status -ArgList @("status")
+          $statusLine = Get-Content out/status.out | Select-String 'Driver \(live\)'
+          if ($statusLine) { Write-Host "STATUS live: $statusLine" } else { Write-Warning "no live STATUS line (driver not loaded?)" }
           # The exe's own verify pass reads the patched tables back through
           # the driver (status + boot plan + field-level read-back).
           Invoke-Exe -Label verify -ArgList @("verify")
