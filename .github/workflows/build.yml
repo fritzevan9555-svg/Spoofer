@@ -213,9 +213,7 @@ jobs:
           # Load the signed driver on demand (no reboot): the STATUS IOCTL
           # then reports real trap flags. Under Hyper-V the shim correctly
           # skips VMXON (hv=false); bare metal shows msr/cr/rdtsc/ept=true.
-          $installed = "$env:SystemRoot\System32\drivers\$dname.sys"
-          Get-AuthenticodeSignature $installed | Format-List Status,StatusMessage,SignerCertificate
-          Get-Item $installed | Format-List Length
+          & sc.exe config $dname start= demand | Out-Null
           & sc.exe start $dname
           Write-Host "sc start exit: $LASTEXITCODE"
           & sc.exe query $dname
