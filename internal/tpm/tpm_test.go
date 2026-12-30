@@ -363,6 +363,20 @@ func TestBuildPolicyLayouts(t *testing.T) {
 	}
 }
 
+func TestBuildChangeEPSLayout(t *testing.T) {
+	eps := make([]byte, 32)
+	for i := range eps {
+		eps[i] = byte(i)
+	}
+	cmd := BuildChangeEPS(0x02000001, eps)
+	if len(cmd) != 10+4+2+32 || binary.BigEndian.Uint32(cmd[6:10]) != ccChangeEPS {
+		t.Fatalf("ChangeEPS len/code %d/%#x", len(cmd), binary.BigEndian.Uint32(cmd[6:10]))
+	}
+	if binary.BigEndian.Uint16(cmd[14:16]) != 32 || cmd[16] != 0 || cmd[47] != 31 {
+		t.Fatalf("ChangeEPS body wrong")
+	}
+}
+
 func TestBuildNVExtendLayout(t *testing.T) {
 	data := []byte{1, 2, 3}
 	cmd := BuildNVExtend(RhOwner, 0x01401000, data)

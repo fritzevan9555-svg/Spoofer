@@ -41,6 +41,12 @@ func TestEPTDriverInvariants(t *testing.T) {
 		"HvEptFindGpuRom",
 		"IsRom",
 		"IsTpm",
+		// Wave 6: raw-controller EPT windows + RDTSC timing jitter.
+		"HvEptFindMmio",
+		"IsNvme",
+		"IsDead",
+		"EXIT_RDTSC",
+		"CPU_BASED_RDTSC_EXIT",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("driver/hypervisor.c missing invariant %q", want)

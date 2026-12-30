@@ -128,6 +128,9 @@ func applyPermanentMACs(r *model.Report, st *State) ([]Change, []string) {
 		if a.PermanentMAC != "" {
 			_ = writeRegistryValue(path+`\Device Parameters\PermanentAddress`, "SZ", bareMAC(a.PermanentMAC))
 		}
+		if a.PermanentMAC != "" {
+			warnings = append(warnings, "nic "+path+": OID_GEN_PERMANENT_ADDRESS still returns the burned-in MAC from hardware; only registry readers see the spoof")
+		}
 		st.NetMACs = append(st.NetMACs, rec)
 		changes = append(changes, Change{Target: "nic", Key: path, Type: "SZ",
 			Old: rec.OldNetwork, New: bareMAC(a.MAC)})

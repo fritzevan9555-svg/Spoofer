@@ -41,6 +41,7 @@ const (
 	ccPolicyPCR           = 0x0000017F
 	ccPolicyAuthValue     = 0x0000016B
 	ccPolicyAuthorizeNV   = 0x00000192
+	ccChangeEPS            = 0x0000012C
 )
 
 // Capability selectors (TPM_CAP / TPM2_CAP).
@@ -754,6 +755,18 @@ func BuildPolicyAuthValue(sessionHandle uint32) []byte {
 // BuildPolicyAuthorizeNV constructs TPM2_PolicyAuthorizeNV(sessionHandle,
 // authorizedDigest, policyRef): the current policy is sealed as an
 // authorized policy for the NV index.
+// BuildChangeEPS constructs TPM2_ChangeEPS(sessionHandle, newEPS): the
+// endorsement primary seed. Rotating it makes a fresh EK derived from the
+// seed differ from the factory EK; the EK cert at NV 0x01C00002 stays
+// factory-signed (immutable) and is documented as a residual.
+func BuildChangeEPS(sessionHandle uint32, newEPS []byte) []byte {
+	b := buildHeader(ccChangeEPS)
+	b = binary.BigEndian.AppendUint32(b, sessionHandle)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(newEPS)))
+	b = append(b, newEPS...)
+	return finish(b)
+}
+
 func BuildPolicyAuthorizeNV(sessionHandle uint32, authorizedDigest, policyRef []byte) []byte {
 	b := buildHeader(ccPolicyAuthorizeNV)
 	b = binary.BigEndian.AppendUint32(b, sessionHandle)

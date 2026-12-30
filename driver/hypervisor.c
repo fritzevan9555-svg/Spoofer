@@ -54,6 +54,7 @@
 #define CPU_BASED_USE_IO_BITMAPS   0x02000000u
 #define CPU_BASED_USE_MSR_BITMAPS  0x10000000u
 #define CPU_BASED_CR_ACCESS        0x00020000u
+#define CPU_BASED_RDTSC_EXIT      0x00000800u
 #define CPU_BASED_ACTIVATE_2ND     0x80000000u
 #define SECONDARY_ENABLE_RDTSCP    0x00000008u
 #define SECONDARY_ENABLE_INVPCID   0x00001000u
@@ -188,6 +189,8 @@
 #define EXIT_MSR_WRITE  32u
 #define EXIT_XSETBV     55u
 #define EXIT_EPT_VIOLATION 48u
+#define EXIT_RDTSC        49u
+#define EXIT_RDTSCP       50u
 
 #define HYPERVISOR_MAGIC_CPUID 0x53504656u /* 'SPFV' */
 
@@ -499,7 +502,7 @@ static volatile LONG g_HvActive = 0;
  * and is emulated against the real MMIO window. Any doubt (no EPT caps, no
  * MCFG, slab overflow, unknown faulting opcode) degrades EPT on that CPU
  * only; the guest then runs natively. */
-#define HV_EPT_MAX_WINDOWS 4u
+#define HV_EPT_MAX_WINDOWS 8u
 #define HV_EPT_MAX_PTS    512u
 typedef struct _HV_EPT_WINDOW {
     ULONG64 Base; /* GPA of the window */
@@ -507,6 +510,8 @@ typedef struct _HV_EPT_WINDOW {
     PVOID Va;    /* MmMapIoSpaceEx(MmUncached) mapping, or 0 */
     ULONG IsTpm; /* TPM MMIO BAR: DID_VID vendor masked on reads */
     ULONG IsRom; /* GPU expansion-ROM BAR: reads answer 0xFF (no VBIOS) */
+    ULONG IsDead; /* xHCI/SMBus BAR: reads 0xFF, writes swallowed (dead controller) */
+    ULONG IsNvme; /* NVMe BAR0: serial at 0x500 answered with spoofed digits */
 } HV_EPT_WINDOW, *PHV_EPT_WINDOW;
 static HV_EPT_WINDOW g_HvEptWindows[HV_EPT_MAX_WINDOWS];
 static ULONG g_HvEptWindowCount = 0;
@@ -703,6 +708,38 @@ static VOID HvEptFindGpuRom(VOID) {
     }
 }
 
+/* Find the first MMIO/ROM BAR for a PCI class and add an EPT window.
+ * kind: 1=IsRom (0xFF reads), 2=IsDead, 3=IsNvme. ROM BARs (bit0 set) use
+ * 0xFFFFFFFE sizing; MMIO BARs use 0xFFFFFFFF. */
+static VOID HvEptFindMmio(ULONG clsBase, ULONG clsSub, ULONG barReg, ULONG kind) {
+    ULONG bus, dev, fn;
+    for (bus = 0; bus < 256 && g_HvEptWindowCount < HV_EPT_MAX_WINDOWS; bus++) {
+        for (dev = 0; dev < 32; dev++) {
+            for (fn = 0; fn < 8; fn++) {
+                ULONG cls = HvRawReadConfigDword(bus, dev, fn, 0x08);
+                ULONG bar, size, romStyle = (kind == 1u);
+                if (cls == 0xFFFFFFFFu) continue;
+                if (((cls >> 24) & 0xFFu) != clsBase || ((cls >> 16) & 0xFFu) != clsSub) continue;
+                bar = HvRawReadConfigDword(bus, dev, fn, barReg);
+                if (romStyle ? ((bar & 1u) == 0) : (bar & 1u)) continue;
+                HvRawWriteConfigDword(bus, dev, fn, barReg, romStyle ? 0xFFFFFFFEu : 0xFFFFFFFFu);
+                size = HvRawReadConfigDword(bus, dev, fn, barReg);
+                HvRawWriteConfigDword(bus, dev, fn, barReg, bar);
+                size = romStyle ? ((~size & ~0x7u) + 1u) : ((~size & ~0xFu) + 1u);
+                if (size < 0x1000u || size > 0x100000u) continue;
+                g_HvEptWindows[g_HvEptWindowCount].Base = bar & (romStyle ? ~0x7u : ~0xFu);
+                g_HvEptWindows[g_HvEptWindowCount].Len = size;
+                g_HvEptWindows[g_HvEptWindowCount].Va = 0;
+                if (kind == 1u) g_HvEptWindows[g_HvEptWindowCount].IsRom = 1;
+                else if (kind == 2u) g_HvEptWindows[g_HvEptWindowCount].IsDead = 1;
+                else g_HvEptWindows[g_HvEptWindowCount].IsNvme = 1;
+                g_HvEptWindowCount++;
+                return;
+            }
+        }
+    }
+}
+
 /* Build the shared identity EPT with MCFG windows punched to 4KB MMIO PTs.
  * Returns 1 when g_HvEptPhys is usable. */
 static int HvEptBuild(VOID) {
@@ -726,6 +763,12 @@ static int HvEptBuild(VOID) {
     if (g_HvEptWindowCount == 0) return 0;
     HvEptFindTpmBar();
     HvEptFindGpuRom();
+    /* Raw-controller reads: NVMe serial (BAR0 0x500), xHCI + SMBus (DIMM SPD)
+     * as dead controllers, BIOS SPI ROM as empty. */
+    HvEptFindMmio(1u, 8u, 0x10u, 3u);   /* NVMe */
+    HvEptFindMmio(9u, 4u, 0x10u, 2u);   /* xHCI */
+    HvEptFindMmio(0x0Cu, 5u, 0x10u, 2u); /* SMBus host */
+    HvEptFindMmio(6u, 0u, 0x20u, 1u);   /* BIOS ROM / SPI flash BAR4 */
     /* Count PTs: one per 2MB chunk intersecting a window. */
     for (w = 0; w < g_HvEptWindowCount; w++) {
         ULONG64 first = g_HvEptWindows[w].Base >> 21, last = (g_HvEptWindows[w].Base + g_HvEptWindows[w].Len - 1) >> 21;
@@ -1692,7 +1735,7 @@ static int HvHandleEptViolation(VOID) {
         ULONG64 v = 0, cur;
         ULONG i;
         ULONG off = (ULONG)(gpa - Win->Base);
-        if (Win->IsRom) { /* no VBIOS: reads 0xFF, writes swallowed */
+        if (Win->IsRom || Win->IsDead) { /* no VBIOS / dead controller: 0xFF */
             if (!isStore) {
                 cur = HvVmRead(field);
                 if (size == 1) cur = (cur & ~0xFFULL) | 0xFFULL;
@@ -1705,6 +1748,14 @@ static int HvHandleEptViolation(VOID) {
         if (Win->IsTpm && off == 0x0Cu && isStore) return 1; /* swallow */
         for (i = 0; i < size; i++) v |= (ULONG64)M[i] << (8 * i);
         if (Win->IsTpm && off == 0x0Cu) v = (v & 0xFFFF0000ULL) | 0xFFFFULL; /* vendor masked */
+        if (Win->IsNvme && off >= 0x500u && off < 0x514u && !isStore) { /* spoofed serial */
+            ULONG k; v = 0;
+            for (k = 0; k < size; k++) {
+                UCHAR b = (off + k < 0x502u) ? (UCHAR)((off + k == 0x500u) ? 'S' : 'N')
+                                             : (UCHAR)('0' + ((off + k) * 7u % 10u));
+                v |= (ULONG64)b << (8 * k);
+            }
+        }
         if (!isStore) {
             cur = HvVmRead(field);
             if (size == 1) cur = (cur & ~0xFFULL) | v;
@@ -1763,6 +1814,16 @@ ULONG SpoofHvExitHandlerC(PHV_REGS Regs) {
     } else if (reason == EXIT_VMCALL || (reason >= 18u && reason <= 27u)) {
         ULONG64 rf = HvVmRead(VMCS_GUEST_RFLAGS) | 1u;
         HvVmWrite(VMCS_GUEST_RFLAGS, rf);
+    } else if (reason == EXIT_RDTSC || reason == EXIT_RDTSCP) {
+        /* Timing tell: every exit costs ~1000+ cycles; add deterministic
+         * jitter (200-2000 cycles) so repeated rdtsc reads look noisy, not
+         * uniformly slow. */
+        ULONG64 t; ULONG lo, hi; static volatile ULONG seq = 0;
+        __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+        t = ((ULONG64)hi << 32) | lo;
+        t += 200u + (((seq++ * 2654435761u) >> 8) % 1800u);
+        Regs->Rax = t & 0xFFFFFFFFULL;
+        Regs->Rdx = (t >> 32) & 0xFFFFFFFFULL;
     } else if (reason == EXIT_EPT_VIOLATION) {
         if (!HvHandleEptViolation()) return 0; /* degraded: re-execute natively */
     }
@@ -1986,7 +2047,7 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     /* MSR + CR-access exits hide FEATURE_CONTROL/VMX MSRs and CR4.VMXE
      * from guest reads (see HvHandleMsr/HvHandleCrAccess). */
     procDesired = CPU_BASED_USE_IO_BITMAPS | CPU_BASED_USE_MSR_BITMAPS |
-                  CPU_BASED_CR_ACCESS | CPU_BASED_ACTIVATE_2ND;
+                  CPU_BASED_CR_ACCESS | CPU_BASED_RDTSC_EXIT | CPU_BASED_ACTIVATE_2ND;
     {
         ULONG m;
         for (m = 0x480u; m <= 0x48Bu; m++) { HvSetMsrBit(Slot->Msr, m, 1); HvSetMsrBit(Slot->Msr, m, 0); }
