@@ -53,6 +53,7 @@
 #define MSR_IA32_VMX_EPT_VPID_CAP   0x486u
 #define CPU_BASED_USE_IO_BITMAPS   0x02000000u
 #define CPU_BASED_USE_MSR_BITMAPS  0x10000000u
+#define CPU_BASED_CR_ACCESS        0x00020000u
 #define CPU_BASED_ACTIVATE_2ND     0x80000000u
 #define SECONDARY_ENABLE_RDTSCP    0x00000008u
 #define SECONDARY_ENABLE_INVPCID   0x00001000u
@@ -178,9 +179,13 @@
 
 #define EXIT_CPUID      10u
 #define EXIT_INVD       13u
+#define EXIT_VMXON      15u
+#define EXIT_VMXOFF     16u
 #define EXIT_VMCALL     18u
 #define EXIT_CR_ACCESS  28u
 #define EXIT_IO         30u
+#define EXIT_MSR_READ   31u
+#define EXIT_MSR_WRITE  32u
 #define EXIT_XSETBV     55u
 #define EXIT_EPT_VIOLATION 48u
 
@@ -498,8 +503,10 @@ static volatile LONG g_HvActive = 0;
 #define HV_EPT_MAX_PTS    512u
 typedef struct _HV_EPT_WINDOW {
     ULONG64 Base; /* GPA of the window */
-    ULONG64 Len;  /* bytes (bus-range * 256MB) */
+    ULONG64 Len;  /* bytes */
     PVOID Va;    /* MmMapIoSpaceEx(MmUncached) mapping, or 0 */
+    ULONG IsTpm; /* TPM MMIO BAR: DID_VID vendor masked on reads */
+    ULONG IsRom; /* GPU expansion-ROM BAR: reads answer 0xFF (no VBIOS) */
 } HV_EPT_WINDOW, *PHV_EPT_WINDOW;
 static HV_EPT_WINDOW g_HvEptWindows[HV_EPT_MAX_WINDOWS];
 static ULONG g_HvEptWindowCount = 0;
@@ -638,6 +645,64 @@ static VOID HvEptFindMcfg(VOID) {
     }
 }
 
+/* TPM MMIO BAR (PCI class 0x0C/0x03): one more EPT window so a raw BAR read
+ * of DID_VID (offset 0x0C) can be vendor-masked in the EPT handler. */
+static VOID HvEptFindTpmBar(VOID) {
+    ULONG bus, dev, fn;
+    for (bus = 0; bus < 256 && g_HvEptWindowCount < HV_EPT_MAX_WINDOWS; bus++) {
+        for (dev = 0; dev < 32; dev++) {
+            for (fn = 0; fn < 8; fn++) {
+                ULONG cls = HvRawReadConfigDword(bus, dev, fn, 0x08);
+                ULONG bar, size;
+                if (cls == 0xFFFFFFFFu) continue;
+                if (((cls >> 24) & 0xFFu) != 0x0Cu || ((cls >> 16) & 0xFFu) != 0x03u) continue;
+                bar = HvRawReadConfigDword(bus, dev, fn, 0x10);
+                if (bar & 1u) continue; /* I/O BAR, not MMIO */
+                HvRawWriteConfigDword(bus, dev, fn, 0x10, 0xFFFFFFFFu);
+                size = HvRawReadConfigDword(bus, dev, fn, 0x10);
+                HvRawWriteConfigDword(bus, dev, fn, 0x10, bar);
+                size = (~size & ~0xFu) + 1u;
+                if (size < 0x1000u || size > 0x100000u) continue;
+                g_HvEptWindows[g_HvEptWindowCount].Base = bar & ~0xFu;
+                g_HvEptWindows[g_HvEptWindowCount].Len = size;
+                g_HvEptWindows[g_HvEptWindowCount].Va = 0;
+                g_HvEptWindows[g_HvEptWindowCount].IsTpm = 1;
+                g_HvEptWindowCount++;
+                return;
+            }
+        }
+    }
+}
+
+/* GPU expansion-ROM BAR (config 0x30): reads answer 0xFF, so a raw VBIOS
+ * fetch sees an empty ROM. */
+static VOID HvEptFindGpuRom(VOID) {
+    ULONG bus, dev, fn;
+    for (bus = 0; bus < 256 && g_HvEptWindowCount < HV_EPT_MAX_WINDOWS; bus++) {
+        for (dev = 0; dev < 32; dev++) {
+            for (fn = 0; fn < 8; fn++) {
+                ULONG cls = HvRawReadConfigDword(bus, dev, fn, 0x08);
+                ULONG rom, size;
+                if (cls == 0xFFFFFFFFu) continue;
+                if (((cls >> 24) & 0xFFu) != 3u) continue; /* display class */
+                rom = HvRawReadConfigDword(bus, dev, fn, 0x30);
+                if ((rom & 1u) == 0) continue; /* ROM not enabled */
+                HvRawWriteConfigDword(bus, dev, fn, 0x30, 0xFFFFFFFEu);
+                size = HvRawReadConfigDword(bus, dev, fn, 0x30);
+                HvRawWriteConfigDword(bus, dev, fn, 0x30, rom);
+                size = (~size & ~0x7u) + 1u;
+                if (size < 0x1000u || size > 0x100000u) continue;
+                g_HvEptWindows[g_HvEptWindowCount].Base = rom & ~0x7u;
+                g_HvEptWindows[g_HvEptWindowCount].Len = size;
+                g_HvEptWindows[g_HvEptWindowCount].Va = 0;
+                g_HvEptWindows[g_HvEptWindowCount].IsRom = 1;
+                g_HvEptWindowCount++;
+                return;
+            }
+        }
+    }
+}
+
 /* Build the shared identity EPT with MCFG windows punched to 4KB MMIO PTs.
  * Returns 1 when g_HvEptPhys is usable. */
 static int HvEptBuild(VOID) {
@@ -659,6 +724,8 @@ static int HvEptBuild(VOID) {
     if (npml4 > 512u) npml4 = 512;
     HvEptFindMcfg();
     if (g_HvEptWindowCount == 0) return 0;
+    HvEptFindTpmBar();
+    HvEptFindGpuRom();
     /* Count PTs: one per 2MB chunk intersecting a window. */
     for (w = 0; w < g_HvEptWindowCount; w++) {
         ULONG64 first = g_HvEptWindows[w].Base >> 21, last = (g_HvEptWindows[w].Base + g_HvEptWindows[w].Len - 1) >> 21;
@@ -1072,24 +1139,68 @@ static ULONG64 *HvRegPtr(PHV_REGS Regs, ULONG Reg) {
     }
 }
 
-/* CR-access handler (dead code: no CR-exit control is enabled, so MOVs to CR
- * run natively and the CR4 mask hides VMXE from guest reads). Kept for the
- * day CR exits are enabled. Keep VMXE in the actual CR4 while the read
- * shadow reflects whatever the guest wrote. */
+/* CR-access handler: CPU_BASED_CR_ACCESS exits every CR access, so the
+ * guest never observes the real CR4 (VMXE forced on, read shadow VMXE-off)
+ * or the host CR0/CR3. */
 static VOID HvHandleCrAccess(PHV_REGS Regs) {
     ULONG64 qual = HvVmRead(VMCS_EXIT_QUAL);
     ULONG cr = (ULONG)(qual & 0xFu);
     ULONG reg = (ULONG)((qual >> 8) & 0xFu);
-    /* SDM CR-access qual: bits 3:0 CR, bit 4 direction (1 = MOV to CR). */
+    ULONG type = (ULONG)((qual >> 12) & 0x7u); /* 0 MOV-to, 1 MOV-from, 2 CLTS */
     ULONG dir = (ULONG)((qual >> 4) & 1u);
-    if (cr == 4u && dir == 1u) {
-        ULONG64 val = *HvRegPtr(Regs, reg);
-        ULONG64 cur = HvReadCr4();
-        ULONG64 actual = (val & ~(1ULL << 13)) | (cur & (1ULL << 13));
-        HvWriteCr4(actual);
-        HvVmWrite(VMCS_GUEST_CR4, actual);
-        HvVmWrite(VMCS_CR4_READ_SHADOW, val & ~(1ULL << 13));
+    if (type == 2u) { /* CLTS: clear TS in the guest CR0 shadow only */
+        ULONG64 v = HvVmRead(VMCS_GUEST_CR0) & ~0x8ULL;
+        HvVmWrite(VMCS_GUEST_CR0, v);
+        HvVmWrite(VMCS_CR0_READ_SHADOW, v);
+        return;
     }
+    if (dir == 1u) { /* MOV reg -> CR: execute in root, shadow guest view */
+        ULONG64 val = *HvRegPtr(Regs, reg);
+        if (cr == 4u) {
+            ULONG64 actual = (val & ~(1ULL << 13)) | (HvReadCr4() & (1ULL << 13));
+            HvWriteCr4(actual);
+            HvVmWrite(VMCS_GUEST_CR4, actual);
+            HvVmWrite(VMCS_CR4_READ_SHADOW, val & ~(1ULL << 13));
+        } else if (cr == 0u) {
+            HvWriteCr0(val);
+            HvVmWrite(VMCS_GUEST_CR0, val);
+            HvVmWrite(VMCS_CR0_READ_SHADOW, val);
+        } else if (cr == 3u) {
+            HvWriteCr3(val);
+            HvVmWrite(VMCS_GUEST_CR3, val);
+        } else if (cr == 8u) {
+            HvVmWrite(VMCS_GUEST_CR0, HvVmRead(VMCS_GUEST_CR0)); /* no-op */
+        }
+    } else { /* MOV CR -> reg: answer from the shadow/guest view */
+        if (cr == 4u) *HvRegPtr(Regs, reg) = HvVmRead(VMCS_CR4_READ_SHADOW);
+        else if (cr == 0u) *HvRegPtr(Regs, reg) = HvVmRead(VMCS_CR0_READ_SHADOW);
+        else if (cr == 3u) *HvRegPtr(Regs, reg) = HvVmRead(VMCS_GUEST_CR3);
+        else if (cr == 8u) *HvRegPtr(Regs, reg) = 0;
+    }
+}
+
+/* MSR bitmap handler: FEATURE_CONTROL and the VMX MSRs (0x480-0x48B) exit.
+ * Reads answer VMX-off/zero; writes are swallowed (real stays locked). */
+static VOID HvHandleMsr(PHV_REGS Regs, int isWrite) {
+    ULONG msr = (ULONG)Regs->Rcx;
+    if (isWrite) {
+        if (msr == MSR_IA32_FEATURE_CONTROL || (msr >= 0x480u && msr <= 0x48Bu)) return;
+        __asm__ volatile("wrmsr" : : "c"(msr), "a"((ULONG)Regs->Rax), "d"((ULONG)(Regs->Rdx >> 32)));
+        return;
+    }
+    {
+        ULONG64 v = HvReadMsr(msr);
+        if (msr == MSR_IA32_FEATURE_CONTROL) v &= ~0x4ULL; /* VMX enable off */
+        else if (msr >= 0x480u && msr <= 0x48Bu) v = 0;
+        Regs->Rax = v & 0xFFFFFFFFULL;
+        Regs->Rdx = (v >> 32) & 0xFFFFFFFFULL;
+    }
+}
+
+static VOID HvSetMsrBit(PUCHAR Msr, ULONG MsrNum, int Read) {
+    ULONG idx = MsrNum & 0x7FFu;
+    PUCHAR page = Msr + ((MsrNum & 0xC0000000u) ? 0x2000u : 0) + (Read ? 0 : 0x1000u);
+    page[idx >> 3] |= (UCHAR)(1u << (idx & 7u));
 }
 
 /* ---- RTC (0x70/0x71) ----
@@ -1580,7 +1691,20 @@ static int HvHandleEptViolation(VOID) {
         ULONG field = HvGuestRegField(target);
         ULONG64 v = 0, cur;
         ULONG i;
+        ULONG off = (ULONG)(gpa - Win->Base);
+        if (Win->IsRom) { /* no VBIOS: reads 0xFF, writes swallowed */
+            if (!isStore) {
+                cur = HvVmRead(field);
+                if (size == 1) cur = (cur & ~0xFFULL) | 0xFFULL;
+                else if (size == 2) cur = (cur & ~0xFFFFULL) | 0xFFFFULL;
+                else cur = (size == 8) ? 0xFFFFFFFFFFFFFFFFULL : 0xFFFFFFFFULL;
+                HvVmWrite(field, cur);
+            }
+            return 1;
+        }
+        if (Win->IsTpm && off == 0x0Cu && isStore) return 1; /* swallow */
         for (i = 0; i < size; i++) v |= (ULONG64)M[i] << (8 * i);
+        if (Win->IsTpm && off == 0x0Cu) v = (v & 0xFFFF0000ULL) | 0xFFFFULL; /* vendor masked */
         if (!isStore) {
             cur = HvVmRead(field);
             if (size == 1) cur = (cur & ~0xFFULL) | v;
@@ -1629,6 +1753,13 @@ ULONG SpoofHvExitHandlerC(PHV_REGS Regs) {
         HvHandleIo(Regs);
     } else if (reason == EXIT_CR_ACCESS) {
         HvHandleCrAccess(Regs);
+    } else if (reason == EXIT_MSR_READ) {
+        HvHandleMsr(Regs, 0);
+    } else if (reason == EXIT_MSR_WRITE) {
+        HvHandleMsr(Regs, 1);
+    } else if (reason == EXIT_VMXON || reason == EXIT_VMXOFF) {
+        /* Guest VMXON/VMXOFF fails: CF=1, no state change. */
+        HvVmWrite(VMCS_GUEST_RFLAGS, HvVmRead(VMCS_GUEST_RFLAGS) | 1u);
     } else if (reason == EXIT_VMCALL || (reason >= 18u && reason <= 27u)) {
         ULONG64 rf = HvVmRead(VMCS_GUEST_RFLAGS) | 1u;
         HvVmWrite(VMCS_GUEST_RFLAGS, rf);
@@ -1852,9 +1983,16 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     procCap = HvReadMsr(MSR_IA32_VMX_PROCBASED);
     exitCap = HvReadMsr(MSR_IA32_VMX_EXIT_CTLS);
     entryCap = HvReadMsr(MSR_IA32_VMX_ENTRY_CTLS);
-    /* No MSR bitmaps: the bitmap is 4 pages but only 1 was allocated, so
-     * MSR writes would exit unhandled and never take effect. */
-    procDesired = CPU_BASED_USE_IO_BITMAPS | CPU_BASED_ACTIVATE_2ND;
+    /* MSR + CR-access exits hide FEATURE_CONTROL/VMX MSRs and CR4.VMXE
+     * from guest reads (see HvHandleMsr/HvHandleCrAccess). */
+    procDesired = CPU_BASED_USE_IO_BITMAPS | CPU_BASED_USE_MSR_BITMAPS |
+                  CPU_BASED_CR_ACCESS | CPU_BASED_ACTIVATE_2ND;
+    {
+        ULONG m;
+        for (m = 0x480u; m <= 0x48Bu; m++) { HvSetMsrBit(Slot->Msr, m, 1); HvSetMsrBit(Slot->Msr, m, 0); }
+        HvSetMsrBit(Slot->Msr, MSR_IA32_FEATURE_CONTROL, 1);
+        HvSetMsrBit(Slot->Msr, MSR_IA32_FEATURE_CONTROL, 0);
+    }
     if ((procCap >> 32) & CPU_BASED_ACTIVATE_2ND) {
         secCap = HvReadMsr(MSR_IA32_VMX_PROCBASED2);
         secDesired = SECONDARY_ENABLE_RDTSCP | SECONDARY_ENABLE_INVPCID | SECONDARY_ENABLE_XSAVES;
@@ -1892,6 +2030,9 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
         ULONG64 bPhys = MmGetPhysicalAddress(Slot->IoB).QuadPart & ~0xFFFULL;
         if (HvVmWrite(VMCS_IO_BITMAP_A, aPhys)) goto fail_vmxoff;
         if (HvVmWrite(VMCS_IO_BITMAP_B, bPhys)) goto fail_vmxoff;
+    }
+    if (procCtls & CPU_BASED_USE_MSR_BITMAPS) {
+        if (HvVmWrite(VMCS_MSR_BITMAP, MmGetPhysicalAddress(Slot->Msr).QuadPart & ~0xFFFULL)) goto fail_vmxoff;
     }
 
     HvReadGdtr(&gdtr);
@@ -2000,6 +2141,8 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
 
     if (HvVmlaunchAndContinue() == 0) {
         Slot->Launched = TRUE;
+        g_SpoofHvState.MsrTrapped = 1;
+        g_SpoofHvState.CrTrapped = 1;
         return STATUS_SUCCESS;
     }
 
@@ -2063,7 +2206,7 @@ VOID SpoofHvInit(VOID) {
         PHV_CPU_SLOT S = &g_HvSlots[i];
         S->VmxOn = HvAllocAligned(HV_PAGE_SIZE, &S->RawVmxOn);
         S->Vmcs = HvAllocAligned(HV_PAGE_SIZE, &S->RawVmcs);
-        S->Msr = HvAllocAligned(HV_PAGE_SIZE, &S->RawMsr);
+        S->Msr = HvAllocAligned(4u * HV_PAGE_SIZE, &S->RawMsr); /* MSR bitmap: 4 pages */
         S->IoA = HvAllocAligned(HV_PAGE_SIZE, &S->RawIoA);
         S->IoB = HvAllocAligned(HV_PAGE_SIZE, &S->RawIoB);
         S->RawStack = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, HV_HOST_STACK_SIZE + 16u, HV_TAG);
@@ -2074,7 +2217,7 @@ VOID SpoofHvInit(VOID) {
         }
         HvZero(S->VmxOn, HV_PAGE_SIZE);
         HvZero(S->Vmcs, HV_PAGE_SIZE);
-        HvZero(S->Msr, HV_PAGE_SIZE);
+        HvZero(S->Msr, 4u * HV_PAGE_SIZE);
         HvZero(S->IoA, HV_PAGE_SIZE);
         HvZero(S->IoB, HV_PAGE_SIZE);
         S->StackTop = ((ULONG_PTR)S->RawStack + 15u) & ~(ULONG_PTR)15u;

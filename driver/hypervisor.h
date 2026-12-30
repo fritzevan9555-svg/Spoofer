@@ -103,6 +103,8 @@ typedef struct _SPOOF_HV_STATE {
     ULONG Reason;     /* NTSTATUS of the last failure; 0 = none */
     ULONG EptEnabled; /* 1 = EPT active (MMCONFIG trapped via EPT) */
     ULONG EptDegrades;/* CPUs that fell back to EPT-off on unknown faults */
+    ULONG MsrTrapped; /* 1 = MSR bitmap exits hide FEATURE_CONTROL/VMX MSRs */
+    ULONG CrTrapped;  /* 1 = CR-access exits hide CR4.VMXE */
     ULONG Reserved;
 } SPOOF_HV_STATE, *PSPOOF_HV_STATE;
 
