@@ -97,6 +97,9 @@ type State struct {
 	// TPMEKCertWritten records a PlatformCreate + NV_Write to the EK cert
 	// index 0x01C00002 during apply (PlatformCreate re-mints the EK).
 	TPMEKCertWritten bool `json:"tpmEKCertWritten,omitempty"`
+	// TPMChangeEPSApplied records a successful TPM2_ChangeEPS before
+	// PlatformCreate (the seed rotation that makes the re-minted EK differ).
+	TPMChangeEPSApplied bool `json:"tpmChangeEPSApplied,omitempty"`
 	// TPMFirmwareVersion records GetCapability PT_FIRMWARE_VERSION (0x102)
 	// read during apply; only a TPM filter can spoof it, so this is a
 	// documented residual, recorded for verify.

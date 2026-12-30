@@ -325,6 +325,17 @@ jobs:
           ./out/spoofer.exe auto --seed 424242
           if ($LASTEXITCODE -ne 0) { throw "spoofer auto failed in reboot-verify ($LASTEXITCODE)" }
           $state0 = Get-SpooferState
+          # Runtime proof (not builder evidence): when a TPM is present, the
+          # apply must have rotated the EPS seed, re-minted the EK via
+          # PlatformCreate, written the EK cert NV, and parsed GetCapability.
+          if ($state0.tpmEKHex) {
+            if (-not $state0.tpmChangeEPSApplied) { throw "TPM ChangeEPS not applied (runtime)" }
+            if (-not $state0.tpmEKCertWritten) { throw "TPM EK cert NV 0x01C00002 not written (runtime)" }
+            if (-not $state0.tpmFirmwareVersion) { throw "TPM GetCapability firmware version not parsed (runtime)" }
+            Write-Host "reboot-verify: TPM runtime proof PASS (ChangeEPS + PlatformCreate + EK cert + GetCapability)"
+          } else {
+            Write-Host "reboot-verify: no TPM on runner (runtime proof skipped)"
+          }
           $dname = $state0.smbiosDriver.driverName
           if (-not $dname) {
             $dname = (Get-CimInstance Win32_Service | Where-Object { $_.PathName -match 'drivers\\[^ ]+\.sys' } | Select-Object -First 1).Name

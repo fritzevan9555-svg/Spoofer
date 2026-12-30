@@ -348,6 +348,16 @@ func (s *tpmSession) platformCreate() bool {
 	return s.submitOK(tpm.BuildPlatformCreate(tpm.RhOwner, tpm.RhShandle, 0x00000107))
 }
 
+// changeEPS rotates the endorsement primary seed (password session
+// 0x02000000) so PlatformCreate mints an EK from spoofed seed material.
+func (s *tpmSession) changeEPS(seed uint64) bool {
+	eps := make([]byte, 32)
+	for i := 0; i < 4; i++ {
+		binary.BigEndian.PutUint64(eps[i*8:], seed^uint64(i)*0x9E3779B97F4A7C15)
+	}
+	return s.submitOK(tpm.BuildChangeEPS(0x02000000, eps))
+}
+
 // fixedProps reads GetCapability(TPM_PROPERTIES) manufacturer (0x101) and
 // firmware version (0x102). Only a TPM device filter can spoof these; the
 // apply path records them so verify can show the residual honestly.
@@ -454,9 +464,15 @@ func applyTPMIdentity(r *model.Report, st *State) ([]Change, []string) {
 			New: hex.EncodeToString(u[:min(8, len(u))]) + "...",
 		})
 	}
-	// EK apply path: PlatformCreate re-mints the EK, then NV_Write the
-	// cert index 0x01C00002 with fresh bytes (the factory cert is the
-	// only proof tying the EK to this chip).
+	// EK apply path: ChangeEPS rotates the endorsement seed, then
+	// PlatformCreate re-mints the EK, then NV_Write the cert index
+	// 0x01C00002 with fresh bytes (the factory cert is the only proof
+	// tying the EK to this chip).
+	if s.changeEPS(tpmPCRSeed(r)) {
+		st.TPMChangeEPSApplied = true
+	} else {
+		warnings = append(warnings, "TPM ChangeEPS rejected: EK seed stays factory")
+	}
 	if s.platformCreate() {
 		seed := tpmPCRSeed(r)
 		cert := make([]byte, 32)
