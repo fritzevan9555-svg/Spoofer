@@ -94,6 +94,13 @@ type State struct {
 	// TPMEKHex records the endorsement key public unique buffer (read-only:
 	// the EK is immutable without a platform reset).
 	TPMEKHex string `json:"tpmEKHex,omitempty"`
+	// TPMEKCertWritten records a PlatformCreate + NV_Write to the EK cert
+	// index 0x01C00002 during apply (PlatformCreate re-mints the EK).
+	TPMEKCertWritten bool `json:"tpmEKCertWritten,omitempty"`
+	// TPMFirmwareVersion records GetCapability PT_FIRMWARE_VERSION (0x102)
+	// read during apply; only a TPM filter can spoof it, so this is a
+	// documented residual, recorded for verify.
+	TPMFirmwareVersion uint32 `json:"tpmFirmwareVersion,omitempty"`
 	// TPMPCRs records PCR extends (original + extend digest per PCR).
 	TPMPCRs []TPMPCRRecord `json:"tpmPCRs,omitempty"`
 	// UEFIVars records extra UEFI variable writes (db/dbx hash rewrites).

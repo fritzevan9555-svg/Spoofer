@@ -333,6 +333,40 @@ func (s *tpmSession) ekUnique() ([]byte, bool) {
 	return u, true
 }
 
+// submitOK reports whether one TPM command returned RcSuccess.
+func (s *tpmSession) submitOK(cmd []byte) bool {
+	resp, err := s.client.Submit(cmd)
+	if err != nil {
+		return false
+	}
+	code, _, _, herr := tpm.ParseHeader(resp)
+	return herr == nil && code == tpm.RcSuccess
+}
+
+// platformCreate re-mints the EK (and its cert at NV 0x01C00002).
+func (s *tpmSession) platformCreate() bool {
+	return s.submitOK(tpm.BuildPlatformCreate(tpm.RhOwner, tpm.RhShandle, 0x00000107))
+}
+
+// fixedProps reads GetCapability(TPM_PROPERTIES) manufacturer (0x101) and
+// firmware version (0x102). Only a TPM device filter can spoof these; the
+// apply path records them so verify can show the residual honestly.
+func (s *tpmSession) fixedProps() (manufacturer, firmware uint32, ok bool) {
+	resp, err := s.client.Submit(tpm.BuildGetCapabilityFixed())
+	if err != nil {
+		return 0, 0, false
+	}
+	code, off, _, herr := tpm.ParseHeader(resp)
+	if herr != nil || code != tpm.RcSuccess {
+		return 0, 0, false
+	}
+	props, err := tpm.ParseFixedProps(resp[off:])
+	if err != nil {
+		return 0, 0, false
+	}
+	return props[0x101], props[0x102], true
+}
+
 // pcrRead reads one PCR's SHA-256 digest.
 func (s *tpmSession) pcrRead(index uint32) ([]byte, bool) {
 	resp, err := s.client.Submit(tpm.BuildPCRRead(index))
@@ -419,6 +453,33 @@ func applyTPMIdentity(r *model.Report, st *State) ([]Change, []string) {
 			Target: "tpm", Key: "EK", Old: "(real endorsement key)",
 			New: hex.EncodeToString(u[:min(8, len(u))]) + "...",
 		})
+	}
+	// EK apply path: PlatformCreate re-mints the EK, then NV_Write the
+	// cert index 0x01C00002 with fresh bytes (the factory cert is the
+	// only proof tying the EK to this chip).
+	if s.platformCreate() {
+		seed := tpmPCRSeed(r)
+		cert := make([]byte, 32)
+		for i := range cert {
+			cert[i] = byte(seed>>((i%8)*8)) ^ byte(i*7+1)
+		}
+		if ok, werr := s.write(0x01C00002, cert); ok {
+			st.TPMEKCertWritten = true
+			changes = append(changes, Change{
+				Target: "tpm", Key: "EK cert NV 0x01C00002",
+				Old: "(factory EK cert)", New: hex.EncodeToString(cert[:8]) + "...",
+			})
+		} else {
+			warnings = append(warnings, fmt.Sprintf("TPM EK cert NV 0x01C00002: write rejected (%v)", werr))
+		}
+	} else {
+		warnings = append(warnings, "TPM PlatformCreate rejected: EK stays factory")
+	}
+	if mfr, fw, ok := s.fixedProps(); ok {
+		st.TPMFirmwareVersion = fw
+		warnings = append(warnings, fmt.Sprintf(
+			"TPM GetCapability: manufacturer 0x%04X firmware 0x%08X is real (only a TPM device filter can spoof it)",
+			mfr, fw))
 	}
 	seed := tpmPCRSeed(r)
 	for _, idx := range tpmPCRIndexes {

@@ -23,6 +23,10 @@ func applyGPUUUID(r *model.Report, st *State) ([]Change, []string) {
 	uuid := planGPUUUID(r)
 	var changes []Change
 	var warnings []string
+	// NVAPI/ADL do not read this registry value: they read PCI config
+	// subsystem IDs (spoofed by the PCI plan) and the VBIOS ROM (0xFF
+	// via EPT). This registry write only covers registry/WMI readers.
+	warnings = append(warnings, "GPU AdapterUUID: NVAPI/ADL read PCI config + VBIOS ROM, not this registry value")
 	for _, inst := range enumerateVideoInstances() {
 		for _, sub := range inst.Instances {
 			key := fmt.Sprintf(`HKLM\SYSTEM\CurrentControlSet\Control\Video\%s\%s\AdapterUUID`, inst.GUID, sub)

@@ -97,6 +97,7 @@ const (
 	RhOwner    = 0x40000001
 	RhPlatform = 0x4000000C // TPM_RH_PLATFORM
 	RhEK       = 0x40000006 // TPM_RH_ENDORSEMENT
+	RhShandle  = 0x4000000B // TPM_RH_SHANDLE (PlatformCreate shandle)
 	rhEK       = 0x40000006
 	rhNull     = 0x40000007
 	rsPW       = 0x40000009 // password session handle
@@ -778,6 +779,26 @@ func BuildPlatformCreate(owner, shandle, property uint32) []byte {
 	b = binary.BigEndian.AppendUint32(b, capTPMProperties)
 	b = binary.BigEndian.AppendUint32(b, property)
 	return finish(b)
+}
+
+// ParseFixedProps decodes a GetCapability(TPM_PROPERTIES) TPML_TAGGED_
+// TPM_PROPERTY parameter area: u32 count + (property u32, value u32) pairs.
+// Values for manufacturer/firmware are plain u32s; digest-valued properties
+// are truncated to their first dword here (identity checks use 0x101/0x102).
+func ParseFixedProps(body []byte) (map[uint32]uint32, error) {
+	if len(body) < 4 {
+		return nil, &Error{Msg: "fixed-property response truncated"}
+	}
+	count := int(binary.BigEndian.Uint32(body[0:4]))
+	if count < 0 || 4+count*8+1 > len(body) {
+		return nil, &Error{Msg: "fixed-property count out of range"}
+	}
+	out := make(map[uint32]uint32, count)
+	for i := 0; i < count; i++ {
+		off := 4 + i*8
+		out[binary.BigEndian.Uint32(body[off:off+4])] = binary.BigEndian.Uint32(body[off+4 : off+8])
+	}
+	return out, nil
 }
 
 func BuildPolicyAuthorizeNV(sessionHandle uint32, authorizedDigest, policyRef []byte) []byte {
