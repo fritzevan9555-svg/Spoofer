@@ -388,7 +388,7 @@ func TestBuildPlatformCreateLayout(t *testing.T) {
 }
 
 func TestParseFixedProps(t *testing.T) {
-	body := []byte{0, 0, 0, 2, 0, 0, 1, 0x101, 0, 0, 0x12, 0x34, 0, 0, 1, 0x102, 0, 0, 0x5, 0x67, 0}
+	body := []byte{0, 0, 0, 2, 0, 0, 1, 0x01, 0, 0, 0x12, 0x34, 0, 0, 1, 0x02, 0, 0, 0x5, 0x67, 0}
 	props, err := ParseFixedProps(body)
 	if err != nil || props[0x101] != 0x1234 || props[0x102] != 0x567 {
 		t.Fatalf("ParseFixedProps %v %v", props, err)
