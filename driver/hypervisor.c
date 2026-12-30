@@ -402,6 +402,7 @@ extern NTSTATUS MmCopyVirtualMemory(PVOID SourceProcess, ULONG64 SourceAddress,
  * identity bands pass through to real hardware at read time. */
 static USHORT g_HvAtaWords[256];
 static UCHAR g_HvCmosBytes[128];
+static ULONG g_HvCmosValid = 0; /* 1 = full 128-byte image built */
 static ULONG g_HvAtaIdValid = 0;   /* 1 = a SATA entry populated the image */
 static ULONG g_HvAtaCapacity = 0;  /* LBA28 sector count (words 60/61) */
 static ULONG64 g_HvSeed = 0;       /* FNV-1a over the plan's new strings */
@@ -419,14 +420,17 @@ static ULONG64 g_HvSeed = 0;       /* FNV-1a over the plan's new strings */
 #define HV_ATA_STATUS_DATA  0x58u /* + DRQ: data pending in the buffer */
 #define HV_ATA_ERR_NONE     0x01u /* idle error register value */
 
-/* Per-CPU hardware-I/O state, keyed like g_HvConfigAddr (see below). */
+/* Per-CPU hardware-I/O state, keyed like g_HvConfigAddr (see below).
+ * ATA state is [512]: index 0-255 = primary channel (0x1F0-0x1F7/0x3F6),
+ * 256-511 = secondary channel (0x170-0x177/0x376), each with its own latch
+ * set so a guest probing both channels sees two independent devices. */
 static volatile ULONG g_HvRtcIndex[256];  /* latched 0x70 index (bit7 = NMI off) */
-static volatile ULONG g_HvAtaCmd[256];    /* last command written to 0x1F7 */
-static volatile ULONG g_HvAtaCount[256];  /* sector count (0x1F2) */
-static volatile ULONG g_HvAtaLba[256];    /* 28-bit LBA (0x1F3-0x1F5) */
-static volatile ULONG g_HvAtaHead[256];   /* drive/head (0x1F6) */
-static volatile ULONG g_HvAtaOff[256];    /* byte offset inside the sector buffer */
-static volatile ULONG g_HvAtaFeat[256];   /* features (0x1F1) */
+static volatile ULONG g_HvAtaCmd[512];    /* last command written to 0x1F7/0x177 */
+static volatile ULONG g_HvAtaCount[512];  /* sector count (0x1F2/0x172) */
+static volatile ULONG g_HvAtaLba[512];    /* 28-bit LBA (0x1F3-0x1F5/0x173-0x175) */
+static volatile ULONG g_HvAtaHead[512];   /* drive/head (0x1F6/0x176) */
+static volatile ULONG g_HvAtaOff[512];    /* byte offset inside the sector buffer */
+static volatile ULONG g_HvAtaFeat[512];   /* features (0x1F1/0x171) */
 
 /* Per-CPU state indexed by the low 8 bits of the APIC id: the exit
  * handler only knows the current CPU's APIC id, so per-CPU tables must be
@@ -599,14 +603,37 @@ static void HvAtaBuildImage(const UCHAR *E) {
     g_HvAtaIdValid = 1;
 }
 
-/* Fill the CMOS identity bands (0x30-0x3D extended config, 0x62-0x7F second
- * bank) with seed-derived bytes. The remaining 0x00-0x2F standard block
- * (RTC + equipment + checksums) and 0x40-0x61 stay pass-through: reading them
- * hits real hardware, so the wall-clock and POST bytes remain genuine. */
+/* Build the full 128-byte CMOS image. The clock/control block 0x00-0x0B is
+ * snapshotted from real hardware at load (a frozen wall clock is itself a
+ * tell); everything else is seed-derived. The 0x2E/0x2F checksum is
+ * auto-detected: when the real checksum equals the sum of real bytes
+ * 0x10-0x2D, the image's checksum is recomputed over the spoofed bytes so
+ * a checksum-validating reader still passes; otherwise 0x2E/0x2F stay
+ * seed-derived. Reads serve the image once g_HvCmosValid is set. */
 static void HvCmosBuildBands(void) {
-    ULONG reg;
-    for (reg = 0x30; reg <= 0x3D; reg++) g_HvCmosBytes[reg] = HvSeedByte(1, reg);
-    for (reg = 0x62; reg <= 0x7F; reg++) g_HvCmosBytes[reg] = HvSeedByte(2, reg);
+    ULONG reg, sum;
+    UCHAR realSumLo, realSumHi;
+    for (reg = 0; reg <= 0x0B; reg++) {
+        HvOutb(0x70, (UCHAR)reg);
+        g_HvCmosBytes[reg] = (UCHAR)HvInb(0x71);
+    }
+    for (reg = 0x0C; reg <= 0x7F; reg++) g_HvCmosBytes[reg] = HvSeedByte(1, reg);
+    HvOutb(0x70, 0x2E);
+    realSumLo = (UCHAR)HvInb(0x71);
+    HvOutb(0x70, 0x2F);
+    realSumHi = (UCHAR)HvInb(0x71);
+    sum = 0;
+    for (reg = 0x10; reg <= 0x2D; reg++) {
+        HvOutb(0x70, (UCHAR)reg);
+        sum += (ULONG)HvInb(0x71);
+    }
+    if ((UCHAR)(sum & 0xFFu) == realSumLo && (UCHAR)((sum >> 8) & 0xFFu) == realSumHi) {
+        sum = 0;
+        for (reg = 0x10; reg <= 0x2D; reg++) sum += g_HvCmosBytes[reg];
+        g_HvCmosBytes[0x2E] = (UCHAR)(sum & 0xFFu);
+        g_HvCmosBytes[0x2F] = (UCHAR)((sum >> 8) & 0xFFu);
+    }
+    g_HvCmosValid = 1;
 }
 
 /* Resolve wildcard SCFG entries against the GPU (real VID/DID from SGPU when
@@ -826,9 +853,8 @@ static VOID HvHandleCrAccess(PHV_REGS Regs) {
  * and the real CMOS keeps its own values. */
 static ULONG HvRtcRead(ULONG Index) {
     ULONG idx = Index & 0x7Fu;
-    if (idx >= 0x30u && idx <= 0x3Du) return g_HvCmosBytes[idx];
-    if (idx >= 0x62u && idx <= 0x7Fu) return g_HvCmosBytes[idx];
-    /* Pass-through: set the real index, read the real byte. */
+    if (g_HvCmosValid) return g_HvCmosBytes[idx];
+    /* No SPST plan: pass-through to real CMOS RAM. */
     HvOutb(0x70, (UCHAR)(Index & 0x7Fu));
     return HvInb(0x71);
 }
@@ -859,7 +885,10 @@ static VOID HvHandleRtc(PHV_REGS Regs, int isIn, ULONG lapic) {
  * (NVMe-era commands, PACKET) leave the model idle so the data ports read
  * 0xFFFF — the "no device" answer an NVMe-only system would give anyway.
  * Status: 0x50 idle/ready, 0x58 with DRQ while data is pending. */
-static ULONG HvAtaStatus(ULONG Cmd) {
+/* The secondary channel is deviceless: READY, never DRQ — the "no device
+ * on this channel" answer, matching an NVMe-only system. */
+static ULONG HvAtaStatus(ULONG Cmd, int secondary) {
+    if (secondary) return HV_ATA_STATUS_READY;
     if (Cmd == HV_ATA_CMD_IDENTIFY || Cmd == HV_ATA_CMD_READ ||
         Cmd == HV_ATA_CMD_READMULT) {
         return HV_ATA_STATUS_DATA; /* DRDY | DRAT | DRQ */
@@ -875,16 +904,17 @@ static USHORT HvAtaSectorWord(ULONG64 Seed, ULONG Lba, ULONG Off) {
     return (USHORT)(z & 0xFFFFu);
 }
 
-static ULONG HvAtaReadData(ULONG lapic) {
-    ULONG cmd = g_HvAtaCmd[lapic & 0xFFu];
-    ULONG off = g_HvAtaOff[lapic & 0xFFu];
+static ULONG HvAtaReadData(ULONG ch, int secondary) {
+    ULONG cmd = g_HvAtaCmd[ch];
+    ULONG off = g_HvAtaOff[ch];
+    if (secondary) return 0xFFFFu; /* deviceless: no IDENTIFY, no data */
     if (cmd == HV_ATA_CMD_IDENTIFY) {
         if (!g_HvAtaIdValid) return 0xFFFFu;
         if (off >= 512u) return 0xFFFFu;
         return g_HvAtaWords[off >> 1];
     }
     if (cmd == HV_ATA_CMD_READ || cmd == HV_ATA_CMD_READMULT) {
-        ULONG lba = g_HvAtaLba[lapic & 0xFFu];
+        ULONG lba = g_HvAtaLba[ch];
         /* NVMe-only channel (no IDENTIFY device): the drive answers nothing,
          * just like the IDENTIFY path — 0xFF, not seed data. */
         if (!g_HvAtaIdValid) return 0xFFFFu;
@@ -895,72 +925,78 @@ static ULONG HvAtaReadData(ULONG lapic) {
     return 0xFFFFu;
 }
 
-static VOID HvHandleAta(PHV_REGS Regs, int isIn, int size, ULONG port, ULONG lapic) {
+/* Channel-relative ATA handler: off 0-7 = data..status, alt = alternate
+ * status/control. Primary uses ports 0x1F0-0x1F7/0x3F6, secondary
+ * 0x170-0x177/0x376 with its own latch set (index +256) and deviceless
+ * answers. */
+static VOID HvHandleAta(PHV_REGS Regs, int isIn, int size, ULONG port,
+                        ULONG lapic, int secondary) {
     ULONG val = (ULONG)Regs->Rax;
-    ULONG *cmd = &g_HvAtaCmd[lapic & 0xFFu];
+    ULONG ch = (lapic & 0xFFu) + (secondary ? 256u : 0u);
+    ULONG *cmd = &g_HvAtaCmd[ch];
+    ULONG off = port - (secondary ? 0x170u : 0x1F0u);
 
-    if (port == 0x3F6u) {
+    if (port == (secondary ? 0x376u : 0x3F6u)) {
         /* Alternate status / control: reads mirror the status register;
          * writes (nIEN, software reset) are absorbed. */
-        if (isIn) HvSetGuestRax(Regs, size, HvAtaStatus(*cmd));
+        if (isIn) HvSetGuestRax(Regs, size, HvAtaStatus(*cmd, secondary));
         return;
     }
-    if (port == 0x1F0u) {
+    if (off == 0) {
         /* Data register: word accesses only in practice; byte reads return
          * the low half of the current word. */
-        ULONG w = HvAtaReadData(lapic);
+        ULONG w = HvAtaReadData(ch, secondary);
         if (isIn) {
             ULONG v = (size == 1) ? (w & 0xFFu) : w;
             HvSetGuestRax(Regs, size, v);
         }
         /* Data writes (WRITE SECTORS payload) are swallowed. */
-        g_HvAtaOff[lapic & 0xFFu] = (g_HvAtaOff[lapic & 0xFFu] + (ULONG)size) & 0x1FFu;
+        g_HvAtaOff[ch] = (g_HvAtaOff[ch] + (ULONG)size) & 0x1FFu;
         return;
     }
-    if (port == 0x1F1u) {
+    if (off == 1) {
         if (isIn) HvSetGuestRax(Regs, size, HV_ATA_ERR_NONE);
-        else g_HvAtaFeat[lapic & 0xFFu] = val & 0xFFu;
+        else g_HvAtaFeat[ch] = val & 0xFFu;
         return;
     }
-    if (port == 0x1F2u) {
-        if (isIn) HvSetGuestRax(Regs, size, g_HvAtaCount[lapic & 0xFFu] & 0xFFu);
-        else g_HvAtaCount[lapic & 0xFFu] = val & 0xFFu;
+    if (off == 2) {
+        if (isIn) HvSetGuestRax(Regs, size, g_HvAtaCount[ch] & 0xFFu);
+        else g_HvAtaCount[ch] = val & 0xFFu;
         return;
     }
-    if (port >= 0x1F3u && port <= 0x1F5u) {
-        ULONG shift = (port - 0x1F3u) * 8;
+    if (off >= 3 && off <= 5) {
+        ULONG shift = (off - 3) * 8;
         if (isIn) {
-            HvSetGuestRax(Regs, size, (g_HvAtaLba[lapic & 0xFFu] >> shift) & 0xFFu);
+            HvSetGuestRax(Regs, size, (g_HvAtaLba[ch] >> shift) & 0xFFu);
         } else {
-            ULONG lba = g_HvAtaLba[lapic & 0xFFu];
+            ULONG lba = g_HvAtaLba[ch];
             ULONG mask = 0xFFu << shift;
             lba = (lba & ~mask) | ((val << shift) & mask);
-            g_HvAtaLba[lapic & 0xFFu] = lba;
+            g_HvAtaLba[ch] = lba;
         }
         return;
     }
-    if (port == 0x1F6u) {
+    if (off == 6) {
         if (isIn) {
-            HvSetGuestRax(Regs, size, g_HvAtaHead[lapic & 0xFFu] & 0xFFu);
+            HvSetGuestRax(Regs, size, g_HvAtaHead[ch] & 0xFFu);
         } else {
-            g_HvAtaHead[lapic & 0xFFu] = val & 0xFFu;
+            g_HvAtaHead[ch] = val & 0xFFu;
         }
         return;
     }
-    /* 0x1F7: status (read) / command (write). */
+    /* off 7: status (read) / command (write). */
     if (isIn) {
-        HvSetGuestRax(Regs, size, HvAtaStatus(*cmd));
+        HvSetGuestRax(Regs, size, HvAtaStatus(*cmd, secondary));
         return;
     }
     *cmd = val & 0xFFu;
-    g_HvAtaOff[lapic & 0xFFu] = 0; /* any command restarts the buffer */
+    g_HvAtaOff[ch] = 0; /* any command restarts the buffer */
     if (*cmd == HV_ATA_CMD_READ || *cmd == HV_ATA_CMD_READMULT) {
-        /* LBA comes from the drive/head register's low nibble + 0x1F3-0x1F5;
+        /* LBA comes from the drive/head register's low nibble + off 3-5;
          * re-assemble with the head's LBA bit 24 already in g_HvAtaLba. */
-        ULONG head = g_HvAtaHead[lapic & 0xFFu];
-        ULONG lba = g_HvAtaLba[lapic & 0xFFu];
-        lba = (lba & 0x0FFFFFFFu) | ((head & 0x0Fu) << 24);
-        g_HvAtaLba[lapic & 0xFFu] = lba;
+        ULONG lba = g_HvAtaLba[ch];
+        lba = (lba & 0x0FFFFFFFu) | ((g_HvAtaHead[ch] & 0x0Fu) << 24);
+        g_HvAtaLba[ch] = lba;
     }
 }
 
@@ -980,11 +1016,19 @@ static int HvIoDispatch(PHV_REGS Regs, int isIn, ULONG size, ULONG port, ULONG l
         return 1;
     }
     if (port >= 0x1F0u && port <= 0x1F7u) {
-        HvHandleAta(Regs, isIn, size, port, lapic);
+        HvHandleAta(Regs, isIn, size, port, lapic, 0);
+        return 1;
+    }
+    if (port >= 0x170u && port <= 0x177u) {
+        HvHandleAta(Regs, isIn, size, port, lapic, 1);
         return 1;
     }
     if (port == 0x3F6u) {
-        HvHandleAta(Regs, isIn, size, port, lapic);
+        HvHandleAta(Regs, isIn, size, port, lapic, 0);
+        return 1;
+    }
+    if (port == 0x376u) {
+        HvHandleAta(Regs, isIn, size, port, lapic, 1);
         return 1;
     }
     if (port == 0xCF8u) {
@@ -1682,6 +1726,11 @@ VOID SpoofHvInit(VOID) {
                 S->IoA[p >> 3] |= (UCHAR)(1u << (p & 7u));
             }
             S->IoA[0x3F6u >> 3] |= (UCHAR)(1u << (0x3F6u & 7u));
+            /* Legacy-ATA secondary channel (deviceless): 0x170-0x177/0x376. */
+            for (p = 0x170u; p <= 0x177u; p++) {
+                S->IoA[p >> 3] |= (UCHAR)(1u << (p & 7u));
+            }
+            S->IoA[0x376u >> 3] |= (UCHAR)(1u << (0x376u & 7u));
         }
         g_HvSlotCount = i + 1;
     }
