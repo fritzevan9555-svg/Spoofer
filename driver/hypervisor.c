@@ -644,7 +644,8 @@ static int HvEptBuild(VOID) {
     ULONG cpuid1[4], cpuid8[4];
     ULONG64 cap, maxAddr, npml4, i, j;
     ULONG needPts = 0, w;
-    PUCHAR slab = 0, *cursor;
+    PUCHAR slab = 0;
+    PUCHAR cursor;
     ULONG64 *pml4, *pd, *pt;
     HvCpuid(1, 0, cpuid1);
     if ((cpuid1[2] & (1u << 6)) == 0) return 0; /* no EPT */
