@@ -97,6 +97,19 @@ func prepareKernelLoad(p Preflight) ([]Change, []string) {
 	return changes, warnings
 }
 
+// dropTestSigning turns test-signing back off once the driver has loaded
+// this boot: the setting only takes effect at the next boot, so the loaded
+// image is unaffected, and a Vanguard scan after reboot sees no testsigning
+// tell. Callers must only call this after a successful APPLY.
+func dropTestSigning() ([]Change, []string) {
+	cmd := exec.Command("bcdedit", "/set", "testsigning", "off")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, []string{fmt.Sprintf("bcdedit /set testsigning off: %v: %s", err, strings.TrimSpace(string(out)))}
+	}
+	return []Change{{Target: "boot", Key: "testsigning", New: "off"}}, nil
+}
+
 // preflightWarnings is the read-only (dry-run) view.
 func preflightWarnings() []string {
 	p := preflight()

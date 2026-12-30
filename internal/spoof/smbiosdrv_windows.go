@@ -787,6 +787,26 @@ func clearPendingFileDelete() {
 // touched — Microsoft's stock mssmbios service has no such value. Also removes
 // the old "Spoofer Driver Signing" certificate. Best-effort.
 func cleanupLegacyDriver() {
+	// Stale drv*.sys images from older random-name installs: schedule them
+	// for deletion at next boot (a locked loaded image cannot be removed
+	// now); the current driver file is never touched.
+	if sysRoot := os.Getenv("SystemRoot"); sysRoot != "" {
+		if entries, err := os.ReadDir(filepath.Join(sysRoot, `System32\drivers`)); err == nil {
+			for _, e := range entries {
+				name := e.Name()
+				if !strings.HasPrefix(strings.ToLower(name), "drv") || !strings.HasSuffix(strings.ToLower(name), ".sys") {
+					continue
+				}
+				if strings.EqualFold(name, filepath.Base(driverSysRel)) {
+					continue
+				}
+				p := filepath.Join(sysRoot, `System32\drivers`, name)
+				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+					_ = scheduleFileDeleteOnReboot(p)
+				}
+			}
+		}
+	}
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, legacySvcKey, registry.QUERY_VALUE|registry.SET_VALUE)
 	if err != nil {
 		return
@@ -1331,6 +1351,12 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 		}
 		if patched {
 			maskDriverTraces()
+			// Driver is loaded this boot; drop the testsigning tell so the
+			// next boot (when the driver re-applies from DriverData) is clean.
+			if dc, dw := dropTestSigning(); len(dc) > 0 || len(dw) > 0 {
+				changes = append(changes, dc...)
+				warnings = append(warnings, dw...)
+			}
 		}
 		st.SmbiosDriver = &SmbiosDriverRecord{
 			Patched:         patched,
