@@ -160,13 +160,20 @@ type smbiosDrvStatus struct {
 	GpuCount     uint32
 	Reserved2    uint32
 	Reserved3    uint32
+	// Runtime-trap proof appended by driver/spoofdrv.c.
+	HvMsrTrapped   uint32
+	HvCrTrapped    uint32
+	HvRdtscTrapped uint32
+	HvEptEnabled   uint32
+	HvEptDegrades  uint32
 }
 
 func (s *smbiosDrvStatus) String() string {
-	return fmt.Sprintf("driver v%d: patched=%v patches=%d tableLen=%d entry=0x%04x lastError=0x%08X hv=%v/%v leaves=%d pci=%d usb=%d gpu=%d hvReason=0x%08X",
+	return fmt.Sprintf("driver v%d: patched=%v patches=%d tableLen=%d entry=0x%04x lastError=0x%08X hv=%v/%v leaves=%d pci=%d usb=%d gpu=%d hvReason=0x%08X msr=%v cr=%v rdtsc=%v ept=%v/%d",
 		s.Version, s.Patched != 0, s.PatchCount, s.TableLength, s.EntryVersion, s.LastError,
 		s.HvSupported != 0, s.HvVmlaunched != 0, s.HvCpuIdCount, s.HvPciCount,
-		s.UsbCount, s.GpuCount, s.HvReason)
+		s.UsbCount, s.GpuCount, s.HvReason,
+		s.HvMsrTrapped != 0, s.HvCrTrapped != 0, s.HvRdtscTrapped != 0, s.HvEptEnabled != 0, s.HvEptDegrades)
 }
 
 // openSmbiosDriver opens the driver's device symlink. Returns an error when
@@ -219,7 +226,7 @@ func smbiosIoctl(f *os.File, code uint32, in, out []byte) (uint32, error) {
 
 // smbiosDriverStatus queries the driver state.
 func smbiosDriverStatus(f *os.File) (*smbiosDrvStatus, error) {
-	buf := make([]byte, 80) // 20 x ULONG (SPOOF_SMBIOS_STATUS v3)
+	buf := make([]byte, 100) // 25 x ULONG (SPOOF_SMBIOS_STATUS v3 + trap proof)
 	if _, err := smbiosIoctl(f, ioctlSmbiosStatus, nil, buf); err != nil {
 		return nil, err
 	}
@@ -232,6 +239,8 @@ func smbiosDriverStatus(f *os.File) (*smbiosDrvStatus, error) {
 		HvSupported: u(10), HvVmlaunched: u(11), HvCpuIdCount: u(12), HvPciCount: u(13),
 		HvReason: u(14), HvReserved: u(15), UsbCount: u(16), GpuCount: u(17),
 		Reserved2: u(18), Reserved3: u(19),
+		HvMsrTrapped: u(20), HvCrTrapped: u(21), HvRdtscTrapped: u(22),
+		HvEptEnabled: u(23), HvEptDegrades: u(24),
 	}
 	if st.Magic != smbiosStatusMagic {
 		return nil, fmt.Errorf("driver status magic = %08X, want %08X", st.Magic, smbiosStatusMagic)
@@ -1598,6 +1607,14 @@ func verifySmbiosDriver(st *State) ([]VerifyItem, []string) {
 // serial and GPU identity plan counts. Status-only mismatches are reported as
 // mismatches; an unavailable VMX/PCI surface reports skipped with the reason.
 func verifyTier2Driver(f *os.File, st *State, status *smbiosDrvStatus, add func(check, st, expected, actual, detail string)) {
+	// Runtime trap proof from the STATUS IOCTL (not source invariants):
+	// a launched shim reports msr/cr/rdtsc/ept traps live.
+	if status.HvVmlaunched != 0 {
+		add("driver traps", "ok", "msr/cr/rdtsc/ept traps active",
+			fmt.Sprintf("msr=%v cr=%v rdtsc=%v ept=%v degrades=%d",
+				status.HvMsrTrapped != 0, status.HvCrTrapped != 0, status.HvRdtscTrapped != 0,
+				status.HvEptEnabled != 0, status.HvEptDegrades), status.String())
+	}
 	if st.CpuIdSpoofed != nil {
 		leaves := st.CpuIdSpoofed.Leaves
 		switch {

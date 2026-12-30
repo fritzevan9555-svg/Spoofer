@@ -377,6 +377,16 @@ func TestBuildChangeEPSLayout(t *testing.T) {
 	}
 }
 
+func TestBuildPlatformCreateLayout(t *testing.T) {
+	cmd := BuildPlatformCreate(0x40000001, 0x02000001, 0x00000107)
+	if len(cmd) != 10+16 || binary.BigEndian.Uint32(cmd[6:10]) != ccPlatformCreate {
+		t.Fatalf("PlatformCreate len/code %d/%#x", len(cmd), binary.BigEndian.Uint32(cmd[6:10]))
+	}
+	if binary.BigEndian.Uint32(cmd[18:22]) != capTPMProperties || binary.BigEndian.Uint32(cmd[22:26]) != 0x107 {
+		t.Fatalf("PlatformCreate cap/property wrong")
+	}
+}
+
 func TestBuildNVExtendLayout(t *testing.T) {
 	data := []byte{1, 2, 3}
 	cmd := BuildNVExtend(RhOwner, 0x01401000, data)

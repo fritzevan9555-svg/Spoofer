@@ -47,6 +47,8 @@ func TestEPTDriverInvariants(t *testing.T) {
 		"IsDead",
 		"EXIT_RDTSC",
 		"CPU_BASED_RDTSC_EXIT",
+		"IsAhci",
+		"HvEptFindMmio(1u, 6u, 0x24u, 4u)",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("driver/hypervisor.c missing invariant %q", want)

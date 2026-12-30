@@ -512,6 +512,7 @@ typedef struct _HV_EPT_WINDOW {
     ULONG IsRom; /* GPU expansion-ROM BAR: reads answer 0xFF (no VBIOS) */
     ULONG IsDead; /* xHCI/SMBus BAR: reads 0xFF, writes swallowed (dead controller) */
     ULONG IsNvme; /* NVMe BAR0: serial at 0x500 answered with spoofed digits */
+    ULONG IsAhci; /* AHCI BAR5: CAP 64-bit-ABAR bit masked (IDENTIFY via FIS stays real) */
 } HV_EPT_WINDOW, *PHV_EPT_WINDOW;
 static HV_EPT_WINDOW g_HvEptWindows[HV_EPT_MAX_WINDOWS];
 static ULONG g_HvEptWindowCount = 0;
@@ -732,6 +733,7 @@ static VOID HvEptFindMmio(ULONG clsBase, ULONG clsSub, ULONG barReg, ULONG kind)
                 g_HvEptWindows[g_HvEptWindowCount].Va = 0;
                 if (kind == 1u) g_HvEptWindows[g_HvEptWindowCount].IsRom = 1;
                 else if (kind == 2u) g_HvEptWindows[g_HvEptWindowCount].IsDead = 1;
+                else if (kind == 4u) g_HvEptWindows[g_HvEptWindowCount].IsAhci = 1;
                 else g_HvEptWindows[g_HvEptWindowCount].IsNvme = 1;
                 g_HvEptWindowCount++;
                 return;
@@ -769,6 +771,7 @@ static int HvEptBuild(VOID) {
     HvEptFindMmio(9u, 4u, 0x10u, 2u);   /* xHCI */
     HvEptFindMmio(0x0Cu, 5u, 0x10u, 2u); /* SMBus host */
     HvEptFindMmio(6u, 0u, 0x20u, 1u);   /* BIOS ROM / SPI flash BAR4 */
+    HvEptFindMmio(1u, 6u, 0x24u, 4u);   /* AHCI BAR5 */
     /* Count PTs: one per 2MB chunk intersecting a window. */
     for (w = 0; w < g_HvEptWindowCount; w++) {
         ULONG64 first = g_HvEptWindows[w].Base >> 21, last = (g_HvEptWindows[w].Base + g_HvEptWindows[w].Len - 1) >> 21;
@@ -1747,6 +1750,7 @@ static int HvHandleEptViolation(VOID) {
         }
         if (Win->IsTpm && off == 0x0Cu && isStore) return 1; /* swallow */
         for (i = 0; i < size; i++) v |= (ULONG64)M[i] << (8 * i);
+        if (Win->IsAhci && off == 0u && !isStore) v &= 0x7FFFFFFFULL; /* CAP bit31 (64-bit ABAR) off */
         if (Win->IsTpm && off == 0x0Cu) v = (v & 0xFFFF0000ULL) | 0xFFFFULL; /* vendor masked */
         if (Win->IsNvme && off >= 0x500u && off < 0x514u && !isStore) { /* spoofed serial */
             ULONG k; v = 0;
@@ -2204,6 +2208,7 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
         Slot->Launched = TRUE;
         g_SpoofHvState.MsrTrapped = 1;
         g_SpoofHvState.CrTrapped = 1;
+        g_SpoofHvState.RdtscTrapped = 1;
         return STATUS_SUCCESS;
     }
 

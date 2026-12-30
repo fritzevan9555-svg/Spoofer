@@ -121,6 +121,12 @@ typedef struct _SPOOF_SMBIOS_STATUS {
     ULONG GpuCount;
     ULONG Reserved2;
     ULONG Reserved3;
+    /* Append-only runtime-trap proof (filled from SPOOF_HV_STATE). */
+    ULONG HvMsrTrapped;
+    ULONG HvCrTrapped;
+    ULONG HvRdtscTrapped;
+    ULONG HvEptEnabled;
+    ULONG HvEptDegrades;
 } SPOOF_SMBIOS_STATUS, *PSPOOF_SMBIOS_STATUS;
 
 typedef struct _SPOOF_SMBIOS_EXTENSION {
@@ -741,6 +747,11 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Ir
         St->GpuCount = SpoofGpuPlanCount();
         St->Reserved2 = 0;
         St->Reserved3 = 0;
+        St->HvMsrTrapped = g_SpoofHvState.MsrTrapped;
+        St->HvCrTrapped = g_SpoofHvState.CrTrapped;
+        St->HvRdtscTrapped = g_SpoofHvState.RdtscTrapped;
+        St->HvEptEnabled = g_SpoofHvState.EptEnabled;
+        St->HvEptDegrades = g_SpoofHvState.EptDegrades;
         Info = sizeof(SPOOF_SMBIOS_STATUS);
         break;
     }

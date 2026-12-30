@@ -105,6 +105,7 @@ typedef struct _SPOOF_HV_STATE {
     ULONG EptDegrades;/* CPUs that fell back to EPT-off on unknown faults */
     ULONG MsrTrapped; /* 1 = MSR bitmap exits hide FEATURE_CONTROL/VMX MSRs */
     ULONG CrTrapped;  /* 1 = CR-access exits hide CR4.VMXE */
+    ULONG RdtscTrapped; /* 1 = RDTSC exits add timing jitter */
     ULONG Reserved;
 } SPOOF_HV_STATE, *PSPOOF_HV_STATE;
 
