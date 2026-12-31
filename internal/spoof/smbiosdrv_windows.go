@@ -791,10 +791,12 @@ func callClassInstaller(h uintptr, info uintptr) {
 	if callClassInstallerProc == nil {
 		for _, name := range []string{"SetupDiCallClassInstallerW", "SetupDiCallClassInstallerA", "SetupDiCallClassInstaller"} {
 			p := setupapi.NewProc(name)
-			if p.Find() == nil {
+			if ferr := p.Find(); ferr == nil {
 				fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstaller resolved: %s\n", name)
 				callClassInstallerProc = p
 				break
+			} else {
+				fmt.Fprintf(os.Stderr, "uninstall: Find(%s) failed: %v\n", name, ferr)
 			}
 		}
 		if callClassInstallerProc == nil {
