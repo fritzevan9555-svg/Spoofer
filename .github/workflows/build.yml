@@ -290,6 +290,9 @@ jobs:
             Write-Warning "WMI serial pre-reboot is real hardware (driver not loaded yet): want '$wantSerial', got '$got'"
           }
           # Restore must leave no driver artifact behind.
+          & sc.exe stop $dname
+          Write-Host "sc stop exit: $LASTEXITCODE"
+          & sc.exe query $dname
           Invoke-Exe -Label restore -ArgList @("restore")
           & sc.exe query $dname
           Write-Host "sc query exit: $LASTEXITCODE"
