@@ -906,6 +906,13 @@ func restartDeviceByInstanceID(id string) {
 	reinstall := false
 	r2, _, _ := procCMQueryAndRemove.Call(uintptr(devInst), uintptr(unsafe.Pointer(&reinstall)), 0)
 	fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(%s devInst=%d reinstall=F) -> 0x%X\n", id, devInst, r2)
+	// The boot disk itself may refuse removal (CR_REGISTRY_ERROR); remove
+	// its parent (NVMe controller) so the whole subtree unbinds.
+	var parent uint32
+	if rp, _, _ := cfgmgr32.NewProc("CM_Get_Parent").Call(uintptr(unsafe.Pointer(&parent)), uintptr(devInst), 0); rp == 0 {
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Get_Parent(%s devInst=%d) -> parent=%d\n", id, devInst, parent)
+		procCMQueryAndRemove.Call(uintptr(parent), uintptr(unsafe.Pointer(&reinstall)), 0)
+	}
 	mach := make([]uint16, 256)
 	var machLen uint32 = uint32(len(mach))
 	kernel32.NewProc("GetComputerNameW").Call(uintptr(unsafe.Pointer(&mach[0])), uintptr(unsafe.Pointer(&machLen)))
