@@ -989,6 +989,7 @@ func removeDiskDevices() {
 		}
 		if d := binary.LittleEndian.Uint32(info[20:24]); d != 0 {
 			devs = append(devs, d)
+			fmt.Fprintf(os.Stderr, "uninstall: disk device %s devInst=%d\n", deviceInstanceID(h, uintptr(unsafe.Pointer(&info[0]))), d)
 		}
 	}
 	procSetupDiDestroyDeviceInfoList.Call(h)
