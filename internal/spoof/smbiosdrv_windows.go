@@ -781,8 +781,10 @@ func driverServiceRunning(name string) bool {
 	return err == nil && state == serviceRunning
 }
 
-// callClassInstaller resolves SetupDiCallClassInstallerW by trying the
+// callClassInstaller resolves SetupDiCallClassInstaller by trying the
 // W/A/unsuffixed exports, then calls it with DIF_PROPERTYCHANGE (restart).
+// DIF_PROPERTYCHANGE requires pData to point to a PROPERTYCHANGE_PARAMS;
+// passing NULL makes the class installer fail (return 0).
 var callClassInstallerProc *syscall.LazyProc
 
 func callClassInstaller(h uintptr, info uintptr) {
@@ -800,7 +802,15 @@ func callClassInstaller(h uintptr, info uintptr) {
 			return
 		}
 	}
-	r1, _, _ := callClassInstallerProc.Call(h, info, 0x12, 0, 0, 0, 0)
+	// PROPERTYCHANGE_PARAMS: cbSize, StateChange=DICS_PROPCHANGE,
+	// Scope=DICS_FLAG_CONFIGSPECIFIC, OnlyInstalled=TRUE.
+	params := struct {
+		CbSize        uint32
+		StateChange   uint32
+		Scope         uint32
+		OnlyInstalled byte
+	}{16, 0x00000001, 0x00000001, 1}
+	r1, _, _ := callClassInstallerProc.Call(h, info, 0x12, 0, 0, uintptr(unsafe.Pointer(&params)), 0)
 	fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstaller(h=%x) -> %d\n", h, r1)
 }
 
@@ -889,8 +899,10 @@ func uninstallDriverService(classKeys []string) error {
 	fmt.Fprintf(os.Stderr, "uninstall: stop1: %v running=%v\n", stopDriverService(), driverServiceRunning(driverSvcName))
 	if driverServiceRunning(driverSvcName) {
 		restartDeviceStacks(classKeys)
-		time.Sleep(2 * time.Second)
-		fmt.Fprintf(os.Stderr, "uninstall: restart done, stop2: %v running=%v\n", stopDriverService(), driverServiceRunning(driverSvcName))
+		for i := 0; i < 5 && driverServiceRunning(driverSvcName); i++ {
+			time.Sleep(time.Second)
+			fmt.Fprintf(os.Stderr, "uninstall: restart poll %d stop: %v running=%v\n", i, stopDriverService(), driverServiceRunning(driverSvcName))
+		}
 	}
 	if driverServiceRunning(driverSvcName) {
 		unloadDriverByName(driverSvcName)
