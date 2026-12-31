@@ -811,7 +811,7 @@ func restartDeviceStacks(classKeys []string) {
 			continue
 		}
 		h, _, _ := procSetupDiGetClassDevsW.Call(
-			uintptr(unsafe.Pointer(&guid)), 0, 0, 0x00000002|0x00000004) // PRESENT|ALLCLASSES
+			uintptr(unsafe.Pointer(&guid)), 0, 0, 0x00000002) // PRESENT only (ALLCLASSES ignores the GUID)
 		fmt.Fprintf(os.Stderr, "uninstall: restart %s guid=%x h=%x\n", ck, guid, h)
 		if h == 0 || h == ^uintptr(0) {
 			continue
