@@ -138,7 +138,7 @@ var (
 	setupapi               = syscall.NewLazyDLL("setupapi.dll")
 	procSetupDiGetClassDevsW      = setupapi.NewProc("SetupDiGetClassDevsW")
 	procSetupDiEnumDeviceInfo     = setupapi.NewProc("SetupDiEnumDeviceInfo")
-	procSetupDiCallClassInstallW = setupapi.NewProc("SetupDiCallClassInstallW")
+	procSetupDiCallClassInstallW = setupapi.NewProc("SetupDiCallClassInstallerW")
 	procSetupDiDestroyDeviceInfoList = setupapi.NewProc("SetupDiDestroyDeviceInfoList")
 	// kernel32 is the same lazy DLL backend_windows.go uses for CreateFileW.
 	procDeviceIoControl = kernel32.NewProc("DeviceIoControl")
