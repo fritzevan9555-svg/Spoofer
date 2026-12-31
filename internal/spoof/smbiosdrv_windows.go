@@ -903,24 +903,20 @@ func restartDeviceByInstanceID(id string) {
 		fmt.Fprintf(os.Stderr, "uninstall: no CM_Query_And_Remove_SubTree export\n")
 		return
 	}
-	// bReinstall is a C BOOL (4 bytes); Go bool is 1 byte, so use uint32.
-	var reinstall uint32 = 1 // remove + reinstall in one call
-	r2, _, _ := procCMQueryAndRemove.Call(uintptr(devInst), uintptr(unsafe.Pointer(&reinstall)), 0)
-	fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(%s devInst=%d reinstall=T) -> 0x%X\n", id, devInst, r2)
-	// The boot disk itself may refuse removal (CR_REGISTRY_ERROR); remove
-	// its parent (NVMe controller) so the whole subtree unbinds.
+	// CM_Query_And_Remove_SubTree returns CR_REGISTRY_ERROR (0x17) for disks
+	// and all parents. CM_Reenumerate_DevNode(REINSTALL) removes and
+	// rebinds the device in one call, rebuilding its stack.
+	reenum := cfgmgr32.NewProc("CM_Reenumerate_DevNode")
+	r2, _, _ := reenum.Call(uintptr(devInst), 1) // CM_REENUMERATE_REINSTALL
+	fmt.Fprintf(os.Stderr, "uninstall: CM_Reenumerate_DevNode(%s devInst=%d REINSTALL) -> 0x%X\n", id, devInst, r2)
+	// The boot disk itself may refuse; reenumerate its parent (NVMe
+	// controller) so the whole subtree unbinds.
 	var parent uint32
 	if rp, _, _ := cfgmgr32.NewProc("CM_Get_Parent").Call(uintptr(unsafe.Pointer(&parent)), uintptr(devInst), 0); rp == 0 {
 		fmt.Fprintf(os.Stderr, "uninstall: CM_Get_Parent(%s devInst=%d) -> parent=%d\n", id, devInst, parent)
-		var reinstallParent uint32 = 1
-		rp2, _, _ := procCMQueryAndRemove.Call(uintptr(parent), uintptr(unsafe.Pointer(&reinstallParent)), 0)
-		fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(parent=%d reinstall=T) -> 0x%X\n", parent, rp2)
+		rp2, _, _ := reenum.Call(uintptr(parent), 1)
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Reenumerate_DevNode(parent=%d REINSTALL) -> 0x%X\n", parent, rp2)
 	}
-	mach := make([]uint16, 256)
-	var machLen uint32 = uint32(len(mach))
-	kernel32.NewProc("GetComputerNameW").Call(uintptr(unsafe.Pointer(&mach[0])), uintptr(unsafe.Pointer(&machLen)))
-	r3, _, _ := procCMCreateDevNodeW.Call(uintptr(unsafe.Pointer(idPtr)), 0, uintptr(unsafe.Pointer(&mach[0])))
-	fmt.Fprintf(os.Stderr, "uninstall: CM_Create_DevNode(%s) -> 0x%X\n", id, r3)
 }
 
 // deviceInstanceID reads the hardware instance ID (e.g. PCI\VEN_...&0)
