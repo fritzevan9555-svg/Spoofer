@@ -1016,6 +1016,43 @@ func removeDiskDevices() {
 	}
 }
 
+// dumpDeviceServices prints every present device whose registry
+// Device Parameters\Services still lists the driver (i.e. the filter is
+// still recorded in its stack).
+func dumpDeviceServices() {
+	h, _, _ := procSetupDiGetClassDevsW.Call(0, 0, 0, 0x00000002|0x00000004)
+	if h == 0 || h == ^uintptr(0) {
+		return
+	}
+	n := 0
+	for idx := uint32(0); ; idx++ {
+		var info [32]byte
+		binary.LittleEndian.PutUint32(info[0:4], 32)
+		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
+		if r1 == 0 {
+			break
+		}
+		id := deviceInstanceID(h, uintptr(unsafe.Pointer(&info[0])))
+		if id == "" {
+			continue
+		}
+		k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Enum\`+id+`\Device Parameters`, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		svcs, _, _ := k.GetStringsValue("Services")
+		k.Close()
+		for _, s := range svcs {
+			if strings.EqualFold(s, driverSvcName) {
+				fmt.Fprintf(os.Stderr, "uninstall: device %s still lists driver in Services: %v\n", id, svcs)
+				n++
+			}
+		}
+	}
+	procSetupDiDestroyDeviceInfoList.Call(h)
+	fmt.Fprintf(os.Stderr, "uninstall: dumpDeviceServices: %d devices still list driver\n", n)
+}
+
 // reenumerateAll reenumerates every present device and its parent with
 // the given CM_REENUMERATE flag.
 func reenumerateAll(flag uintptr) {
@@ -1295,6 +1332,7 @@ func uninstallDriverService(classKeys []string) error {
 		time.Sleep(5 * time.Second)
 		reenumerateAll(2)
 		time.Sleep(5 * time.Second)
+		dumpDeviceServices()
 		unloadDriverByName(driverSvcName)
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
 	}
