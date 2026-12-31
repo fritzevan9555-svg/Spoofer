@@ -866,8 +866,8 @@ func restartDeviceStacks(classKeys []string) {
 	}
 	var devs []devEnt
 	for idx := uint32(0); ; idx++ {
-		var info [32]byte
-		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
+		var info [40]byte // sizeof(SP_DEVINFO_DATA) on x64
+		binary.LittleEndian.PutUint32(info[0:4], 40) // cbSize
 		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
 		if r1 == 0 {
 			fmt.Fprintf(os.Stderr, "uninstall: restart collected %d devices\n", idx)
@@ -913,8 +913,8 @@ func removeAllDevices() {
 	}
 	n := 0
 	for idx := uint32(0); ; idx++ {
-		var info [32]byte
-		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
+		var info [40]byte // sizeof(SP_DEVINFO_DATA) on x64
+		binary.LittleEndian.PutUint32(info[0:4], 40) // cbSize
 		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
 		if r1 == 0 {
 			break
@@ -952,8 +952,8 @@ func propertyChangeAllDevices() {
 	}
 	n := 0
 	for idx := uint32(0); ; idx++ {
-		var info [32]byte
-		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
+		var info [40]byte // sizeof(SP_DEVINFO_DATA) on x64
+		binary.LittleEndian.PutUint32(info[0:4], 40) // cbSize
 		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
 		if r1 == 0 {
 			break
@@ -1092,8 +1092,9 @@ func uninstallDriverService(classKeys []string) error {
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
-		// Reenumerate all devices (collect-first) then NtUnloadDriver.
-		restartDeviceStacks(classKeys)
+		// DIF_PROPERTYCHANGE (SP_DEVINFO_DATA cbSize=40) restarts each
+		// device properly, then NtUnloadDriver unloads the filter.
+		propertyChangeAllDevices()
 		time.Sleep(2 * time.Second)
 		unloadDriverByName(driverSvcName)
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
