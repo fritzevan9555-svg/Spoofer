@@ -812,7 +812,7 @@ func callClassInstaller(h uintptr, info uintptr) {
 		Scope         uint32
 		OnlyInstalled byte
 	}{16, 0x00000001, 0x00000002, 0}
-	r1, _, _ := callClassInstallerProc.Call(h, info, 0x12, 0, 0, uintptr(unsafe.Pointer(&params)), 0)
+	r1, _, _ := callClassInstallerProc.Call(h, info, 0x12, 0, uintptr(unsafe.Pointer(&params)), 0)
 	le, _, _ := kernel32.NewProc("GetLastError").Call()
 	fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstaller(h=%x info=%x) -> %d lastErr=%d\n", h, info, r1, le)
 }
