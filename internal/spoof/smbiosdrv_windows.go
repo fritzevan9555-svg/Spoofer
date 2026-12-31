@@ -1054,6 +1054,39 @@ func dumpDeviceServices() {
 	fmt.Fprintf(os.Stderr, "uninstall: dumpDeviceServices: %d devices still list driver\n", n)
 }
 
+// removeAllDevNodes removes every present device (devInst >= 5) via
+// CM_Remove_DevNode(CM_REMOVE_NO_RESTART), children first (reverse
+// enumeration order), unbinding all filters.
+func removeAllDevNodes() {
+	h, _, _ := procSetupDiGetClassDevsW.Call(0, 0, 0, 0x00000002|0x00000004)
+	if h == 0 || h == ^uintptr(0) {
+		return
+	}
+	var devs []uint32
+	for idx := uint32(0); ; idx++ {
+		var info [32]byte
+		binary.LittleEndian.PutUint32(info[0:4], 32)
+		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
+		if r1 == 0 {
+			break
+		}
+		if d := binary.LittleEndian.Uint32(info[20:24]); d >= 5 {
+			devs = append(devs, d)
+		}
+	}
+	procSetupDiDestroyDeviceInfoList.Call(h)
+	remove := cfgmgr32.NewProc("CM_Remove_DevNode")
+	n := 0
+	for i := len(devs) - 1; i >= 0; i-- {
+		r, _, _ := remove.Call(uintptr(devs[i]), 1) // CM_REMOVE_NO_RESTART
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Remove_DevNode(devInst=%d) -> 0x%X\n", devs[i], r)
+		if r == 0 {
+			n++
+		}
+	}
+	fmt.Fprintf(os.Stderr, "uninstall: CM_Remove_DevNode removed %d devices\n", n)
+}
+
 // reenumerateAll reenumerates every present device and its parent with
 // the given CM_REENUMERATE flag.
 func reenumerateAll(flag uintptr) {
@@ -1328,12 +1361,8 @@ func uninstallDriverService(classKeys []string) error {
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
-		// Reenumeration with HARDWARE_CHANGE twice, then unload.
-		reenumerateAll(2)
-		time.Sleep(5 * time.Second)
-		reenumerateAll(2)
-		time.Sleep(5 * time.Second)
-		dumpDeviceServices()
+		removeAllDevNodes()
+		time.Sleep(3 * time.Second)
 		unloadDriverByName(driverSvcName)
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
 	}
