@@ -884,10 +884,13 @@ func restartDeviceByInstanceID(id string) {
 	idPtr, _ := syscall.UTF16PtrFromString(id)
 	var devInst uint32
 	r1, _, _ := procCMLocateDevNodeW.Call(uintptr(unsafe.Pointer(&devInst)), uintptr(unsafe.Pointer(idPtr)), 0)
+	fmt.Fprintf(os.Stderr, "uninstall: CM_Locate_DevNode(%s) -> 0x%X devInst=%d\n", id, r1, devInst)
 	if r1 != 0 {
-		fmt.Fprintf(os.Stderr, "uninstall: CM_Locate_DevNode(%s) -> 0x%X\n", id, r1)
 		return
 	}
+	var status, problem uint32
+	r0, _, _ := cfgmgr32.NewProc("CM_Get_DevNode_Status").Call(uintptr(unsafe.Pointer(&status)), uintptr(unsafe.Pointer(&problem)), uintptr(devInst), 0)
+	fmt.Fprintf(os.Stderr, "uninstall: CM_Get_DevNode_Status(devInst=%d) -> 0x%X status=0x%X problem=%d\n", devInst, r0, status, problem)
 	var procCMQueryAndRemove *syscall.LazyProc
 	for _, name := range []string{"CM_Query_And_Remove_SubTreeW", "CM_Query_And_Remove_SubTreeA", "CM_Query_And_Remove_SubTree"} {
 		p := cfgmgr32.NewProc(name)
