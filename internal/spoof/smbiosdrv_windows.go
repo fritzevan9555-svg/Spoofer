@@ -1008,6 +1008,11 @@ func uninstallDriverService(classKeys []string) error {
 		for i := 0; i < 5 && driverServiceRunning(driverSvcName); i++ {
 			restartDeviceStacks(classKeys)
 			time.Sleep(2 * time.Second)
+			if k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}`, registry.QUERY_VALUE); err == nil {
+				uf, _, _ := k.GetStringsValue("UpperFilters")
+				fmt.Fprintf(os.Stderr, "uninstall: disk UpperFilters after reenumerate pass %d: %v\n", i, uf)
+				k.Close()
+			}
 			unloadDriverByName(driverSvcName)
 		}
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
