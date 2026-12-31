@@ -1104,6 +1104,48 @@ func probeClassInstaller() {
 	procSetupDiDestroyDeviceInfoList.Call(h)
 }
 
+// removeDisksNoReinstall removes every present DiskDrive device via
+// CM_Query_And_Remove_SubTree(bReinstall=FALSE, ulFlags=0).
+func removeDisksNoReinstall() {
+	guid, ok := parseClassGUID(diskClassKey)
+	if !ok {
+		return
+	}
+	h, _, _ := procSetupDiGetClassDevsW.Call(uintptr(unsafe.Pointer(&guid)), 0, 0, 0x00000002)
+	if h == 0 || h == ^uintptr(0) {
+		return
+	}
+	var devs []uint32
+	for idx := uint32(0); ; idx++ {
+		var info [32]byte
+		binary.LittleEndian.PutUint32(info[0:4], 32)
+		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
+		if r1 == 0 {
+			break
+		}
+		if d := binary.LittleEndian.Uint32(info[20:24]); d != 0 {
+			devs = append(devs, d)
+		}
+	}
+	procSetupDiDestroyDeviceInfoList.Call(h)
+	var remove *syscall.LazyProc
+	for _, nm := range []string{"CM_Query_And_Remove_SubTreeW", "CM_Query_And_Remove_SubTreeA", "CM_Query_And_Remove_SubTree"} {
+		p := cfgmgr32.NewProc(nm)
+		if p.Find() == nil {
+			remove = p
+			break
+		}
+	}
+	if remove == nil {
+		return
+	}
+	for _, d := range devs {
+		var reinstall uint32 = 0
+		r2, _, _ := remove.Call(uintptr(d), uintptr(unsafe.Pointer(&reinstall)), 0)
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(disk devInst=%d reinstall=F flags=0) -> 0x%X\n", d, r2)
+	}
+}
+
 // disableAndRemoveDisks disables then removes every present DiskDrive
 // device via CM_Disable_DevNode + CM_Query_And_Remove_SubTree.
 func disableAndRemoveDisks() {
@@ -1476,7 +1518,7 @@ func uninstallDriverService(classKeys []string) error {
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
-		probeClassInstaller()
+		removeDisksNoReinstall()
 		time.Sleep(3 * time.Second)
 		unloadDriverByName(driverSvcName)
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
