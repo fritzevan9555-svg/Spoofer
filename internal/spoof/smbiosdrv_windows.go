@@ -761,9 +761,32 @@ func demoteServiceStart(name string) {
 	_ = k.SetDWordValue("Start", 3)
 }
 
+// driverServiceRunning reports whether the named service is RUNNING.
+func driverServiceRunning(name string) bool {
+	scm, err := openSCM()
+	if err != nil {
+		return false
+	}
+	defer procCloseServiceHandle.Call(uintptr(scm))
+	svc, err := openServiceNamed(scm, name, serviceQueryStatus)
+	if err != nil {
+		return false
+	}
+	defer procCloseServiceHandle.Call(uintptr(svc))
+	state, err := serviceState(svc)
+	return err == nil && state == serviceRunning
+}
+
 func uninstallDriverService() error {
 	demoteServiceStart(driverSvcName)
 	_ = stopDriverService()
+	if driverServiceRunning(driverSvcName) {
+		// Still attached as an UpperFilter: rebuild device stacks so the
+		// filter unbinds, then stop again (DriverUnload runs on unbind).
+		_ = exec.Command(`C:\Windows\System32\pnputil.exe`, "/scan-devices").Run()
+		time.Sleep(2 * time.Second)
+		_ = stopDriverService()
+	}
 	deleteDriverPlanValue()
 	_ = deleteServiceNamed(driverSvcName)
 
