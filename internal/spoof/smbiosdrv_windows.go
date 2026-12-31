@@ -139,6 +139,7 @@ var (
 	procSetupDiGetClassDevsW      = setupapi.NewProc("SetupDiGetClassDevsW")
 	procSetupDiEnumDeviceInfo     = setupapi.NewProc("SetupDiEnumDeviceInfo")
 	procSetupDiDestroyDeviceInfoList = setupapi.NewProc("SetupDiDestroyDeviceInfoList")
+	procSetupDiGetDeviceInstanceIdW  = setupapi.NewProc("SetupDiGetDeviceInstanceIdW")
 	// kernel32 is the same lazy DLL backend_windows.go uses for CreateFileW.
 	procDeviceIoControl = kernel32.NewProc("DeviceIoControl")
 	procGetLastError    = kernel32.NewProc("GetLastError")
@@ -841,7 +842,9 @@ func callClassInstaller(h uintptr, info uintptr) {
 
 // restartDeviceStacks rebuilds the device stacks in each class so an
 // UpperFilter unbinds (pnputil /scan-devices does not rebuild class stacks).
-// DIF_PROPERTYCHANGE restarts the device; the filter driver then unloads.
+// SetupDiCallClassInstaller(DIF_PROPERTYCHANGE) returned 0/lastErr 0 for
+// every device on the runner, so restart via pnputil /restart-devices
+// <instanceId> instead.
 func restartDeviceStacks(classKeys []string) {
 	for _, ck := range classKeys {
 		guid, ok := parseClassGUID(ck)
@@ -862,11 +865,28 @@ func restartDeviceStacks(classKeys []string) {
 				fmt.Fprintf(os.Stderr, "uninstall: restart %s enumerated %d devices\n", ck, idx)
 				break
 			}
-			fmt.Fprintf(os.Stderr, "uninstall: restart %s idx=%d cbSize=%d DevInst=%d\n", ck, idx, binary.LittleEndian.Uint32(info[0:4]), binary.LittleEndian.Uint32(info[20:24]))
-			callClassInstaller(h, uintptr(unsafe.Pointer(&info[0])))
+			id := deviceInstanceID(h, uintptr(unsafe.Pointer(&info[0])))
+			if id == "" {
+				continue
+			}
+			out, err := exec.Command("pnputil", "/restart-devices", id).CombinedOutput()
+			fmt.Fprintf(os.Stderr, "uninstall: pnputil restart %s err=%v out=%s\n", id, err, strings.TrimSpace(string(out)))
 		}
 		procSetupDiDestroyDeviceInfoList.Call(h)
 	}
+}
+
+// deviceInstanceID reads the hardware instance ID (e.g. PCI\VEN_...&0)
+// for a device info entry via SetupDiGetDeviceInstanceIdW.
+func deviceInstanceID(h, info uintptr) string {
+	var needed uint32
+	buf := make([]uint16, 256)
+	r1, _, _ := procSetupDiGetDeviceInstanceIdW.Call(h, info, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)*2), uintptr(unsafe.Pointer(&needed)))
+	if r1 == 0 {
+		fmt.Fprintf(os.Stderr, "uninstall: SetupDiGetDeviceInstanceIdW -> 0 needed=%d\n", needed)
+		return ""
+	}
+	return syscall.UTF16ToString(buf)
 }
 
 func parseClassGUID(classKey string) ([16]byte, bool) {
