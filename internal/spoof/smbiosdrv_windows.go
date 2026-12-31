@@ -131,7 +131,7 @@ var (
 	procCreateServiceW     = advapi32.NewProc("CreateServiceW")
 	procStartService       = advapi32.NewProc("StartServiceW")
 	procControlService     = advapi32.NewProc("ControlService")
-	procQueryServiceStatus = advapi32.NewProc("QueryServiceStatusEx")
+	procQueryServiceStatus = advapi32.NewProc("QueryServiceStatus")
 	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
 	procDeleteService      = advapi32.NewProc("DeleteService")
 	procUnloadDriver       = advapi32.NewProc("UnloadDriver")
@@ -709,16 +709,12 @@ func stopServiceNamed(name string) error {
 
 // serviceState reads dwCurrentState via QueryServiceStatusEx.
 func serviceState(svc syscall.Handle) (uint32, error) {
-	// SC_STATUS_PROCESS_INFO: SERVICE_STATUS (7 DWORDs) + dwProcessId +
-	// dwServiceFlags. 36 bytes is plenty.
-	buf := make([]byte, 64)
-	var returned uint32
+	// SERVICE_STATUS: 7 DWORDs; dwCurrentState at offset 4.
+	buf := make([]byte, 28)
 	r1, _, err1 := procQueryServiceStatus.Call(
 		uintptr(svc),
-		uintptr(1), // SC_STATUS_PROCESS_INFO
 		uintptr(unsafe.Pointer(&buf[0])),
 		uintptr(len(buf)),
-		uintptr(unsafe.Pointer(&returned)),
 	)
 	if r1 == 0 {
 		return 0, fmt.Errorf("QueryServiceStatus: %w", err1)
