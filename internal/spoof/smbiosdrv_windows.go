@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -133,6 +134,11 @@ var (
 	procQueryServiceStatus = advapi32.NewProc("QueryServiceStatusEx")
 	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
 	procDeleteService      = advapi32.NewProc("DeleteService")
+	setupapi               = syscall.NewLazyDLL("setupapi.dll")
+	procSetupDiGetClassDevsW      = setupapi.NewProc("SetupDiGetClassDevsW")
+	procSetupDiEnumDeviceInfo     = setupapi.NewProc("SetupDiEnumDeviceInfo")
+	procSetupDiCallClassInstallW = setupapi.NewProc("SetupDiCallClassInstallW")
+	procSetupDiDestroyDeviceInfoList = setupapi.NewProc("SetupDiDestroyDeviceInfoList")
 	// kernel32 is the same lazy DLL backend_windows.go uses for CreateFileW.
 	procDeviceIoControl = kernel32.NewProc("DeviceIoControl")
 	procMoveFileEx      = kernel32.NewProc("MoveFileExW")
@@ -777,13 +783,72 @@ func driverServiceRunning(name string) bool {
 	return err == nil && state == serviceRunning
 }
 
-func uninstallDriverService() error {
+// restartDeviceStacks rebuilds the device stacks in each class so an
+// UpperFilter unbinds (pnputil /scan-devices does not rebuild class stacks).
+// DIF_PROPERTYCHANGE restarts the device; the filter driver then unloads.
+func restartDeviceStacks(classKeys []string) {
+	for _, ck := range classKeys {
+		guid, ok := parseClassGUID(ck)
+		if !ok {
+			continue
+		}
+		h, _, _ := procSetupDiGetClassDevsW.Call(
+			uintptr(unsafe.Pointer(&guid)), 0, 0, 0x00000002|0x00000004) // PRESENT|ALLCLASSES
+		if h == 0 || h == ^uintptr(0) {
+			continue
+		}
+		for idx := uint32(0); ; idx++ {
+			var info [32]byte
+			binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
+			r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
+			if r1 == 0 {
+				break
+			}
+			procSetupDiCallClassInstallW.Call(h, uintptr(unsafe.Pointer(&info[0])), 0x12, 0, 0, 0, 0) // DIF_PROPERTYCHANGE
+		}
+		procSetupDiDestroyDeviceInfoList.Call(h)
+	}
+}
+
+func parseClassGUID(classKey string) ([16]byte, bool) {
+	var guid [16]byte
+	start := strings.Index(classKey, "{")
+	end := strings.Index(classKey, "}")
+	if start < 0 || end < 0 || end-start < 2 {
+		return guid, false
+	}
+	parts := strings.Split(classKey[start+1:end], "-")
+	if len(parts) != 5 {
+		return guid, false
+	}
+	vals := []string{parts[0], parts[1], parts[2], parts[3], parts[4]}
+	sizes := []int{4, 2, 2, 2, 6}
+	off := 0
+	for i, v := range vals {
+		n, err := strconv.ParseUint(v, 16, 64)
+		if err != nil {
+			return guid, false
+		}
+		// little-endian for the first three fields, big-endian for the last two
+		if i < 3 {
+			for j := 0; j < sizes[i]; j++ {
+				guid[off+j] = byte(n >> (8 * j))
+			}
+		} else {
+			for j := 0; j < sizes[i]; j++ {
+				guid[off+j] = byte(n >> (8 * (sizes[i] - 1 - j)))
+			}
+		}
+		off += sizes[i]
+	}
+	return guid, true
+}
+
+func uninstallDriverService(classKeys []string) error {
 	demoteServiceStart(driverSvcName)
 	_ = stopDriverService()
 	if driverServiceRunning(driverSvcName) {
-		// Still attached as an UpperFilter: rebuild device stacks so the
-		// filter unbinds, then stop again (DriverUnload runs on unbind).
-		_ = exec.Command(`C:\Windows\System32\pnputil.exe`, "/scan-devices").Run()
+		restartDeviceStacks(classKeys)
 		time.Sleep(2 * time.Second)
 		_ = stopDriverService()
 	}
@@ -2072,7 +2137,11 @@ func restoreSmbiosDriver(st *State, uninstall bool) ([]Change, []string) {
 	}
 
 	if uninstall {
-		if err := uninstallDriverService(); err != nil {
+		classKeys := []string{diskClassKey}
+		for _, ef := range rec.ExtraFilters {
+			classKeys = append(classKeys, ef.ClassKey)
+		}
+		if err := uninstallDriverService(classKeys); err != nil {
 			warnings = append(warnings, fmt.Sprintf("driver: uninstall service: %v", err))
 		} else {
 			changes = append(changes, Change{
