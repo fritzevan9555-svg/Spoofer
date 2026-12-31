@@ -782,6 +782,7 @@ func driverServiceRunning(name string) bool {
 	}
 	defer procCloseServiceHandle.Call(uintptr(svc))
 	state, err := serviceState(svc)
+	fmt.Fprintf(os.Stderr, "uninstall: driverServiceRunning(%s): state=%d err=%v\n", name, state, err)
 	return err == nil && state == serviceRunning
 }
 
