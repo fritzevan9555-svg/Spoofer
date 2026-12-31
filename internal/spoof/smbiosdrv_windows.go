@@ -715,7 +715,7 @@ func serviceState(svc syscall.Handle) (uint32, error) {
 	var returned uint32
 	r1, _, err1 := procQueryServiceStatus.Call(
 		uintptr(svc),
-		uintptr(2), // SC_STATUS_PROCESS_INFO
+		uintptr(1), // SC_STATUS_PROCESS_INFO
 		uintptr(unsafe.Pointer(&buf[0])),
 		uintptr(len(buf)),
 		uintptr(unsafe.Pointer(&returned)),
