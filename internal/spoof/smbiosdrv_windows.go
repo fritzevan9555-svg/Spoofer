@@ -938,6 +938,36 @@ func removeAllDevices() {
 	procSetupDiDestroyDeviceInfoList.Call(h)
 }
 
+// restartDiskDevices reenumerates every present DiskDrive-class device.
+func restartDiskDevices() {
+	guid, ok := parseClassGUID(diskClassKey)
+	if !ok {
+		return
+	}
+	h, _, _ := procSetupDiGetClassDevsW.Call(uintptr(unsafe.Pointer(&guid)), 0, 0, 0x00000002) // PRESENT
+	if h == 0 || h == ^uintptr(0) {
+		return
+	}
+	var devs []uint32
+	for idx := uint32(0); ; idx++ {
+		var info [32]byte
+		binary.LittleEndian.PutUint32(info[0:4], 32)
+		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
+		if r1 == 0 {
+			break
+		}
+		if d := binary.LittleEndian.Uint32(info[20:24]); d != 0 {
+			devs = append(devs, d)
+		}
+	}
+	procSetupDiDestroyDeviceInfoList.Call(h)
+	reenum := cfgmgr32.NewProc("CM_Reenumerate_DevNode")
+	for _, d := range devs {
+		r2, _, _ := reenum.Call(uintptr(d), 1) // CM_REENUMERATE_REINSTALL
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Reenumerate_DevNode(disk devInst=%d REINSTALL) -> 0x%X\n", d, r2)
+	}
+}
+
 // propertyChangeAllDevices restarts every present device via
 // SetupDiCallClassInstaller(DIF_PROPERTYCHANGE). SP_PROPERTYCHANGE_PARAMS
 // is 4 DWORDs (16 bytes); OnlyInstalled must be uint32, not byte.
@@ -1120,10 +1150,11 @@ func uninstallDriverService(classKeys []string) error {
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
-		// DIF_PROPERTYCHANGE (SP_DEVINFO_DATA cbSize=40) restarts each
-		// device properly, then NtUnloadDriver unloads the filter.
-		propertyChangeAllDevices()
-		time.Sleep(2 * time.Second)
+		// The filter is bound via the DiskDrive class UpperFilters only.
+		// Reenumerate disk devices, wait for the async rebind, then
+		// NtUnloadDriver.
+		restartDiskDevices()
+		time.Sleep(10 * time.Second)
 		unloadDriverByName(driverSvcName)
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
 	}
