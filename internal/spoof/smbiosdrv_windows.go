@@ -1016,6 +1016,37 @@ func removeDiskDevices() {
 	}
 }
 
+// reenumerateAll reenumerates every present device and its parent with
+// the given CM_REENUMERATE flag.
+func reenumerateAll(flag uintptr) {
+	h, _, _ := procSetupDiGetClassDevsW.Call(0, 0, 0, 0x00000002|0x00000004)
+	if h == 0 || h == ^uintptr(0) {
+		return
+	}
+	var devs []uint32
+	for idx := uint32(0); ; idx++ {
+		var info [32]byte
+		binary.LittleEndian.PutUint32(info[0:4], 32)
+		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
+		if r1 == 0 {
+			break
+		}
+		if d := binary.LittleEndian.Uint32(info[20:24]); d != 0 {
+			devs = append(devs, d)
+		}
+	}
+	procSetupDiDestroyDeviceInfoList.Call(h)
+	reenum := cfgmgr32.NewProc("CM_Reenumerate_DevNode")
+	for _, d := range devs {
+		r2, _, _ := reenum.Call(uintptr(d), flag)
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Reenumerate_DevNode(devInst=%d flag=%d) -> 0x%X\n", d, flag, r2)
+		var parent uint32
+		if rp, _, _ := cfgmgr32.NewProc("CM_Get_Parent").Call(uintptr(unsafe.Pointer(&parent)), uintptr(d), 0); rp == 0 && parent != 0 {
+			reenum.Call(uintptr(parent), flag)
+		}
+	}
+}
+
 // removeDevicesDIF removes every present device (devInst >= 5, skipping
 // root system nodes) via SetupDiCallClassInstaller(DIF_REMOVE), unbinding
 // all filters. SP_REMOVEDEVICE_PARAMS is 2 DWORDs (cbSize, Scope).
@@ -1259,11 +1290,11 @@ func uninstallDriverService(classKeys []string) error {
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
-		// Reenumeration does not rebuild stacks here. DIF_REMOVE on
-		// every present device except root system nodes unbinds the
-		// filter outright, then NtUnloadDriver.
-		removeDevicesDIF()
-		time.Sleep(3 * time.Second)
+		// Reenumeration with HARDWARE_CHANGE twice, then unload.
+		reenumerateAll(2)
+		time.Sleep(5 * time.Second)
+		reenumerateAll(2)
+		time.Sleep(5 * time.Second)
 		unloadDriverByName(driverSvcName)
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
 	}
