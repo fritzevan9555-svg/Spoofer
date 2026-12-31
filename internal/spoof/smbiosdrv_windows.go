@@ -790,15 +790,18 @@ func callClassInstaller(h uintptr, info uintptr) {
 		for _, name := range []string{"SetupDiCallClassInstallerW", "SetupDiCallClassInstallerA", "SetupDiCallClassInstaller"} {
 			p := setupapi.NewProc(name)
 			if p.Find() == nil {
+				fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstaller resolved: %s\n", name)
 				callClassInstallerProc = p
 				break
 			}
 		}
 		if callClassInstallerProc == nil {
+			fmt.Fprintf(os.Stderr, "uninstall: no SetupDiCallClassInstaller export found\n")
 			return
 		}
 	}
-	callClassInstallerProc.Call(h, info, 0x12, 0, 0, 0, 0)
+	r1, _, _ := callClassInstallerProc.Call(h, info, 0x12, 0, 0, 0, 0)
+	fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstaller(h=%x) -> %d\n", h, r1)
 }
 
 // restartDeviceStacks rebuilds the device stacks in each class so an
@@ -877,7 +880,8 @@ func unloadDriverByName(name string) {
 		MaximumLength uint16
 		Buffer        *uint16
 	}{uint16((len(us) - 1) * 2), uint16(len(us) * 2), &us[0]}
-	procNtUnloadDriver.Call(uintptr(unsafe.Pointer(&hdr)))
+	r1, _, _ := procNtUnloadDriver.Call(uintptr(unsafe.Pointer(&hdr)))
+	fmt.Fprintf(os.Stderr, "uninstall: NtUnloadDriver(%s) -> 0x%X\n", name, r1)
 }
 
 func uninstallDriverService(classKeys []string) error {
