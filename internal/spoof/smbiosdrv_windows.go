@@ -911,7 +911,9 @@ func restartDeviceByInstanceID(id string) {
 	var parent uint32
 	if rp, _, _ := cfgmgr32.NewProc("CM_Get_Parent").Call(uintptr(unsafe.Pointer(&parent)), uintptr(devInst), 0); rp == 0 {
 		fmt.Fprintf(os.Stderr, "uninstall: CM_Get_Parent(%s devInst=%d) -> parent=%d\n", id, devInst, parent)
-		procCMQueryAndRemove.Call(uintptr(parent), uintptr(unsafe.Pointer(&reinstall)), 0)
+		reinstallParent := true
+		rp2, _, _ := procCMQueryAndRemove.Call(uintptr(parent), uintptr(unsafe.Pointer(&reinstallParent)), 0)
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(parent=%d reinstall=T) -> 0x%X\n", parent, rp2)
 	}
 	mach := make([]uint16, 256)
 	var machLen uint32 = uint32(len(mach))
