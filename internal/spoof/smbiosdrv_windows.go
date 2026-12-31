@@ -965,6 +965,10 @@ func propertyChangeAllDevices() {
 			OnlyInstalled uint32
 		}{16, 0x00000001, 0x00000001, 1} // DICS_PROPCHANGE, CONFIGSPECIFIC
 		r, _, _ := proc.Call(h, uintptr(unsafe.Pointer(&info[0])), 0x12, 0, uintptr(unsafe.Pointer(&params)), 0)
+		if idx < 3 {
+			le, _, _ := procGetLastError.Call()
+			fmt.Fprintf(os.Stderr, "uninstall: DIF_PROPERTYCHANGE idx=%d -> %d lastErr=%d cbSize=%d DevInst=%d\n", idx, r, le, binary.LittleEndian.Uint32(info[0:4]), binary.LittleEndian.Uint32(info[20:24]))
+		}
 		if r != 0 {
 			n++
 		}
