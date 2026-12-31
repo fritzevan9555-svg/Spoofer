@@ -1016,6 +1016,67 @@ func removeDiskDevices() {
 	}
 }
 
+// removeDevicesDIF removes every present device (devInst >= 5, skipping
+// root system nodes) via SetupDiCallClassInstaller(DIF_REMOVE), unbinding
+// all filters. SP_REMOVEDEVICE_PARAMS is 2 DWORDs (cbSize, Scope).
+func removeDevicesDIF() {
+	h, _, _ := procSetupDiGetClassDevsW.Call(0, 0, 0, 0x00000002|0x00000004) // PRESENT | ALLCLASSES
+	if h == 0 || h == ^uintptr(0) {
+		return
+	}
+	type devEnt struct {
+		devInst uint32
+		guid    [16]byte
+	}
+	var devs []devEnt
+	for idx := uint32(0); ; idx++ {
+		var info [32]byte
+		binary.LittleEndian.PutUint32(info[0:4], 32)
+		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
+		if r1 == 0 {
+			break
+		}
+		d := binary.LittleEndian.Uint32(info[20:24])
+		if d >= 5 {
+			var g [16]byte
+			copy(g[:], info[4:20])
+			devs = append(devs, devEnt{d, g})
+		}
+	}
+	procSetupDiDestroyDeviceInfoList.Call(h)
+	proc := setupapi.NewProc("SetupDiCallClassInstallerW")
+	if proc.Find() != nil {
+		proc = setupapi.NewProc("SetupDiCallClassInstaller")
+	}
+	n := 0
+	for _, d := range devs {
+		hc, _, _ := procSetupDiGetClassDevsW.Call(uintptr(unsafe.Pointer(&d.guid)), 0, 0, 0x00000002)
+		if hc == 0 || hc == ^uintptr(0) {
+			continue
+		}
+		for j := uint32(0); ; j++ {
+			var ci [32]byte
+			binary.LittleEndian.PutUint32(ci[0:4], 32)
+			if rr, _, _ := procSetupDiEnumDeviceInfo.Call(hc, uintptr(j), uintptr(unsafe.Pointer(&ci[0]))); rr == 0 {
+				break
+			}
+			if binary.LittleEndian.Uint32(ci[20:24]) != d.devInst {
+				continue
+			}
+			params := struct {
+				CbSize uint32
+				Scope  uint32
+			}{8, 0x00000001} // DICS_FLAG_CONFIGSPECIFIC
+			if r, _, _ := proc.Call(hc, uintptr(unsafe.Pointer(&ci[0])), 0x0A, 0, uintptr(unsafe.Pointer(&params)), 0); r != 0 {
+				n++
+			}
+			break
+		}
+		procSetupDiDestroyDeviceInfoList.Call(hc)
+	}
+	fmt.Fprintf(os.Stderr, "uninstall: DIF_REMOVE succeeded on %d devices\n", n)
+}
+
 // propertyChangeAllDevices restarts every present device via
 // SetupDiCallClassInstaller(DIF_PROPERTYCHANGE). SP_PROPERTYCHANGE_PARAMS
 // is 4 DWORDs (16 bytes); OnlyInstalled must be uint32, not byte.
@@ -1198,10 +1259,10 @@ func uninstallDriverService(classKeys []string) error {
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
-		// Reenumeration alone does not rebuild stacks. Remove+reinstall
-		// each disk device via CM_Query_And_Remove_SubTree, then
-		// NtUnloadDriver.
-		removeDiskDevices()
+		// Reenumeration does not rebuild stacks here. DIF_REMOVE on
+		// every present device except root system nodes unbinds the
+		// filter outright, then NtUnloadDriver.
+		removeDevicesDIF()
 		time.Sleep(3 * time.Second)
 		unloadDriverByName(driverSvcName)
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
