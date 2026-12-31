@@ -1008,6 +1008,11 @@ func removeDiskDevices() {
 		var reinstall uint32 = 1
 		r2, _, _ := remove.Call(uintptr(d), uintptr(unsafe.Pointer(&reinstall)), 0)
 		fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(disk devInst=%d reinstall=T) -> 0x%X\n", d, r2)
+		var parent uint32
+		if rp, _, _ := cfgmgr32.NewProc("CM_Get_Parent").Call(uintptr(unsafe.Pointer(&parent)), uintptr(d), 0); rp == 0 && parent != 0 {
+			rp2, _, _ := remove.Call(uintptr(parent), uintptr(unsafe.Pointer(&reinstall)), 0)
+			fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(parent=%d reinstall=T) -> 0x%X\n", parent, rp2)
+		}
 	}
 }
 
