@@ -812,6 +812,7 @@ func restartDeviceStacks(classKeys []string) {
 		}
 		h, _, _ := procSetupDiGetClassDevsW.Call(
 			uintptr(unsafe.Pointer(&guid)), 0, 0, 0x00000002|0x00000004) // PRESENT|ALLCLASSES
+		fmt.Fprintf(os.Stderr, "uninstall: restart %s guid=%x h=%x\n", ck, guid, h)
 		if h == 0 || h == ^uintptr(0) {
 			continue
 		}
@@ -820,6 +821,7 @@ func restartDeviceStacks(classKeys []string) {
 			binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
 			r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
 			if r1 == 0 {
+				fmt.Fprintf(os.Stderr, "uninstall: restart %s enumerated %d devices\n", ck, idx)
 				break
 			}
 			callClassInstaller(h, uintptr(unsafe.Pointer(&info[0])))
