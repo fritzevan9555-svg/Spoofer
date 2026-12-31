@@ -903,15 +903,16 @@ func restartDeviceByInstanceID(id string) {
 		fmt.Fprintf(os.Stderr, "uninstall: no CM_Query_And_Remove_SubTree export\n")
 		return
 	}
-	reinstall := false
+	// bReinstall is a C BOOL (4 bytes); Go bool is 1 byte, so use uint32.
+	var reinstall uint32 = 1 // remove + reinstall in one call
 	r2, _, _ := procCMQueryAndRemove.Call(uintptr(devInst), uintptr(unsafe.Pointer(&reinstall)), 0)
-	fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(%s devInst=%d reinstall=F) -> 0x%X\n", id, devInst, r2)
+	fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(%s devInst=%d reinstall=T) -> 0x%X\n", id, devInst, r2)
 	// The boot disk itself may refuse removal (CR_REGISTRY_ERROR); remove
 	// its parent (NVMe controller) so the whole subtree unbinds.
 	var parent uint32
 	if rp, _, _ := cfgmgr32.NewProc("CM_Get_Parent").Call(uintptr(unsafe.Pointer(&parent)), uintptr(devInst), 0); rp == 0 {
 		fmt.Fprintf(os.Stderr, "uninstall: CM_Get_Parent(%s devInst=%d) -> parent=%d\n", id, devInst, parent)
-		reinstallParent := true
+		var reinstallParent uint32 = 1
 		rp2, _, _ := procCMQueryAndRemove.Call(uintptr(parent), uintptr(unsafe.Pointer(&reinstallParent)), 0)
 		fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(parent=%d reinstall=T) -> 0x%X\n", parent, rp2)
 	}
