@@ -1055,14 +1055,18 @@ func dumpDeviceServices() {
 }
 
 // removeAllDevNodes removes every present device (devInst >= 5) via
-// CM_Remove_DevNode(CM_REMOVE_NO_RESTART), children first (reverse
-// enumeration order), unbinding all filters.
+// SetupDiRemoveDevice, children first (reverse enumeration order),
+// unbinding all filters.
 func removeAllDevNodes() {
 	h, _, _ := procSetupDiGetClassDevsW.Call(0, 0, 0, 0x00000002|0x00000004)
 	if h == 0 || h == ^uintptr(0) {
 		return
 	}
-	var devs []uint32
+	type devEnt struct {
+		devInst uint32
+		guid    [16]byte
+	}
+	var devs []devEnt
 	for idx := uint32(0); ; idx++ {
 		var info [32]byte
 		binary.LittleEndian.PutUint32(info[0:4], 32)
@@ -1071,31 +1075,36 @@ func removeAllDevNodes() {
 			break
 		}
 		if d := binary.LittleEndian.Uint32(info[20:24]); d >= 5 {
-			devs = append(devs, d)
+			var g [16]byte
+			copy(g[:], info[4:20])
+			devs = append(devs, devEnt{d, g})
 		}
 	}
 	procSetupDiDestroyDeviceInfoList.Call(h)
-	var remove *syscall.LazyProc
-	for _, nm := range []string{"CM_Remove_DevNodeW", "CM_Remove_DevNodeA", "CM_Remove_DevNode", "CM_Remove_DevNodeEx"} {
-		p := cfgmgr32.NewProc(nm)
-		if p.Find() == nil {
-			remove = p
-			break
-		}
-	}
-	if remove == nil {
-		fmt.Fprintf(os.Stderr, "uninstall: CM_Remove_DevNode not found\n")
-		return
-	}
+	remove := setupapi.NewProc("SetupDiRemoveDevice")
 	n := 0
 	for i := len(devs) - 1; i >= 0; i-- {
-		r, _, _ := remove.Call(uintptr(devs[i]), 1) // CM_REMOVE_NO_RESTART
-		fmt.Fprintf(os.Stderr, "uninstall: CM_Remove_DevNode(devInst=%d) -> 0x%X\n", devs[i], r)
-		if r == 0 {
-			n++
+		hc, _, _ := procSetupDiGetClassDevsW.Call(uintptr(unsafe.Pointer(&devs[i].guid)), 0, 0, 0x00000002)
+		if hc == 0 || hc == ^uintptr(0) {
+			continue
 		}
+		for j := uint32(0); ; j++ {
+			var ci [32]byte
+			binary.LittleEndian.PutUint32(ci[0:4], 32)
+			if rr, _, _ := procSetupDiEnumDeviceInfo.Call(hc, uintptr(j), uintptr(unsafe.Pointer(&ci[0]))); rr == 0 {
+				break
+			}
+			if binary.LittleEndian.Uint32(ci[20:24]) != devs[i].devInst {
+				continue
+			}
+			if r, _, _ := remove.Call(hc, uintptr(unsafe.Pointer(&ci[0])), 0, 0, 0); r != 0 {
+				n++
+			}
+			break
+		}
+		procSetupDiDestroyDeviceInfoList.Call(hc)
 	}
-	fmt.Fprintf(os.Stderr, "uninstall: CM_Remove_DevNode removed %d devices\n", n)
+	fmt.Fprintf(os.Stderr, "uninstall: SetupDiRemoveDevice removed %d devices\n", n)
 }
 
 // reenumerateAll reenumerates every present device and its parent with
