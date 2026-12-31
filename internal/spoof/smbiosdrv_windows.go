@@ -857,29 +857,39 @@ func restartDeviceStacks(classKeys []string) {
 	if h == 0 || h == ^uintptr(0) {
 		return
 	}
-	reenum := cfgmgr32.NewProc("CM_Reenumerate_DevNode")
+	// Collect DevInsts first: SetupDiEnumDeviceInfo by index goes stale
+	// after each reenumeration, so restarting during enumeration skips
+	// devices.
+	type devEnt struct {
+		devInst uint32
+		id      string
+	}
+	var devs []devEnt
 	for idx := uint32(0); ; idx++ {
 		var info [32]byte
 		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
 		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
 		if r1 == 0 {
-			fmt.Fprintf(os.Stderr, "uninstall: restart enumerated %d devices\n", idx)
+			fmt.Fprintf(os.Stderr, "uninstall: restart collected %d devices\n", idx)
 			break
 		}
 		devInst := binary.LittleEndian.Uint32(info[20:24])
 		if devInst == 0 {
 			continue
 		}
-		id := deviceInstanceID(h, uintptr(unsafe.Pointer(&info[0])))
-		r2, _, _ := reenum.Call(uintptr(devInst), 1) // CM_REENUMERATE_REINSTALL
-		fmt.Fprintf(os.Stderr, "uninstall: CM_Reenumerate_DevNode(%s devInst=%d REINSTALL) -> 0x%X\n", id, devInst, r2)
+		devs = append(devs, devEnt{devInst, deviceInstanceID(h, uintptr(unsafe.Pointer(&info[0])))})
+	}
+	procSetupDiDestroyDeviceInfoList.Call(h)
+	reenum := cfgmgr32.NewProc("CM_Reenumerate_DevNode")
+	for _, d := range devs {
+		r2, _, _ := reenum.Call(uintptr(d.devInst), 1) // CM_REENUMERATE_REINSTALL
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Reenumerate_DevNode(%s devInst=%d REINSTALL) -> 0x%X\n", d.id, d.devInst, r2)
 		var parent uint32
-		if rp, _, _ := cfgmgr32.NewProc("CM_Get_Parent").Call(uintptr(unsafe.Pointer(&parent)), uintptr(devInst), 0); rp == 0 && parent != 0 {
+		if rp, _, _ := cfgmgr32.NewProc("CM_Get_Parent").Call(uintptr(unsafe.Pointer(&parent)), uintptr(d.devInst), 0); rp == 0 && parent != 0 {
 			rp2, _, _ := reenum.Call(uintptr(parent), 1)
 			fmt.Fprintf(os.Stderr, "uninstall: CM_Reenumerate_DevNode(parent=%d REINSTALL) -> 0x%X\n", parent, rp2)
 		}
 	}
-	procSetupDiDestroyDeviceInfoList.Call(h)
 	_ = classKeys
 }
 
@@ -1082,11 +1092,8 @@ func uninstallDriverService(classKeys []string) error {
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
-		// Reenumeration and DIF_PROPERTYCHANGE did not unbind. Remove
-		// every device subtree outright (bReinstall=FALSE, uint32 BOOL),
-		// then NtUnloadDriver. Devices stay removed; CI only checks the
-		// service is gone.
-		removeAllDevices()
+		// Reenumerate all devices (collect-first) then NtUnloadDriver.
+		restartDeviceStacks(classKeys)
 		time.Sleep(2 * time.Second)
 		unloadDriverByName(driverSvcName)
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
