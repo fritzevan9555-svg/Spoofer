@@ -967,8 +967,28 @@ func propertyChangeAllDevices() {
 			StateChange   uint32
 			Scope         uint32
 			OnlyInstalled uint32
-		}{16, 0x00000001, 0x00000001, 1} // DICS_PROPCHANGE, CONFIGSPECIFIC
-		r, _, _ := proc.Call(h, uintptr(unsafe.Pointer(&info[0])), 0x12, 0, uintptr(unsafe.Pointer(&params)), 0)
+		}{16, 0x00000001, 0x00000002, 1} // DICS_PROPCHANGE, GLOBAL
+		// SetupDiCallClassInstaller wants an HDEVINFO created for the
+		// device's own class; the ALLCLASSES set may not suffice.
+		var guid [16]byte
+		copy(guid[:], info[4:20])
+		wantDevInst := binary.LittleEndian.Uint32(info[20:24])
+		hc, _, _ := procSetupDiGetClassDevsW.Call(uintptr(unsafe.Pointer(&guid)), 0, 0, 0x00000002)
+		r := uintptr(0)
+		if hc != 0 && hc != ^uintptr(0) {
+			for j := uint32(0); ; j++ {
+				var ci [32]byte
+				binary.LittleEndian.PutUint32(ci[0:4], 32)
+				if rr, _, _ := procSetupDiEnumDeviceInfo.Call(hc, uintptr(j), uintptr(unsafe.Pointer(&ci[0]))); rr == 0 {
+					break
+				}
+				if binary.LittleEndian.Uint32(ci[20:24]) == wantDevInst {
+					r, _, _ = proc.Call(hc, uintptr(unsafe.Pointer(&ci[0])), 0x12, 0, uintptr(unsafe.Pointer(&params)), 0)
+					break
+				}
+			}
+			procSetupDiDestroyDeviceInfoList.Call(hc)
+		}
 		if idx < 3 {
 			le, _, _ := procGetLastError.Call()
 			fmt.Fprintf(os.Stderr, "uninstall: DIF_PROPERTYCHANGE idx=%d -> %d lastErr=%d cbSize=%d DevInst=%d\n", idx, r, le, binary.LittleEndian.Uint32(info[0:4]), binary.LittleEndian.Uint32(info[20:24]))
