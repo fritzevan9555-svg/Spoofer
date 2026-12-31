@@ -1036,7 +1036,7 @@ func dumpDeviceServices() {
 		if id == "" {
 			continue
 		}
-		k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Enum\`+id, registry.QUERY_VALUE)
+		k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Enum\`+id+`\Device Parameters`, registry.QUERY_VALUE)
 		if err != nil {
 			continue
 		}
