@@ -134,6 +134,7 @@ var (
 	procQueryServiceStatus = advapi32.NewProc("QueryServiceStatusEx")
 	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
 	procDeleteService      = advapi32.NewProc("DeleteService")
+	procUnloadDriver       = advapi32.NewProc("UnloadDriver")
 	setupapi               = syscall.NewLazyDLL("setupapi.dll")
 	procSetupDiGetClassDevsW      = setupapi.NewProc("SetupDiGetClassDevsW")
 	procSetupDiEnumDeviceInfo     = setupapi.NewProc("SetupDiEnumDeviceInfo")
@@ -844,6 +845,13 @@ func parseClassGUID(classKey string) ([16]byte, bool) {
 	return guid, true
 }
 
+// unloadDriverByName calls advapi32 UnloadDriver (NtUnloadDriver), which
+// unloads a boot-start driver instance SCM refuses to stop (1052).
+func unloadDriverByName(name string) {
+	namePtr, _ := syscall.UTF16PtrFromString(name)
+	procUnloadDriver.Call(uintptr(unsafe.Pointer(namePtr)))
+}
+
 func uninstallDriverService(classKeys []string) error {
 	demoteServiceStart(driverSvcName)
 	_ = stopDriverService()
@@ -851,6 +859,10 @@ func uninstallDriverService(classKeys []string) error {
 		restartDeviceStacks(classKeys)
 		time.Sleep(2 * time.Second)
 		_ = stopDriverService()
+	}
+	if driverServiceRunning(driverSvcName) {
+		unloadDriverByName(driverSvcName)
+		time.Sleep(1 * time.Second)
 	}
 	deleteDriverPlanValue()
 	_ = deleteServiceNamed(driverSvcName)
