@@ -883,6 +883,41 @@ func restartDeviceStacks(classKeys []string) {
 	_ = classKeys
 }
 
+// propertyChangeAllDevices restarts every present device via
+// SetupDiCallClassInstaller(DIF_PROPERTYCHANGE). SP_PROPERTYCHANGE_PARAMS
+// is 4 DWORDs (16 bytes); OnlyInstalled must be uint32, not byte.
+func propertyChangeAllDevices() {
+	h, _, _ := procSetupDiGetClassDevsW.Call(0, 0, 0, 0x00000002|0x00000004) // PRESENT | ALLCLASSES
+	if h == 0 || h == ^uintptr(0) {
+		return
+	}
+	proc := setupapi.NewProc("SetupDiCallClassInstallerW")
+	if proc.Find() != nil {
+		proc = setupapi.NewProc("SetupDiCallClassInstaller")
+	}
+	n := 0
+	for idx := uint32(0); ; idx++ {
+		var info [32]byte
+		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
+		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
+		if r1 == 0 {
+			break
+		}
+		params := struct {
+			CbSize        uint32
+			StateChange   uint32
+			Scope         uint32
+			OnlyInstalled uint32
+		}{16, 0x00000001, 0x00000001, 1} // DICS_PROPCHANGE, CONFIGSPECIFIC
+		r, _, _ := proc.Call(h, uintptr(unsafe.Pointer(&info[0])), 0x12, 0, uintptr(unsafe.Pointer(&params)), 0)
+		if r != 0 {
+			n++
+		}
+	}
+	fmt.Fprintf(os.Stderr, "uninstall: DIF_PROPERTYCHANGE succeeded on %d devices\n", n)
+	procSetupDiDestroyDeviceInfoList.Call(h)
+}
+
 // restartDeviceByInstanceID removes and recreates the device node, which
 // rebuilds its driver stack and unbinds any UpperFilter.
 func restartDeviceByInstanceID(id string) {
@@ -1002,17 +1037,12 @@ func uninstallDriverService(classKeys []string) error {
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
-		// One reenumeration pass may not unbind every stack (children
-		// before parents, async rebinds). Alternate reenumerate and
-		// NtUnloadDriver until the driver unloads.
-		for i := 0; i < 5 && driverServiceRunning(driverSvcName); i++ {
-			restartDeviceStacks(classKeys)
+		// Reenumeration alone did not unbind (UpperFilters clean, still
+		// RUNNING). DIF_PROPERTYCHANGE via SetupDiCallClassInstaller
+		// restarts each device properly; then NtUnloadDriver.
+		for i := 0; i < 3 && driverServiceRunning(driverSvcName); i++ {
+			propertyChangeAllDevices()
 			time.Sleep(2 * time.Second)
-			if k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}`, registry.QUERY_VALUE); err == nil {
-				uf, _, _ := k.GetStringsValue("UpperFilters")
-				fmt.Fprintf(os.Stderr, "uninstall: disk UpperFilters after reenumerate pass %d: %v\n", i, uf)
-				k.Close()
-			}
 			unloadDriverByName(driverSvcName)
 		}
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
