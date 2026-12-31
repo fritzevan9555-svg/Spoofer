@@ -1510,6 +1510,8 @@ func unloadDriverByName(name string) {
 func uninstallDriverService(classKeys []string) error {
 	demoteServiceStart(driverSvcName)
 	fmt.Fprintf(os.Stderr, "uninstall: stop1: %v running=%v\n", stopDriverService(), driverServiceRunning(driverSvcName))
+	unloadDriverByName(driverSvcName)
+	fmt.Fprintf(os.Stderr, "uninstall: early unload running=%v\n", driverServiceRunning(driverSvcName))
 	if driverServiceRunning(driverSvcName) {
 		restartDeviceStacks(classKeys)
 		// Reenumeration is asynchronous on this runner; give PNP time to
