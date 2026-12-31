@@ -811,7 +811,8 @@ func callClassInstaller(h uintptr, info uintptr) {
 		OnlyInstalled byte
 	}{16, 0x00000001, 0x00000001, 1}
 	r1, _, _ := callClassInstallerProc.Call(h, info, 0x12, 0, 0, uintptr(unsafe.Pointer(&params)), 0)
-	fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstaller(h=%x) -> %d\n", h, r1)
+	le, _, _ := kernel32.NewProc("GetLastError").Call()
+	fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstaller(h=%x info=%x) -> %d lastErr=%d\n", h, info, r1, le)
 }
 
 // restartDeviceStacks rebuilds the device stacks in each class so an
@@ -837,6 +838,7 @@ func restartDeviceStacks(classKeys []string) {
 				fmt.Fprintf(os.Stderr, "uninstall: restart %s enumerated %d devices\n", ck, idx)
 				break
 			}
+			fmt.Fprintf(os.Stderr, "uninstall: restart %s idx=%d cbSize=%d DevInst=%d\n", ck, idx, binary.LittleEndian.Uint32(info[0:4]), binary.LittleEndian.Uint32(info[20:24]))
 			callClassInstaller(h, uintptr(unsafe.Pointer(&info[0])))
 		}
 		procSetupDiDestroyDeviceInfoList.Call(h)
