@@ -1002,8 +1002,14 @@ func uninstallDriverService(classKeys []string) error {
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
-		unloadDriverByName(driverSvcName)
-		time.Sleep(1 * time.Second)
+		// One reenumeration pass may not unbind every stack (children
+		// before parents, async rebinds). Alternate reenumerate and
+		// NtUnloadDriver until the driver unloads.
+		for i := 0; i < 5 && driverServiceRunning(driverSvcName); i++ {
+			restartDeviceStacks(classKeys)
+			time.Sleep(2 * time.Second)
+			unloadDriverByName(driverSvcName)
+		}
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
 	}
 	deleteDriverPlanValue()
