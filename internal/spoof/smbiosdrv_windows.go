@@ -748,7 +748,21 @@ func deleteServiceNamed(name string) error {
 	return nil
 }
 
+// demoteServiceStart rewrites Start to DEMAND_START (3). Boot-start (0) and
+// system-start (1) kernel drivers cannot be stopped via SCM (1052), so
+// uninstall must demote first or DriverUnload never runs.
+func demoteServiceStart(name string) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\`+name,
+		registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	_ = k.SetDWordValue("Start", 3)
+}
+
 func uninstallDriverService() error {
+	demoteServiceStart(driverSvcName)
 	_ = stopDriverService()
 	deleteDriverPlanValue()
 	_ = deleteServiceNamed(driverSvcName)
