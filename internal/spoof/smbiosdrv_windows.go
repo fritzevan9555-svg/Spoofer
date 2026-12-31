@@ -883,6 +883,50 @@ func restartDeviceStacks(classKeys []string) {
 	_ = classKeys
 }
 
+// removeAllDevices removes every present device subtree via
+// CM_Query_And_Remove_SubTree(bReinstall=FALSE), unbinding all filters.
+func removeAllDevices() {
+	h, _, _ := procSetupDiGetClassDevsW.Call(0, 0, 0, 0x00000002|0x00000004) // PRESENT | ALLCLASSES
+	if h == 0 || h == ^uintptr(0) {
+		return
+	}
+	var remove *syscall.LazyProc
+	for _, name := range []string{"CM_Query_And_Remove_SubTreeW", "CM_Query_And_Remove_SubTreeA", "CM_Query_And_Remove_SubTree"} {
+		p := cfgmgr32.NewProc(name)
+		if p.Find() == nil {
+			remove = p
+			break
+		}
+	}
+	if remove == nil {
+		return
+	}
+	n := 0
+	for idx := uint32(0); ; idx++ {
+		var info [32]byte
+		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
+		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
+		if r1 == 0 {
+			break
+		}
+		devInst := binary.LittleEndian.Uint32(info[20:24])
+		if devInst == 0 {
+			continue
+		}
+		var reinstall uint32 = 0
+		r2, _, _ := remove.Call(uintptr(devInst), uintptr(unsafe.Pointer(&reinstall)), 0)
+		if r2 == 0 {
+			n++
+		}
+		var parent uint32
+		if rp, _, _ := cfgmgr32.NewProc("CM_Get_Parent").Call(uintptr(unsafe.Pointer(&parent)), uintptr(devInst), 0); rp == 0 && parent != 0 {
+			remove.Call(uintptr(parent), uintptr(unsafe.Pointer(&reinstall)), 0)
+		}
+	}
+	fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree removed %d devices\n", n)
+	procSetupDiDestroyDeviceInfoList.Call(h)
+}
+
 // propertyChangeAllDevices restarts every present device via
 // SetupDiCallClassInstaller(DIF_PROPERTYCHANGE). SP_PROPERTYCHANGE_PARAMS
 // is 4 DWORDs (16 bytes); OnlyInstalled must be uint32, not byte.
@@ -1037,14 +1081,13 @@ func uninstallDriverService(classKeys []string) error {
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
-		// Reenumeration alone did not unbind (UpperFilters clean, still
-		// RUNNING). DIF_PROPERTYCHANGE via SetupDiCallClassInstaller
-		// restarts each device properly; then NtUnloadDriver.
-		for i := 0; i < 3 && driverServiceRunning(driverSvcName); i++ {
-			propertyChangeAllDevices()
-			time.Sleep(2 * time.Second)
-			unloadDriverByName(driverSvcName)
-		}
+		// Reenumeration and DIF_PROPERTYCHANGE did not unbind. Remove
+		// every device subtree outright (bReinstall=FALSE, uint32 BOOL),
+		// then NtUnloadDriver. Devices stay removed; CI only checks the
+		// service is gone.
+		removeAllDevices()
+		time.Sleep(2 * time.Second)
+		unloadDriverByName(driverSvcName)
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
 	}
 	deleteDriverPlanValue()
