@@ -849,33 +849,38 @@ func callClassInstaller(h uintptr, info uintptr) {
 // every device on the runner, so restart via pnputil /restart-devices
 // <instanceId> instead.
 func restartDeviceStacks(classKeys []string) {
-	for _, ck := range classKeys {
-		guid, ok := parseClassGUID(ck)
-		if !ok {
-			continue
-		}
-		h, _, _ := procSetupDiGetClassDevsW.Call(
-			uintptr(unsafe.Pointer(&guid)), 0, 0, 0x00000002) // PRESENT only (ALLCLASSES ignores the GUID)
-		fmt.Fprintf(os.Stderr, "uninstall: restart %s guid=%x h=%x\n", ck, guid, h)
-		if h == 0 || h == ^uintptr(0) {
-			continue
-		}
-		for idx := uint32(0); ; idx++ {
-			var info [32]byte
-			binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
-			r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
-			if r1 == 0 {
-				fmt.Fprintf(os.Stderr, "uninstall: restart %s enumerated %d devices\n", ck, idx)
-				break
-			}
-			id := deviceInstanceID(h, uintptr(unsafe.Pointer(&info[0])))
-			if id == "" {
-				continue
-			}
-			restartDeviceByInstanceID(id)
-		}
-		procSetupDiDestroyDeviceInfoList.Call(h)
+	// Per-class enumeration missed stacks (the filter may be bound through a
+	// class with no direct devices). Reenumerate every present device and
+	// its parent; CM_Reenumerate_DevNode(REINSTALL) rebuilds each stack.
+	h, _, _ := procSetupDiGetClassDevsW.Call(0, 0, 0, 0x00000002|0x00000004) // PRESENT | ALLCLASSES
+	fmt.Fprintf(os.Stderr, "uninstall: restart all present devices h=%x\n", h)
+	if h == 0 || h == ^uintptr(0) {
+		return
 	}
+	reenum := cfgmgr32.NewProc("CM_Reenumerate_DevNode")
+	for idx := uint32(0); ; idx++ {
+		var info [32]byte
+		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
+		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
+		if r1 == 0 {
+			fmt.Fprintf(os.Stderr, "uninstall: restart enumerated %d devices\n", idx)
+			break
+		}
+		devInst := binary.LittleEndian.Uint32(info[20:24])
+		if devInst == 0 {
+			continue
+		}
+		id := deviceInstanceID(h, uintptr(unsafe.Pointer(&info[0])))
+		r2, _, _ := reenum.Call(uintptr(devInst), 1) // CM_REENUMERATE_REINSTALL
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Reenumerate_DevNode(%s devInst=%d REINSTALL) -> 0x%X\n", id, devInst, r2)
+		var parent uint32
+		if rp, _, _ := cfgmgr32.NewProc("CM_Get_Parent").Call(uintptr(unsafe.Pointer(&parent)), uintptr(devInst), 0); rp == 0 && parent != 0 {
+			rp2, _, _ := reenum.Call(uintptr(parent), 1)
+			fmt.Fprintf(os.Stderr, "uninstall: CM_Reenumerate_DevNode(parent=%d REINSTALL) -> 0x%X\n", parent, rp2)
+		}
+	}
+	procSetupDiDestroyDeviceInfoList.Call(h)
+	_ = classKeys
 }
 
 // restartDeviceByInstanceID removes and recreates the device node, which
