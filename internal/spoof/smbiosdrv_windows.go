@@ -915,6 +915,7 @@ func removeAllDevices() {
 		}
 		var reinstall uint32 = 0
 		r2, _, _ := remove.Call(uintptr(devInst), uintptr(unsafe.Pointer(&reinstall)), 0)
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(devInst=%d) -> 0x%X\n", devInst, r2)
 		if r2 == 0 {
 			n++
 		}
