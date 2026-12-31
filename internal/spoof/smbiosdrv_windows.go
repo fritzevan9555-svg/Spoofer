@@ -968,6 +968,48 @@ func restartDiskDevices() {
 	}
 }
 
+// removeDiskDevices removes and reinstalls every present DiskDrive-class
+// device via CM_Query_And_Remove_SubTree(bReinstall=TRUE).
+func removeDiskDevices() {
+	guid, ok := parseClassGUID(diskClassKey)
+	if !ok {
+		return
+	}
+	h, _, _ := procSetupDiGetClassDevsW.Call(uintptr(unsafe.Pointer(&guid)), 0, 0, 0x00000002) // PRESENT
+	if h == 0 || h == ^uintptr(0) {
+		return
+	}
+	var devs []uint32
+	for idx := uint32(0); ; idx++ {
+		var info [32]byte
+		binary.LittleEndian.PutUint32(info[0:4], 32)
+		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
+		if r1 == 0 {
+			break
+		}
+		if d := binary.LittleEndian.Uint32(info[20:24]); d != 0 {
+			devs = append(devs, d)
+		}
+	}
+	procSetupDiDestroyDeviceInfoList.Call(h)
+	var remove *syscall.LazyProc
+	for _, name := range []string{"CM_Query_And_Remove_SubTreeW", "CM_Query_And_Remove_SubTreeA", "CM_Query_And_Remove_SubTree"} {
+		p := cfgmgr32.NewProc(name)
+		if p.Find() == nil {
+			remove = p
+			break
+		}
+	}
+	if remove == nil {
+		return
+	}
+	for _, d := range devs {
+		var reinstall uint32 = 1
+		r2, _, _ := remove.Call(uintptr(d), uintptr(unsafe.Pointer(&reinstall)), 0)
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(disk devInst=%d reinstall=T) -> 0x%X\n", d, r2)
+	}
+}
+
 // propertyChangeAllDevices restarts every present device via
 // SetupDiCallClassInstaller(DIF_PROPERTYCHANGE). SP_PROPERTYCHANGE_PARAMS
 // is 4 DWORDs (16 bytes); OnlyInstalled must be uint32, not byte.
@@ -1150,11 +1192,11 @@ func uninstallDriverService(classKeys []string) error {
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
-		// The filter is bound via the DiskDrive class UpperFilters only.
-		// Reenumerate disk devices, wait for the async rebind, then
+		// Reenumeration alone does not rebuild stacks. Remove+reinstall
+		// each disk device via CM_Query_And_Remove_SubTree, then
 		// NtUnloadDriver.
-		restartDiskDevices()
-		time.Sleep(10 * time.Second)
+		removeDiskDevices()
+		time.Sleep(3 * time.Second)
 		unloadDriverByName(driverSvcName)
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
 	}
