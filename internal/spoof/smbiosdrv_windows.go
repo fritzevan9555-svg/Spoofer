@@ -1075,7 +1075,18 @@ func removeAllDevNodes() {
 		}
 	}
 	procSetupDiDestroyDeviceInfoList.Call(h)
-	remove := cfgmgr32.NewProc("CM_Remove_DevNode")
+	var remove *syscall.LazyProc
+	for _, nm := range []string{"CM_Remove_DevNodeW", "CM_Remove_DevNodeA", "CM_Remove_DevNode", "CM_Remove_DevNodeEx"} {
+		p := cfgmgr32.NewProc(nm)
+		if p.Find() == nil {
+			remove = p
+			break
+		}
+	}
+	if remove == nil {
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Remove_DevNode not found\n")
+		return
+	}
 	n := 0
 	for i := len(devs) - 1; i >= 0; i-- {
 		r, _, _ := remove.Call(uintptr(devs[i]), 1) // CM_REMOVE_NO_RESTART
