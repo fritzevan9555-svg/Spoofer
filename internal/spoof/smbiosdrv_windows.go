@@ -1040,8 +1040,11 @@ func dumpDeviceServices() {
 		if err != nil {
 			continue
 		}
-		svcs, _, _ := k.GetStringsValue("Services")
+		svcs, _, serr := k.GetStringsValue("Services")
 		k.Close()
+		if idx < 3 {
+			fmt.Fprintf(os.Stderr, "uninstall: dump %s Services=%v err=%v\n", id, svcs, serr)
+		}
 		for _, s := range svcs {
 			if strings.EqualFold(s, driverSvcName) {
 				fmt.Fprintf(os.Stderr, "uninstall: device %s still lists driver in Services: %v\n", id, svcs)
