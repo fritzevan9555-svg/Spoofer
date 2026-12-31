@@ -866,8 +866,8 @@ func restartDeviceStacks(classKeys []string) {
 	}
 	var devs []devEnt
 	for idx := uint32(0); ; idx++ {
-		var info [40]byte // sizeof(SP_DEVINFO_DATA) on x64
-		binary.LittleEndian.PutUint32(info[0:4], 40) // cbSize
+		var info [32]byte // sizeof(SP_DEVINFO_DATA)
+		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
 		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
 		if r1 == 0 {
 			fmt.Fprintf(os.Stderr, "uninstall: restart collected %d devices\n", idx)
@@ -913,8 +913,8 @@ func removeAllDevices() {
 	}
 	n := 0
 	for idx := uint32(0); ; idx++ {
-		var info [40]byte // sizeof(SP_DEVINFO_DATA) on x64
-		binary.LittleEndian.PutUint32(info[0:4], 40) // cbSize
+		var info [32]byte // sizeof(SP_DEVINFO_DATA)
+		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
 		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
 		if r1 == 0 {
 			break
@@ -947,13 +947,17 @@ func propertyChangeAllDevices() {
 		return
 	}
 	proc := setupapi.NewProc("SetupDiCallClassInstallerW")
-	if proc.Find() != nil {
+	if ferr := proc.Find(); ferr != nil {
+		fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstallerW Find: %v\n", ferr)
 		proc = setupapi.NewProc("SetupDiCallClassInstaller")
+		if ferr2 := proc.Find(); ferr2 != nil {
+			fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstaller Find: %v\n", ferr2)
+		}
 	}
 	n := 0
 	for idx := uint32(0); ; idx++ {
-		var info [40]byte // sizeof(SP_DEVINFO_DATA) on x64
-		binary.LittleEndian.PutUint32(info[0:4], 40) // cbSize
+		var info [32]byte // sizeof(SP_DEVINFO_DATA)
+		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
 		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
 		if r1 == 0 {
 			break
