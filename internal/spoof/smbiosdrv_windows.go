@@ -141,8 +141,7 @@ var (
 	procSetupDiDestroyDeviceInfoList = setupapi.NewProc("SetupDiDestroyDeviceInfoList")
 	procSetupDiGetDeviceInstanceIdW  = setupapi.NewProc("SetupDiGetDeviceInstanceIdW")
 	cfgmgr32              = syscall.NewLazyDLL("cfgmgr32.dll")
-	procCMLocateDevNodeW   = cfgmgr32.NewProc("CM_Locate_DevNodeW")
-	procCMQueryAndRemove   = cfgmgr32.NewProc("CM_Query_And_Remove_SubTree")
+	procCMLocateDevNodeW  = cfgmgr32.NewProc("CM_Locate_DevNodeW")
 	procCMCreateDevNodeW  = cfgmgr32.NewProc("CM_Create_DevNodeW")
 	// kernel32 is the same lazy DLL backend_windows.go uses for CreateFileW.
 	procDeviceIoControl = kernel32.NewProc("DeviceIoControl")
@@ -887,6 +886,18 @@ func restartDeviceByInstanceID(id string) {
 	r1, _, _ := procCMLocateDevNodeW.Call(uintptr(unsafe.Pointer(&devInst)), uintptr(unsafe.Pointer(idPtr)), 0)
 	if r1 != 0 {
 		fmt.Fprintf(os.Stderr, "uninstall: CM_Locate_DevNode(%s) -> 0x%X\n", id, r1)
+		return
+	}
+	var procCMQueryAndRemove *syscall.LazyProc
+	for _, name := range []string{"CM_Query_And_Remove_SubTreeW", "CM_Query_And_Remove_SubTreeA", "CM_Query_And_Remove_SubTree"} {
+		p := cfgmgr32.NewProc(name)
+		if p.Find() == nil {
+			procCMQueryAndRemove = p
+			break
+		}
+	}
+	if procCMQueryAndRemove == nil {
+		fmt.Fprintf(os.Stderr, "uninstall: no CM_Query_And_Remove_SubTree export\n")
 		return
 	}
 	r2, _, _ := procCMQueryAndRemove.Call(uintptr(devInst), 0, 0)
