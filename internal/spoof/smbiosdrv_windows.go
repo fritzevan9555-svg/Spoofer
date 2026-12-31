@@ -854,15 +854,16 @@ func unloadDriverByName(name string) {
 
 func uninstallDriverService(classKeys []string) error {
 	demoteServiceStart(driverSvcName)
-	_ = stopDriverService()
+	fmt.Fprintf(os.Stderr, "uninstall: stop1: %v running=%v\n", stopDriverService(), driverServiceRunning(driverSvcName))
 	if driverServiceRunning(driverSvcName) {
 		restartDeviceStacks(classKeys)
 		time.Sleep(2 * time.Second)
-		_ = stopDriverService()
+		fmt.Fprintf(os.Stderr, "uninstall: restart done, stop2: %v running=%v\n", stopDriverService(), driverServiceRunning(driverSvcName))
 	}
 	if driverServiceRunning(driverSvcName) {
 		unloadDriverByName(driverSvcName)
 		time.Sleep(1 * time.Second)
+		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
 	}
 	deleteDriverPlanValue()
 	_ = deleteServiceNamed(driverSvcName)
