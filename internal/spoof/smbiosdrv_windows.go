@@ -988,9 +988,12 @@ func uninstallDriverService(classKeys []string) error {
 	fmt.Fprintf(os.Stderr, "uninstall: stop1: %v running=%v\n", stopDriverService(), driverServiceRunning(driverSvcName))
 	if driverServiceRunning(driverSvcName) {
 		restartDeviceStacks(classKeys)
-		for i := 0; i < 5 && driverServiceRunning(driverSvcName); i++ {
-			time.Sleep(time.Second)
-			fmt.Fprintf(os.Stderr, "uninstall: restart poll %d stop: %v running=%v\n", i, stopDriverService(), driverServiceRunning(driverSvcName))
+		// Reenumeration is asynchronous on this runner; give PNP time to
+		// rebuild stacks before polling the service state.
+		start := time.Now()
+		for i := 0; i < 10 && driverServiceRunning(driverSvcName); i++ {
+			time.Sleep(2 * time.Second)
+			fmt.Fprintf(os.Stderr, "uninstall: restart poll %d elapsed=%v stop: %v running=%v\n", i, time.Since(start).Round(time.Millisecond), stopDriverService(), driverServiceRunning(driverSvcName))
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
