@@ -140,6 +140,10 @@ var (
 	procSetupDiEnumDeviceInfo     = setupapi.NewProc("SetupDiEnumDeviceInfo")
 	procSetupDiDestroyDeviceInfoList = setupapi.NewProc("SetupDiDestroyDeviceInfoList")
 	procSetupDiGetDeviceInstanceIdW  = setupapi.NewProc("SetupDiGetDeviceInstanceIdW")
+	cfgmgr32              = syscall.NewLazyDLL("cfgmgr32.dll")
+	procCMLocateDevNodeW   = cfgmgr32.NewProc("CM_Locate_DevNodeW")
+	procCMQueryAndRemove   = cfgmgr32.NewProc("CM_Query_And_Remove_SubTree")
+	procCMCreateDevNodeW  = cfgmgr32.NewProc("CM_Create_DevNodeW")
 	// kernel32 is the same lazy DLL backend_windows.go uses for CreateFileW.
 	procDeviceIoControl = kernel32.NewProc("DeviceIoControl")
 	procGetLastError    = kernel32.NewProc("GetLastError")
@@ -869,11 +873,26 @@ func restartDeviceStacks(classKeys []string) {
 			if id == "" {
 				continue
 			}
-			out, err := exec.Command("pnputil", "/restart-devices", id).CombinedOutput()
-			fmt.Fprintf(os.Stderr, "uninstall: pnputil restart %s err=%v out=%s\n", id, err, strings.TrimSpace(string(out)))
+			restartDeviceByInstanceID(id)
 		}
 		procSetupDiDestroyDeviceInfoList.Call(h)
 	}
+}
+
+// restartDeviceByInstanceID removes and recreates the device node, which
+// rebuilds its driver stack and unbinds any UpperFilter.
+func restartDeviceByInstanceID(id string) {
+	idPtr, _ := syscall.UTF16PtrFromString(id)
+	var devInst uint32
+	r1, _, _ := procCMLocateDevNodeW.Call(uintptr(unsafe.Pointer(&devInst)), uintptr(unsafe.Pointer(idPtr)), 0)
+	if r1 != 0 {
+		fmt.Fprintf(os.Stderr, "uninstall: CM_Locate_DevNode(%s) -> 0x%X\n", id, r1)
+		return
+	}
+	r2, _, _ := procCMQueryAndRemove.Call(uintptr(devInst), 0, 0)
+	fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(%s devInst=%d) -> 0x%X\n", id, devInst, r2)
+	r3, _, _ := procCMCreateDevNodeW.Call(uintptr(unsafe.Pointer(idPtr)), 0, 0)
+	fmt.Fprintf(os.Stderr, "uninstall: CM_Create_DevNode(%s) -> 0x%X\n", id, r3)
 }
 
 // deviceInstanceID reads the hardware instance ID (e.g. PCI\VEN_...&0)
