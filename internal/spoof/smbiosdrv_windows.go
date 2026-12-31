@@ -134,7 +134,7 @@ var (
 	procQueryServiceStatus = advapi32.NewProc("QueryServiceStatus")
 	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
 	procDeleteService      = advapi32.NewProc("DeleteService")
-	procUnloadDriver       = advapi32.NewProc("UnloadDriver")
+	procNtUnloadDriver = ntdll.NewProc("NtUnloadDriver")
 	setupapi               = syscall.NewLazyDLL("setupapi.dll")
 	procSetupDiGetClassDevsW      = setupapi.NewProc("SetupDiGetClassDevsW")
 	procSetupDiEnumDeviceInfo     = setupapi.NewProc("SetupDiEnumDeviceInfo")
@@ -862,11 +862,20 @@ func parseClassGUID(classKey string) ([16]byte, bool) {
 	return guid, true
 }
 
-// unloadDriverByName calls advapi32 UnloadDriver (NtUnloadDriver), which
-// unloads a boot-start driver instance SCM refuses to stop (1052).
+// unloadDriverByName calls NtUnloadDriver, which unloads a boot-start
+// driver instance SCM refuses to stop (1052).
 func unloadDriverByName(name string) {
-	namePtr, _ := syscall.UTF16PtrFromString(name)
-	procUnloadDriver.Call(uintptr(unsafe.Pointer(namePtr)))
+	us := make([]uint16, 0, len(name)+1)
+	for _, r := range name {
+		us = append(us, uint16(r))
+	}
+	us = append(us, 0)
+	hdr := struct {
+		Length        uint16
+		MaximumLength uint16
+		Buffer        *uint16
+	}{uint16((len(us) - 1) * 2), uint16(len(us) * 2), &us[0]}
+	procNtUnloadDriver.Call(uintptr(unsafe.Pointer(&hdr)))
 }
 
 func uninstallDriverService(classKeys []string) error {
