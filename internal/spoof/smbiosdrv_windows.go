@@ -900,9 +900,11 @@ func restartDeviceByInstanceID(id string) {
 		fmt.Fprintf(os.Stderr, "uninstall: no CM_Query_And_Remove_SubTree export\n")
 		return
 	}
-	r2, _, _ := procCMQueryAndRemove.Call(uintptr(devInst), 0, 0)
+	reinstall := false
+	r2, _, _ := procCMQueryAndRemove.Call(uintptr(devInst), uintptr(unsafe.Pointer(&reinstall)), 0)
 	fmt.Fprintf(os.Stderr, "uninstall: CM_Query_And_Remove_SubTree(%s devInst=%d) -> 0x%X\n", id, devInst, r2)
-	r3, _, _ := procCMCreateDevNodeW.Call(uintptr(unsafe.Pointer(idPtr)), 0, 0)
+	empty, _ := syscall.UTF16PtrFromString("")
+	r3, _, _ := procCMCreateDevNodeW.Call(uintptr(unsafe.Pointer(idPtr)), 0, uintptr(unsafe.Pointer(empty)))
 	fmt.Fprintf(os.Stderr, "uninstall: CM_Create_DevNode(%s) -> 0x%X\n", id, r3)
 }
 
