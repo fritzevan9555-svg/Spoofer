@@ -1054,6 +1054,56 @@ func dumpDeviceServices() {
 	fmt.Fprintf(os.Stderr, "uninstall: dumpDeviceServices: %d devices still list driver\n", n)
 }
 
+// probeClassInstaller tries SetupDiCallClassInstaller(DIF_PROPERTYCHANGE)
+// on the first present device of each class, printing return + lastErr.
+func probeClassInstaller() {
+	h, _, _ := procSetupDiGetClassDevsW.Call(0, 0, 0, 0x00000002|0x00000004)
+	if h == 0 || h == ^uintptr(0) {
+		return
+	}
+	proc := setupapi.NewProc("SetupDiCallClassInstaller")
+	if ferr := proc.Find(); ferr != nil {
+		fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstaller Find: %v\n", ferr)
+		return
+	}
+	seen := map[[16]byte]bool{}
+	for idx := uint32(0); ; idx++ {
+		var info [32]byte
+		binary.LittleEndian.PutUint32(info[0:4], 32)
+		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
+		if r1 == 0 {
+			break
+		}
+		var g [16]byte
+		copy(g[:], info[4:20])
+		if seen[g] {
+			continue
+		}
+		seen[g] = true
+		hc, _, _ := procSetupDiGetClassDevsW.Call(uintptr(unsafe.Pointer(&g)), 0, 0, 0x00000002)
+		if hc == 0 || hc == ^uintptr(0) {
+			continue
+		}
+		var ci [32]byte
+		binary.LittleEndian.PutUint32(ci[0:4], 32)
+		if rr, _, _ := procSetupDiEnumDeviceInfo.Call(hc, 0, uintptr(unsafe.Pointer(&ci[0]))); rr == 0 {
+			procSetupDiDestroyDeviceInfoList.Call(hc)
+			continue
+		}
+		params := struct {
+			CbSize        uint32
+			StateChange   uint32
+			Scope         uint32
+			OnlyInstalled uint32
+		}{16, 0x00000001, 0x00000001, 1}
+		r, _, _ := proc.Call(hc, uintptr(unsafe.Pointer(&ci[0])), 0x12, 0, uintptr(unsafe.Pointer(&params)), 0)
+		le, _, _ := procGetLastError.Call()
+		fmt.Fprintf(os.Stderr, "uninstall: probe DIF_PROPERTYCHANGE devInst=%d -> %d lastErr=%d\n", binary.LittleEndian.Uint32(ci[20:24]), r, le)
+		procSetupDiDestroyDeviceInfoList.Call(hc)
+	}
+	procSetupDiDestroyDeviceInfoList.Call(h)
+}
+
 // disableAndRemoveDisks disables then removes every present DiskDrive
 // device via CM_Disable_DevNode + CM_Query_And_Remove_SubTree.
 func disableAndRemoveDisks() {
@@ -1426,7 +1476,7 @@ func uninstallDriverService(classKeys []string) error {
 		}
 	}
 	if driverServiceRunning(driverSvcName) {
-		disableAndRemoveDisks()
+		probeClassInstaller()
 		time.Sleep(3 * time.Second)
 		unloadDriverByName(driverSvcName)
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
