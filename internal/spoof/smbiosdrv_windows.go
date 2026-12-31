@@ -803,13 +803,13 @@ func callClassInstaller(h uintptr, info uintptr) {
 		}
 	}
 	// PROPERTYCHANGE_PARAMS: cbSize, StateChange=DICS_PROPCHANGE,
-	// Scope=DICS_FLAG_CONFIGSPECIFIC, OnlyInstalled=TRUE.
+	// Scope=DICS_FLAG_GLOBAL, OnlyInstalled=FALSE.
 	params := struct {
 		CbSize        uint32
 		StateChange   uint32
 		Scope         uint32
 		OnlyInstalled byte
-	}{16, 0x00000001, 0x00000001, 1}
+	}{16, 0x00000001, 0x00000002, 0}
 	r1, _, _ := callClassInstallerProc.Call(h, info, 0x12, 0, 0, uintptr(unsafe.Pointer(&params)), 0)
 	le, _, _ := kernel32.NewProc("GetLastError").Call()
 	fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstaller(h=%x info=%x) -> %d lastErr=%d\n", h, info, r1, le)
