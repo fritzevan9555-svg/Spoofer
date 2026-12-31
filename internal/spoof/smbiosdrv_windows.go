@@ -141,6 +141,7 @@ var (
 	procSetupDiDestroyDeviceInfoList = setupapi.NewProc("SetupDiDestroyDeviceInfoList")
 	// kernel32 is the same lazy DLL backend_windows.go uses for CreateFileW.
 	procDeviceIoControl = kernel32.NewProc("DeviceIoControl")
+	procGetLastError    = kernel32.NewProc("GetLastError")
 	procMoveFileEx      = kernel32.NewProc("MoveFileExW")
 )
 
@@ -804,17 +805,38 @@ func callClassInstaller(h uintptr, info uintptr) {
 			return
 		}
 	}
-	// PROPERTYCHANGE_PARAMS: cbSize, StateChange=DICS_PROPCHANGE,
-	// Scope=DICS_FLAG_GLOBAL, OnlyInstalled=FALSE.
-	params := struct {
-		CbSize        uint32
-		StateChange   uint32
-		Scope         uint32
-		OnlyInstalled byte
-	}{16, 0x00000001, 0x00000002, 0}
-	r1, _, _ := callClassInstallerProc.Call(h, info, 0x12, 0, uintptr(unsafe.Pointer(&params)), 0)
-	le, _, _ := kernel32.NewProc("GetLastError").Call()
-	fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstaller(h=%x info=%x) -> %d lastErr=%d\n", h, info, r1, le)
+	// Sweep 4 combinations: 7-arg/6-arg x CONFIGSPECIFIC/GLOBAL scope.
+	// PROPERTYCHANGE_PARAMS: cbSize, StateChange=DICS_PROPCHANGE, Scope,
+	// OnlyInstalled. Stop at the first combination that returns TRUE.
+	for _, combo := range []struct {
+		sevenArg   bool
+		scope      uint32
+		onlyInst   byte
+		label      string
+	}{
+		{true, 0x00000001, 1, "7arg CONFIGSPECIFIC onlyInst=T"},
+		{true, 0x00000002, 0, "7arg GLOBAL onlyInst=F"},
+		{false, 0x00000001, 1, "6arg CONFIGSPECIFIC onlyInst=T"},
+		{false, 0x00000002, 0, "6arg GLOBAL onlyInst=F"},
+	} {
+		params := struct {
+			CbSize        uint32
+			StateChange   uint32
+			Scope         uint32
+			OnlyInstalled byte
+		}{16, 0x00000001, combo.scope, combo.onlyInst}
+		var r1 uintptr
+		if combo.sevenArg {
+			r1, _, _ = callClassInstallerProc.Call(h, info, 0x12, 0, 0, uintptr(unsafe.Pointer(&params)), 0)
+		} else {
+			r1, _, _ = callClassInstallerProc.Call(h, info, 0x12, 0, uintptr(unsafe.Pointer(&params)), 0)
+		}
+		le, _, _ := procGetLastError.Call()
+		fmt.Fprintf(os.Stderr, "uninstall: SetupDiCallClassInstaller(%s) -> %d lastErr=%d\n", combo.label, r1, le)
+		if r1 != 0 {
+			return
+		}
+	}
 }
 
 // restartDeviceStacks rebuilds the device stacks in each class so an
