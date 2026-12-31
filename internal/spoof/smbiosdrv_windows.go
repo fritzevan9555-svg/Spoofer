@@ -138,7 +138,6 @@ var (
 	setupapi               = syscall.NewLazyDLL("setupapi.dll")
 	procSetupDiGetClassDevsW      = setupapi.NewProc("SetupDiGetClassDevsW")
 	procSetupDiEnumDeviceInfo     = setupapi.NewProc("SetupDiEnumDeviceInfo")
-	procSetupDiCallClassInstallW = setupapi.NewProc("SetupDiCallClassInstallerW")
 	procSetupDiDestroyDeviceInfoList = setupapi.NewProc("SetupDiDestroyDeviceInfoList")
 	// kernel32 is the same lazy DLL backend_windows.go uses for CreateFileW.
 	procDeviceIoControl = kernel32.NewProc("DeviceIoControl")
@@ -782,6 +781,26 @@ func driverServiceRunning(name string) bool {
 	return err == nil && state == serviceRunning
 }
 
+// callClassInstaller resolves SetupDiCallClassInstallerW by trying the
+// W/A/unsuffixed exports, then calls it with DIF_PROPERTYCHANGE (restart).
+var callClassInstallerProc *syscall.LazyProc
+
+func callClassInstaller(h uintptr, info uintptr) {
+	if callClassInstallerProc == nil {
+		for _, name := range []string{"SetupDiCallClassInstallerW", "SetupDiCallClassInstallerA", "SetupDiCallClassInstaller"} {
+			p := setupapi.NewProc(name)
+			if p.Find() == nil {
+				callClassInstallerProc = p
+				break
+			}
+		}
+		if callClassInstallerProc == nil {
+			return
+		}
+	}
+	callClassInstallerProc.Call(h, info, 0x12, 0, 0, 0, 0)
+}
+
 // restartDeviceStacks rebuilds the device stacks in each class so an
 // UpperFilter unbinds (pnputil /scan-devices does not rebuild class stacks).
 // DIF_PROPERTYCHANGE restarts the device; the filter driver then unloads.
@@ -803,7 +822,7 @@ func restartDeviceStacks(classKeys []string) {
 			if r1 == 0 {
 				break
 			}
-			procSetupDiCallClassInstallW.Call(h, uintptr(unsafe.Pointer(&info[0])), 0x12, 0, 0, 0, 0) // DIF_PROPERTYCHANGE
+			callClassInstaller(h, uintptr(unsafe.Pointer(&info[0])))
 		}
 		procSetupDiDestroyDeviceInfoList.Call(h)
 	}
