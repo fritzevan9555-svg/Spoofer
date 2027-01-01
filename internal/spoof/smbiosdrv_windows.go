@@ -1581,9 +1581,12 @@ func uninstallDriverService(classKeys []string) error {
 		fmt.Fprintf(os.Stderr, "uninstall: sc start freshdrv: %s\n", out)
 	}
 	dumpDriverObjects()
-	for _, cand := range []string{driverSvcName, `\\Driver\` + driverSvcName, driverSvcName + ".sys", `System32\drivers\` + driverSvcName + ".sys", "\\SystemRoot\\" + driverSysRel} {
-		unloadDriverByName(cand)
+	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, driverSvcKey, registry.SET_VALUE); err == nil {
+		_ = k.SetExpandStringValue("ImagePath", `\SystemRoot\`+driverSysRel)
+		k.Close()
 	}
+	unloadDriverByName(driverSvcName)
+	fmt.Fprintf(os.Stderr, "uninstall: after ImagePath fix running=%v\n", driverServiceRunning(driverSvcName))
 	fmt.Fprintf(os.Stderr, "uninstall: early unload running=%v\n", driverServiceRunning(driverSvcName))
 	if driverServiceRunning(driverSvcName) {
 		restartDeviceStacks(classKeys)
