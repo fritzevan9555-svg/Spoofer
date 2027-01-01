@@ -137,7 +137,7 @@ var (
 	procNtUnloadDriver = ntdll.NewProc("NtUnloadDriver")
 	procNtClose = ntdll.NewProc("NtClose")
 	procNtOpenDirectoryObject = ntdll.NewProc("NtOpenDirectoryObject")
-	procNtQueryDirectoryObject = ntdll.NewProc("NtQueryDirectoryObject")
+	procNtQueryDirectoryObject = ntdll.NewProc("ZwQueryDirectoryObject")
 	setupapi               = syscall.NewLazyDLL("setupapi.dll")
 	procSetupDiGetClassDevsW      = setupapi.NewProc("SetupDiGetClassDevsW")
 	procSetupDiEnumDeviceInfo     = setupapi.NewProc("SetupDiEnumDeviceInfo")
@@ -1579,9 +1579,10 @@ func dumpDriverObjects() {
 	buf := make([]byte, 4096)
 	var retLen uint32
 	fmt.Fprintf(os.Stderr, "uninstall: dump buf=0x%X retLen=0x%X\n", uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&retLen)))
-	restart := uintptr(0)
+	fmt.Fprintf(os.Stderr, "uninstall: Find NtOpen=%v Find NtQueryDir=%v\n", procNtOpenDirectoryObject.Find(), procNtQueryDirectoryObject.Find())
+	restart := uintptr(1)
 	for {
-		r1, _, _ := procNtQueryDirectoryObject.Call(handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), restart, uintptr(unsafe.Pointer(&retLen)))
+		r1, _, _ := procNtQueryDirectoryObject.Call(handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), restart, 0, uintptr(unsafe.Pointer(&retLen)))
 		restart = 0
 		fmt.Fprintf(os.Stderr, "uninstall: NtQueryDirectoryObject -> 0x%X retLen=%d buf[0:32]=% x\n", r1, retLen, buf[:32])
 		if r1 != 0 {
