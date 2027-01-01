@@ -1626,6 +1626,7 @@ func enableLoadDriverPrivilege() {
 	h, _, _ := procGetCurrentProcess.Call()
 	var token uintptr
 	r1, _, _ := procOpenProcessToken.Call(h, 0x00000028, uintptr(unsafe.Pointer(&token)))
+	fmt.Fprintf(os.Stderr, "uninstall: OpenProcessToken -> %d token=0x%X\n", r1, token)
 	if r1 == 0 || token == 0 {
 		return
 	}
@@ -1633,13 +1634,15 @@ func enableLoadDriverPrivilege() {
 	var luid [8]byte
 	name, _ := syscall.UTF16FromString("SeLoadDriverPrivilege")
 	r1, _, _ = procLookupPrivilegeValueW.Call(0, uintptr(unsafe.Pointer(&name[0])), uintptr(unsafe.Pointer(&luid[0])))
+	fmt.Fprintf(os.Stderr, "uninstall: LookupPrivilegeValueW -> %d luid=%x\n", r1, luid)
 	if r1 == 0 {
 		return
 	}
 	var attrs [16]byte
 	copy(attrs[0:8], luid[:])
 	binary.LittleEndian.PutUint32(attrs[8:12], 0x00000002)
-	procAdjustTokenPrivileges.Call(token, 0, uintptr(unsafe.Pointer(&attrs[0])), 16, 0, 0)
+	r1, _, _ = procAdjustTokenPrivileges.Call(token, 0, uintptr(unsafe.Pointer(&attrs[0])), 16, 0, 0)
+	fmt.Fprintf(os.Stderr, "uninstall: AdjustTokenPrivileges -> %d\n", r1)
 }
 
 // unloadDriverByName calls NtUnloadDriver, which unloads a boot-start
