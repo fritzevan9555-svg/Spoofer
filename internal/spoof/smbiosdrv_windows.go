@@ -1525,14 +1525,19 @@ func dumpSystemDrivers() {
 		return syscall.UTF16ToString(chars)
 	}
 	for i := uintptr(0); i < uintptr(count); i++ {
+		if off+64 > uintptr(len(buf)) {
+			fmt.Fprintf(os.Stderr, "uninstall: SystemDriver walk stop i=%d off=%d len=%d\n", i, off, len(buf))
+			break
+		}
 		name := readUS(off)
 		img := readUS(off + 16)
-		if strings.Contains(strings.ToLower(name), "drv") || strings.Contains(strings.ToLower(img), "drv") {
-			fmt.Fprintf(os.Stderr, "uninstall: SystemDriver %q image=%q\n", name, img)
+		if i < 3 || strings.Contains(strings.ToLower(name), "drv") || strings.Contains(strings.ToLower(img), "drv") {
+			fmt.Fprintf(os.Stderr, "uninstall: SystemDriver[%d] %q image=%q\n", i, name, img)
 		}
-		// DRIVER_INFORMATION: Name(16) ImagePath(16) DriverStart/Size/Flags/Type/State(20)
-		// DriverNameCount(4) DriverNames ptr(8) = 64; array of 16-byte UNICODE_STRINGs follows.
 		nc := binary.LittleEndian.Uint32(buf[off+52 : off+56])
+		if nc > 64 {
+			nc = 0
+		}
 		off += 64 + uintptr(nc)*16
 	}
 }
