@@ -1606,6 +1606,7 @@ func dumpDriverObjects() {
 			chars[i] = binary.LittleEndian.Uint16(buf[off+int64(i)*2 : off+int64(i)*2+2])
 		}
 		name := syscall.UTF16ToString(chars)
+		fmt.Fprintf(os.Stderr, "uninstall: \\Driver\\%q (nlen=%d off=%d buf[32:64]=% x)\n", name, nlen, off, buf[32:64])
 		if strings.Contains(strings.ToLower(name), "drv") || strings.Contains(strings.ToLower(name), "msfirmware") {
 			fmt.Fprintf(os.Stderr, "uninstall: \\Driver\\%s\n", name)
 		}
