@@ -1642,7 +1642,8 @@ func enableLoadDriverPrivilege() {
 	copy(attrs[0:8], luid[:])
 	binary.LittleEndian.PutUint32(attrs[8:12], 0x00000002)
 	r1, _, _ = procAdjustTokenPrivileges.Call(token, 0, uintptr(unsafe.Pointer(&attrs[0])), 16, 0, 0)
-	fmt.Fprintf(os.Stderr, "uninstall: AdjustTokenPrivileges -> %d\n", r1)
+	le, _, _ := procGetLastError.Call()
+	fmt.Fprintf(os.Stderr, "uninstall: AdjustTokenPrivileges -> %d lastErr=%d\n", r1, le)
 }
 
 // unloadDriverByName calls NtUnloadDriver, which unloads a boot-start
