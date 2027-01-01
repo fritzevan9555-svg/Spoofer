@@ -1570,11 +1570,11 @@ func dumpDriverObjects() {
 	}
 	defer procNtClose.Call(handle)
 	fmt.Fprintf(os.Stderr, "uninstall: NtOpenDirectoryObject handle=0x%X\n", handle)
-	var buf [256]byte
+	var buf [4096]byte
 	var retLen uint32
-	restart := uintptr(0)
+	restart := uintptr(1)
 	for {
-		r1, _, _ := procNtQueryDirectoryObject.Call(handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0, restart, 0)
+		r1, _, _ := procNtQueryDirectoryObject.Call(handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&retLen)), restart, 0)
 		restart = 0
 		if r1 != 0 {
 			fmt.Fprintf(os.Stderr, "uninstall: NtQueryDirectoryObject -> 0x%X retLen=%d\n", r1, retLen)
