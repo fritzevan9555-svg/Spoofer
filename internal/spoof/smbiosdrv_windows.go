@@ -134,7 +134,7 @@ var (
 	procQueryServiceStatus = advapi32.NewProc("QueryServiceStatus")
 	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
 	procDeleteService      = advapi32.NewProc("DeleteService")
-	procNtUnloadDriver = ntdll.NewProc("NtUnloadDriver")
+	procNtUnloadDriver = ntdll.NewProc("ZwUnloadDriver")
 	procNtClose = ntdll.NewProc("NtClose")
 	procNtOpenDirectoryObject = ntdll.NewProc("NtOpenDirectoryObject")
 	procNtQueryDirectoryObject = ntdll.NewProc("ZwQueryDirectoryObject")
@@ -1625,7 +1625,7 @@ func unloadDriverByName(name string) {
 		Length        uint16
 		MaximumLength uint16
 		Buffer        *uint16
-	}{uint16(len(us) * 2), uint16(len(us) * 2), &us[0]}
+	}{uint16((len(us) - 1) * 2), uint16(len(us) * 2), &us[0]}
 	r1, _, _ := procNtUnloadDriver.Call(uintptr(unsafe.Pointer(&hdr)))
 	fmt.Fprintf(os.Stderr, "uninstall: NtUnloadDriver(%s) -> 0x%X\n", name, r1)
 }
