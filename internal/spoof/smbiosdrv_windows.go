@@ -1510,7 +1510,9 @@ func dumpSystemDrivers() {
 		fmt.Fprintf(os.Stderr, "uninstall: NtQuerySystemInformation(11) -> 0x%X\n", r1)
 		return
 	}
-	fmt.Fprintf(os.Stderr, "uninstall: SystemDriver buf[0:64]=% x\n", buf[:64])
+	for i := 0; i < 200; i += 16 {
+		fmt.Fprintf(os.Stderr, "uninstall: SD %04x: % x\n", i, buf[i:i+16])
+	}
 	count := binary.LittleEndian.Uint32(buf[0:4])
 	fmt.Fprintf(os.Stderr, "uninstall: SystemDriver count=%d needed=%d\n", count, needed)
 	off := uintptr(4)
