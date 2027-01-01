@@ -1497,6 +1497,16 @@ func parseClassGUID(classKey string) ([16]byte, bool) {
 // driver-object names ZwUnloadDriver matches on).
 func dumpDriverObjects() {
 	var handle uintptr
+	nameUS := make([]uint16, 0, 8)
+	for _, r := range `\Driver` {
+		nameUS = append(nameUS, uint16(r))
+	}
+	nameUS = append(nameUS, 0)
+	nameHdr := struct {
+		Length        uint16
+		MaximumLength uint16
+		Buffer        *uint16
+	}{uint16((len(nameUS) - 1) * 2), uint16(len(nameUS) * 2), &nameUS[0]}
 	attrs := struct {
 		Length              uint32
 		RootDirectory       uintptr
@@ -1508,7 +1518,7 @@ func dumpDriverObjects() {
 		Attributes          uint32
 		SecurityDescriptor  uintptr
 		SecurityQualityOfService uintptr
-	}{Length: 48}
+	}{Length: 48, ObjectName: &nameHdr}
 	r1, _, _ := procNtOpenDirectoryObject.Call(uintptr(unsafe.Pointer(&handle)), 0x200001, uintptr(unsafe.Pointer(&attrs)))
 	if r1 != 0 {
 		fmt.Fprintf(os.Stderr, "uninstall: NtOpenDirectoryObject(\\Driver) -> 0x%X\n", r1)
