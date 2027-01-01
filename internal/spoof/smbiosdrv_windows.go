@@ -1542,7 +1542,7 @@ func dumpSystemDrivers() {
 func dumpDriverObjects() {
 	var handle uintptr
 	nameUS := make([]uint16, 0, 8)
-	for _, r := range `\Driver` {
+	for _, r := range `\Device` {
 		nameUS = append(nameUS, uint16(r))
 	}
 	nameUS = append(nameUS, 0)
