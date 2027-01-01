@@ -1513,39 +1513,27 @@ func dumpSystemDrivers() {
 		fmt.Fprintf(os.Stderr, "uninstall: NtQuerySystemInformation(16) -> 0x%X\n", r1)
 		return
 	}
-	for i := 0; i < 128; i += 16 {
-		fmt.Fprintf(os.Stderr, "uninstall: SD16 %04x: % x\n", i, buf[i:i+16])
-	}
-	count := binary.LittleEndian.Uint32(buf[0:4])
-	fmt.Fprintf(os.Stderr, "uninstall: SystemDriver count=%d needed=%d\n", count, needed)
-	off := uintptr(4)
-	readUS := func(base uintptr) string {
-		nlen := binary.LittleEndian.Uint16(buf[base : base+2])
-		ptr := binary.LittleEndian.Uint64(buf[base+8 : base+16])
-		if ptr == 0 || nlen == 0 {
-			return ""
+	// Strings are stored inline after the fixed array; Buffer fields point
+	// to kernel memory, so scan the buffer for UTF-16 "drv" strings.
+	fmt.Fprintf(os.Stderr, "uninstall: SystemDriver first8=%08x needed=%d\n", binary.LittleEndian.Uint32(buf[0:4]), needed)
+	pat := []uint16{'d', 'r', 'v'}
+	for i := 0; i+6 <= len(buf); i += 2 {
+		if binary.LittleEndian.Uint16(buf[i:i+2]) == pat[0] && binary.LittleEndian.Uint16(buf[i+2:i+4]) == pat[1] && binary.LittleEndian.Uint16(buf[i+4:i+6]) == pat[2] {
+			// extract surrounding UTF-16 string
+			s := i
+			for s >= 2 && binary.LittleEndian.Uint16(buf[s-2:s]) != 0 {
+				s -= 2
+			}
+			e := i
+			for e+2 <= len(buf) && binary.LittleEndian.Uint16(buf[e:e+2]) != 0 {
+				e += 2
+			}
+			chars := make([]uint16, (e-s)/2)
+			for j := range chars {
+				chars[j] = binary.LittleEndian.Uint16(buf[s+j*2 : s+j*2+2])
+			}
+			fmt.Fprintf(os.Stderr, "uninstall: SD string@%d %q\n", s, syscall.UTF16ToString(chars))
 		}
-		chars := make([]uint16, nlen/2)
-		for i := range chars {
-			chars[i] = *(*uint16)(unsafe.Pointer(uintptr(ptr) + uintptr(i*2)))
-		}
-		return syscall.UTF16ToString(chars)
-	}
-	for i := uintptr(0); i < uintptr(count); i++ {
-		if off+64 > uintptr(len(buf)) {
-			fmt.Fprintf(os.Stderr, "uninstall: SystemDriver walk stop i=%d off=%d len=%d\n", i, off, len(buf))
-			break
-		}
-		name := readUS(off)
-		img := readUS(off + 16)
-		if i < 3 || strings.Contains(strings.ToLower(name), "drv") || strings.Contains(strings.ToLower(img), "drv") {
-			fmt.Fprintf(os.Stderr, "uninstall: SystemDriver[%d] %q image=%q\n", i, name, img)
-		}
-		nc := binary.LittleEndian.Uint32(buf[off+52 : off+56])
-		if nc > 64 {
-			nc = 0
-		}
-		off += 64 + uintptr(nc)*16
 	}
 }
 
