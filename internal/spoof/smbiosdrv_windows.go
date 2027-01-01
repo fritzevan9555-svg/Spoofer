@@ -1576,13 +1576,13 @@ func dumpDriverObjects() {
 	var qret uint32
 	rq, _, _ := procQO.Call(handle, 1, uintptr(unsafe.Pointer(&qbuf[0])), uintptr(len(qbuf)), uintptr(unsafe.Pointer(&qret)))
 	fmt.Fprintf(os.Stderr, "uninstall: NtQueryObject(handle=0x%X) -> 0x%X ret=%d\n", handle, rq, qret)
-	buf := make([]byte, 32)
+	buf := make([]byte, 4096)
 	var retLen uint32
 	restart := uintptr(1)
 	for {
 		r1, _, _ := procNtQueryDirectoryObject.Call(handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&retLen)), 0, restart)
 		restart = 0
-		fmt.Fprintf(os.Stderr, "uninstall: NtQueryDirectoryObject -> 0x%X retLen=%d buf[0:64]=% x\n", r1, retLen, buf[:64])
+		fmt.Fprintf(os.Stderr, "uninstall: NtQueryDirectoryObject -> 0x%X retLen=%d buf[0:32]=% x\n", r1, retLen, buf[:32])
 		if r1 != 0 {
 			break
 		}
