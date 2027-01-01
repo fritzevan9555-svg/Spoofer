@@ -1644,6 +1644,8 @@ func uninstallDriverService(classKeys []string) error {
 	}
 	dumpDriverObjects()
 	unloadDriverByName(driverSvcName)
+	unloadDriverByName(`\Driver\` + driverSvcName)
+	unloadDriverByName(`\Registry\Machine\System\CurrentControlSet\Services\` + driverSvcName)
 	fmt.Fprintf(os.Stderr, "uninstall: after ImagePath fix running=%v\n", driverServiceRunning(driverSvcName))
 	fmt.Fprintf(os.Stderr, "uninstall: early unload running=%v\n", driverServiceRunning(driverSvcName))
 	if driverServiceRunning(driverSvcName) {
