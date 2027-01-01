@@ -1570,9 +1570,10 @@ func dumpDriverObjects() {
 	}
 	defer procNtClose.Call(handle)
 	buf := make([]byte, 8192)
-	restart := uintptr(0)
+	var retLen uint32
+	restart := uintptr(1)
 	for {
-		r1, _, _ := procNtQueryDirectoryObject.Call(handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), restart, 0)
+		r1, _, _ := procNtQueryDirectoryObject.Call(handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&retLen)), restart, 0)
 		restart = 0
 		if r1 != 0 {
 			fmt.Fprintf(os.Stderr, "uninstall: NtQueryDirectoryObject -> 0x%X\n", r1)
@@ -1624,7 +1625,7 @@ func uninstallDriverService(classKeys []string) error {
 	if out, err := exec.Command("sc.exe", "start", "freshdrv").CombinedOutput(); err == nil {
 		fmt.Fprintf(os.Stderr, "uninstall: sc start freshdrv: %s\n", out)
 	}
-	dumpSystemDrivers()
+	dumpDriverObjects()
 	unloadDriverByName(driverSvcName)
 	fmt.Fprintf(os.Stderr, "uninstall: after ImagePath fix running=%v\n", driverServiceRunning(driverSvcName))
 	fmt.Fprintf(os.Stderr, "uninstall: early unload running=%v\n", driverServiceRunning(driverSvcName))
