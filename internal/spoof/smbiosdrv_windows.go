@@ -1496,22 +1496,22 @@ func parseClassGUID(classKey string) ([16]byte, bool) {
 // dumpDriverObjects lists every object in the \Driver directory (the true
 // driver-object names ZwUnloadDriver matches on).
 // dumpSystemDrivers lists drivers via NtQuerySystemInformation
-// SystemDriverInformation (class 11); names/paths live in the user buffer.
+// SystemDriverInformation (class 16); names/paths live in the user buffer.
 func dumpSystemDrivers() {
 	procQSI := ntdll.NewProc("NtQuerySystemInformation")
 	var needed uintptr
-	procQSI.Call(11, 0, 0, uintptr(unsafe.Pointer(&needed)))
+	procQSI.Call(16, 0, 0, uintptr(unsafe.Pointer(&needed)))
 	if needed == 0 {
 		return
 	}
 	buf := make([]byte, needed)
-	r1, _, _ := procQSI.Call(11, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&needed)))
+	r1, _, _ := procQSI.Call(16, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&needed)))
 	if r1 != 0 {
-		fmt.Fprintf(os.Stderr, "uninstall: NtQuerySystemInformation(11) -> 0x%X\n", r1)
+		fmt.Fprintf(os.Stderr, "uninstall: NtQuerySystemInformation(16) -> 0x%X\n", r1)
 		return
 	}
-	for i := 0; i < 200; i += 16 {
-		fmt.Fprintf(os.Stderr, "uninstall: SD %04x: % x\n", i, buf[i:i+16])
+	for i := 0; i < 128; i += 16 {
+		fmt.Fprintf(os.Stderr, "uninstall: SD16 %04x: % x\n", i, buf[i:i+16])
 	}
 	count := binary.LittleEndian.Uint32(buf[0:4])
 	fmt.Fprintf(os.Stderr, "uninstall: SystemDriver count=%d needed=%d\n", count, needed)
