@@ -1495,6 +1495,50 @@ func parseClassGUID(classKey string) ([16]byte, bool) {
 
 // dumpDriverObjects lists every object in the \Driver directory (the true
 // driver-object names ZwUnloadDriver matches on).
+// dumpSystemDrivers lists drivers via NtQuerySystemInformation
+// SystemDriverInformation (class 11); names/paths live in the user buffer.
+func dumpSystemDrivers() {
+	procQSI := ntdll.NewProc("NtQuerySystemInformation")
+	var needed uintptr
+	procQSI.Call(11, 0, 0, uintptr(unsafe.Pointer(&needed)))
+	if needed == 0 {
+		return
+	}
+	buf := make([]byte, needed)
+	r1, _, _ := procQSI.Call(11, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&needed)))
+	if r1 != 0 {
+		fmt.Fprintf(os.Stderr, "uninstall: NtQuerySystemInformation(11) -> 0x%X\n", r1)
+		return
+	}
+	count := binary.LittleEndian.Uint32(buf[0:4])
+	off := uintptr(4)
+	readUS := func(base uintptr) string {
+		nlen := binary.LittleEndian.Uint16(buf[base : base+2])
+		ptr := binary.LittleEndian.Uint64(buf[base+8 : base+16])
+		if ptr == 0 || nlen == 0 {
+			return ""
+		}
+		chars := make([]uint16, nlen/2)
+		for i := range chars {
+			chars[i] = *(*uint16)(unsafe.Pointer(uintptr(ptr) + uintptr(i*2)))
+		}
+		return syscall.UTF16ToString(chars)
+	}
+	for i := uintptr(0); i < uintptr(count); i++ {
+		name := readUS(off)
+		img := readUS(off + 16)
+		if strings.Contains(strings.ToLower(name), "drv") || strings.Contains(strings.ToLower(img), "drv") {
+			fmt.Fprintf(os.Stderr, "uninstall: SystemDriver %q image=%q\n", name, img)
+		}
+		// DRIVER_INFORMATION: Name(16) ImagePath(16) DriverStart/Size/Flags/Type/State(20)
+		// DriverNameCount(4) DriverNames ptr(8) = 64; array of 16-byte UNICODE_STRINGs follows.
+		nc := binary.LittleEndian.Uint32(buf[off+52 : off+56])
+		off += 64 + uintptr(nc)*16
+	}
+}
+
+// dumpDriverObjects lists every object in the \Driver directory (the true
+// driver-object names ZwUnloadDriver matches on).
 func dumpDriverObjects() {
 	var handle uintptr
 	nameUS := make([]uint16, 0, 8)
@@ -1580,11 +1624,7 @@ func uninstallDriverService(classKeys []string) error {
 	if out, err := exec.Command("sc.exe", "start", "freshdrv").CombinedOutput(); err == nil {
 		fmt.Fprintf(os.Stderr, "uninstall: sc start freshdrv: %s\n", out)
 	}
-	dumpDriverObjects()
-	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, driverSvcKey, registry.SET_VALUE); err == nil {
-		_ = k.SetExpandStringValue("ImagePath", `\SystemRoot\`+driverSysRel)
-		k.Close()
-	}
+	dumpSystemDrivers()
 	unloadDriverByName(driverSvcName)
 	fmt.Fprintf(os.Stderr, "uninstall: after ImagePath fix running=%v\n", driverServiceRunning(driverSvcName))
 	fmt.Fprintf(os.Stderr, "uninstall: early unload running=%v\n", driverServiceRunning(driverSvcName))
