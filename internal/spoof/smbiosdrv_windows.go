@@ -1594,9 +1594,13 @@ func dumpDriverObjects() {
 		if nlen == 0 || nbuf == 0 || int(nlen)%2 != 0 {
 			break
 		}
+		off := int64(nbuf) - int64(uintptr(unsafe.Pointer(&buf[0])))
+		if off < 0 || off+int64(nlen) > int64(len(buf)) {
+			break
+		}
 		chars := make([]uint16, nlen/2)
 		for i := range chars {
-			chars[i] = *(*uint16)(unsafe.Pointer(uintptr(nbuf) + uintptr(i*2)))
+			chars[i] = binary.LittleEndian.Uint16(buf[off+int64(i)*2 : off+int64(i)*2+2])
 		}
 		name := syscall.UTF16ToString(chars)
 		if strings.Contains(strings.ToLower(name), "drv") || strings.Contains(strings.ToLower(name), "msfirmware") {
