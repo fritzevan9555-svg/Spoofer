@@ -1570,7 +1570,7 @@ func dumpDriverObjects() {
 	}
 	defer procNtClose.Call(handle)
 	fmt.Fprintf(os.Stderr, "uninstall: NtOpenDirectoryObject handle=0x%X\n", handle)
-	buf := make([]byte, 16384)
+	var buf [16384]byte
 	var retLen uint32
 	restart := uintptr(0)
 	for {
