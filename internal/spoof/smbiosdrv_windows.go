@@ -1563,7 +1563,7 @@ func dumpDriverObjects() {
 		SecurityDescriptor  uintptr
 		SecurityQualityOfService uintptr
 	}{Length: 48, ObjectName: &nameHdr}
-	r1, _, _ := procNtOpenDirectoryObject.Call(uintptr(unsafe.Pointer(&handle)), 0x1, uintptr(unsafe.Pointer(&attrs)))
+	r1, _, _ := procNtOpenDirectoryObject.Call(uintptr(unsafe.Pointer(&handle)), 0x3, uintptr(unsafe.Pointer(&attrs)))
 	if r1 != 0 {
 		fmt.Fprintf(os.Stderr, "uninstall: NtOpenDirectoryObject(\\Driver) -> 0x%X\n", r1)
 		return
