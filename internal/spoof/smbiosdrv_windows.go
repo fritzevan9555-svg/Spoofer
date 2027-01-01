@@ -1510,6 +1510,9 @@ func unloadDriverByName(name string) {
 func uninstallDriverService(classKeys []string) error {
 	demoteServiceStart(driverSvcName)
 	fmt.Fprintf(os.Stderr, "uninstall: stop1: %v running=%v\n", stopDriverService(), driverServiceRunning(driverSvcName))
+	if out, err := exec.Command("sc.exe", "query", "type=", "driver", "state=", "all").Output(); err == nil {
+		fmt.Fprintf(os.Stderr, "uninstall: sc query type=driver state=all:\n%s\n", out)
+	}
 	unloadDriverByName(driverSvcName)
 	fmt.Fprintf(os.Stderr, "uninstall: early unload running=%v\n", driverServiceRunning(driverSvcName))
 	if driverServiceRunning(driverSvcName) {
