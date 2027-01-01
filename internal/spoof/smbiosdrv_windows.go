@@ -135,6 +135,9 @@ var (
 	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
 	procDeleteService      = advapi32.NewProc("DeleteService")
 	procNtUnloadDriver = ntdll.NewProc("NtUnloadDriver")
+	procNtClose = ntdll.NewProc("NtClose")
+	procNtOpenDirectoryObject = ntdll.NewProc("NtOpenDirectoryObject")
+	procNtQueryDirectoryObject = ntdll.NewProc("NtQueryDirectoryObject")
 	setupapi               = syscall.NewLazyDLL("setupapi.dll")
 	procSetupDiGetClassDevsW      = setupapi.NewProc("SetupDiGetClassDevsW")
 	procSetupDiEnumDeviceInfo     = setupapi.NewProc("SetupDiEnumDeviceInfo")
@@ -1490,6 +1493,53 @@ func parseClassGUID(classKey string) ([16]byte, bool) {
 	return guid, true
 }
 
+// dumpDriverObjects lists every object in the \Driver directory (the true
+// driver-object names ZwUnloadDriver matches on).
+func dumpDriverObjects() {
+	var handle uintptr
+	attrs := struct {
+		Length              uint32
+		RootDirectory       uintptr
+		ObjectName          *struct {
+			Length        uint16
+			MaximumLength uint16
+			Buffer        *uint16
+		}
+		Attributes          uint32
+		SecurityDescriptor  uintptr
+		SecurityQualityOfService uintptr
+	}{Length: 48}
+	r1, _, _ := procNtOpenDirectoryObject.Call(uintptr(unsafe.Pointer(&handle)), 0x200001, uintptr(unsafe.Pointer(&attrs)))
+	if r1 != 0 {
+		fmt.Fprintf(os.Stderr, "uninstall: NtOpenDirectoryObject(\\Driver) -> 0x%X\n", r1)
+		return
+	}
+	defer procNtClose.Call(handle)
+	buf := make([]byte, 4096)
+	restart := uintptr(1)
+	for {
+		r1, _, _ := procNtQueryDirectoryObject.Call(handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), restart, 0)
+		restart = 0
+		if r1 != 0 {
+			break
+		}
+		// OBJECT_DIRECTORY_INFORMATION: ObjectName UNICODE_STRING at 0.
+		nlen := binary.LittleEndian.Uint16(buf[0:2])
+		nbuf := binary.LittleEndian.Uint64(buf[8:16])
+		if nbuf == 0 || nlen == 0 {
+			break
+		}
+		chars := make([]uint16, nlen/2)
+		for i := range chars {
+			chars[i] = *(*uint16)(unsafe.Pointer(uintptr(nbuf) + uintptr(i*2)))
+		}
+		name := syscall.UTF16ToString(chars)
+		if strings.Contains(strings.ToLower(name), "drv") || strings.Contains(strings.ToLower(name), "msfirmware") {
+			fmt.Fprintf(os.Stderr, "uninstall: \\Driver\\%s\n", name)
+		}
+	}
+}
+
 // unloadDriverByName calls NtUnloadDriver, which unloads a boot-start
 // driver instance SCM refuses to stop (1052).
 func unloadDriverByName(name string) {
@@ -1519,9 +1569,7 @@ func uninstallDriverService(classKeys []string) error {
 	if out, err := exec.Command("sc.exe", "start", "freshdrv").CombinedOutput(); err == nil {
 		fmt.Fprintf(os.Stderr, "uninstall: sc start freshdrv: %s\n", out)
 	}
-	fmt.Fprintf(os.Stderr, "uninstall: freshdrv running before unload=%v\n", driverServiceRunning("freshdrv"))
-	unloadDriverByName("freshdrv")
-	fmt.Fprintf(os.Stderr, "uninstall: freshdrv running=%v\n", driverServiceRunning("freshdrv"))
+	dumpDriverObjects()
 	for _, cand := range []string{driverSvcName, `\\Driver\` + driverSvcName, driverSvcName + ".sys", `System32\drivers\` + driverSvcName + ".sys", "\\SystemRoot\\" + driverSysRel} {
 		unloadDriverByName(cand)
 	}
