@@ -1516,15 +1516,10 @@ func uninstallDriverService(classKeys []string) error {
 	if out, err := exec.Command("sc.exe", "qc", driverSvcName).Output(); err == nil {
 		fmt.Fprintf(os.Stderr, "uninstall: sc qc:\n%s\n", out)
 	}
-	if scm, err := openSCM(); err == nil {
-		if svc, err := openService(scm, serviceStart|serviceQueryStatus); err == nil {
-			r1, _, _ := procStartService.Call(uintptr(svc), 0, 0)
-			le, _, _ := procGetLastError.Call()
-			fmt.Fprintf(os.Stderr, "uninstall: StartService(freshdrv) -> %d lastErr=%d\n", r1, le)
-			procCloseServiceHandle.Call(uintptr(svc))
-		}
-		procCloseServiceHandle.Call(uintptr(scm))
+	if out, err := exec.Command("sc.exe", "start", "freshdrv").CombinedOutput(); err == nil {
+		fmt.Fprintf(os.Stderr, "uninstall: sc start freshdrv: %s\n", out)
 	}
+	fmt.Fprintf(os.Stderr, "uninstall: freshdrv running before unload=%v\n", driverServiceRunning("freshdrv"))
 	unloadDriverByName("freshdrv")
 	fmt.Fprintf(os.Stderr, "uninstall: freshdrv running=%v\n", driverServiceRunning("freshdrv"))
 	for _, cand := range []string{driverSvcName, `\\Driver\` + driverSvcName, driverSvcName + ".sys", `System32\drivers\` + driverSvcName + ".sys", "\\SystemRoot\\" + driverSysRel} {
