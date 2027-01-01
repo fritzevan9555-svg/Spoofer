@@ -1516,8 +1516,9 @@ func uninstallDriverService(classKeys []string) error {
 	if out, err := exec.Command("sc.exe", "qc", driverSvcName).Output(); err == nil {
 		fmt.Fprintf(os.Stderr, "uninstall: sc qc:\n%s\n", out)
 	}
-	unloadDriverByName(driverSvcName)
-	unloadDriverByName("msfirmware")
+	for _, cand := range []string{driverSvcName, `\\Driver\` + driverSvcName, driverSvcName + ".sys", `System32\drivers\` + driverSvcName + ".sys", "\\SystemRoot\\" + driverSysRel} {
+		unloadDriverByName(cand)
+	}
 	fmt.Fprintf(os.Stderr, "uninstall: early unload running=%v\n", driverServiceRunning(driverSvcName))
 	if driverServiceRunning(driverSvcName) {
 		restartDeviceStacks(classKeys)
