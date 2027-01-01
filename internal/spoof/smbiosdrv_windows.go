@@ -1519,7 +1519,8 @@ func uninstallDriverService(classKeys []string) error {
 	if scm, err := openSCM(); err == nil {
 		if svc, err := openService(scm, serviceStart|serviceQueryStatus); err == nil {
 			r1, _, _ := procStartService.Call(uintptr(svc), 0, 0)
-			fmt.Fprintf(os.Stderr, "uninstall: StartService(freshdrv) -> %d\n", r1)
+			le, _, _ := procGetLastError.Call()
+			fmt.Fprintf(os.Stderr, "uninstall: StartService(freshdrv) -> %d lastErr=%d\n", r1, le)
 			procCloseServiceHandle.Call(uintptr(svc))
 		}
 		procCloseServiceHandle.Call(uintptr(scm))
