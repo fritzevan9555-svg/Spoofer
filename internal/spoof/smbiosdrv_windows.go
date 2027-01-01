@@ -1525,8 +1525,8 @@ func dumpDriverObjects() {
 		return
 	}
 	defer procNtClose.Call(handle)
-	buf := make([]byte, 4096)
-	restart := uintptr(1)
+	buf := make([]byte, 8192)
+	restart := uintptr(0)
 	for {
 		r1, _, _ := procNtQueryDirectoryObject.Call(handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), restart, 0)
 		restart = 0
