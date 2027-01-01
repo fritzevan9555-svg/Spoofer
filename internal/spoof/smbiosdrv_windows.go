@@ -1500,12 +1500,15 @@ func parseClassGUID(classKey string) ([16]byte, bool) {
 func dumpSystemDrivers() {
 	procQSI := ntdll.NewProc("NtQuerySystemInformation")
 	var needed uintptr
-	procQSI.Call(16, 0, 0, uintptr(unsafe.Pointer(&needed)))
-	if needed == 0 {
-		return
+	var buf []byte
+	var r1 uintptr
+	for size := uintptr(65536); ; size *= 2 {
+		buf = make([]byte, size)
+		r1, _, _ = procQSI.Call(16, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&needed)))
+		if r1 != 0xC0000004 || size > 1<<20 {
+			break
+		}
 	}
-	buf := make([]byte, needed)
-	r1, _, _ := procQSI.Call(16, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&needed)))
 	if r1 != 0 {
 		fmt.Fprintf(os.Stderr, "uninstall: NtQuerySystemInformation(16) -> 0x%X\n", r1)
 		return
