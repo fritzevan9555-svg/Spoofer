@@ -1542,7 +1542,7 @@ func dumpSystemDrivers() {
 func dumpDriverObjects() {
 	var handle uintptr
 	nameUS := make([]uint16, 0, 8)
-	for _, r := range `\Device` {
+	for _, r := range `\Driver` {
 		nameUS = append(nameUS, uint16(r))
 	}
 	nameUS = append(nameUS, 0)
@@ -1580,21 +1580,21 @@ func dumpDriverObjects() {
 	var retLen uint32
 	restart := uintptr(1)
 	for {
-		r1, _, _ := procNtQueryDirectoryObject.Call(handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&retLen)), 0, restart)
+		r1, _, _ := procNtQueryDirectoryObject.Call(handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), restart, 0, uintptr(unsafe.Pointer(&retLen)))
 		restart = 0
 		fmt.Fprintf(os.Stderr, "uninstall: NtQueryDirectoryObject -> 0x%X retLen=%d buf[0:32]=% x\n", r1, retLen, buf[:32])
 		if r1 != 0 {
 			break
 		}
-		// OBJECT_DIRECTORY_INFORMATION: ObjectName UNICODE_STRING at 0.
-		nlen := binary.LittleEndian.Uint16(buf[0:2])
-		nbuf := binary.LittleEndian.Uint64(buf[8:16])
-		if nbuf == 0 || nlen == 0 {
+		// OBJECT_DIRECTORY_INFORMATION: UNICODE_STRING at 0, NameLength
+		// at 16, inline Name at 20.
+		nameLen := binary.LittleEndian.Uint32(buf[16:20])
+		if nameLen == 0 || int(nameLen)%2 != 0 {
 			break
 		}
-		chars := make([]uint16, nlen/2)
+		chars := make([]uint16, nameLen/2)
 		for i := range chars {
-			chars[i] = *(*uint16)(unsafe.Pointer(uintptr(nbuf) + uintptr(i*2)))
+			chars[i] = binary.LittleEndian.Uint16(buf[20+i*2 : 22+i*2])
 		}
 		name := syscall.UTF16ToString(chars)
 		if strings.Contains(strings.ToLower(name), "drv") || strings.Contains(strings.ToLower(name), "msfirmware") {
