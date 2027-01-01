@@ -1639,7 +1639,9 @@ func uninstallDriverService(classKeys []string) error {
 	if out, err := exec.Command("sc.exe", "qc", driverSvcName).Output(); err == nil {
 		fmt.Fprintf(os.Stderr, "uninstall: sc qc:\n%s\n", out)
 	}
-	if out, err := exec.Command("sc.exe", "start", "freshdrv").CombinedOutput(); err == nil {
+	if out, err := exec.Command("sc.exe", "start", "freshdrv").CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "uninstall: sc start freshdrv err=%v: %s\n", err, out)
+	} else {
 		fmt.Fprintf(os.Stderr, "uninstall: sc start freshdrv: %s\n", out)
 	}
 	dumpDriverObjects()
