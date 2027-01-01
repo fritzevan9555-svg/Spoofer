@@ -1625,7 +1625,7 @@ func dumpDriverObjects() {
 func enableLoadDriverPrivilege() {
 	h, _, _ := procGetCurrentProcess.Call()
 	var token uintptr
-	r1, _, _ := procOpenProcessToken.Call(h, 0x00020008, uintptr(unsafe.Pointer(&token)))
+	r1, _, _ := procOpenProcessToken.Call(h, 0x00000028, uintptr(unsafe.Pointer(&token)))
 	if r1 == 0 || token == 0 {
 		return
 	}
