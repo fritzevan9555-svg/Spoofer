@@ -1643,6 +1643,7 @@ func uninstallDriverService(classKeys []string) error {
 		fmt.Fprintf(os.Stderr, "uninstall: sc start freshdrv: %s\n", out)
 	}
 	dumpDriverObjects()
+	unloadDriverByName("freshdrv")
 	unloadDriverByName(driverSvcName)
 	unloadDriverByName(`\Driver\` + driverSvcName)
 	unloadDriverByName(`\Registry\Machine\System\CurrentControlSet\Services\` + driverSvcName)
