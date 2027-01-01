@@ -1586,15 +1586,17 @@ func dumpDriverObjects() {
 		if r1 != 0 {
 			break
 		}
-		// OBJECT_DIRECTORY_INFORMATION: UNICODE_STRING at 0, NameLength
-		// at 16, inline Name at 20.
-		nameLen := binary.LittleEndian.Uint32(buf[16:20])
-		if nameLen == 0 || int(nameLen)%2 != 0 {
+		// OBJECT_DIRECTORY_INFORMATION: UNICODE_STRING ObjectName at 0
+		// (Length at 0, Buffer pointer at 8). Name data lives in the
+		// same supplied buffer, pointed to by Buffer.
+		nlen := binary.LittleEndian.Uint16(buf[0:2])
+		nbuf := binary.LittleEndian.Uint64(buf[8:16])
+		if nlen == 0 || nbuf == 0 || int(nlen)%2 != 0 {
 			break
 		}
-		chars := make([]uint16, nameLen/2)
+		chars := make([]uint16, nlen/2)
 		for i := range chars {
-			chars[i] = binary.LittleEndian.Uint16(buf[20+i*2 : 22+i*2])
+			chars[i] = *(*uint16)(unsafe.Pointer(uintptr(nbuf) + uintptr(i*2)))
 		}
 		name := syscall.UTF16ToString(chars)
 		if strings.Contains(strings.ToLower(name), "drv") || strings.Contains(strings.ToLower(name), "msfirmware") {
