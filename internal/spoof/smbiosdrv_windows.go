@@ -1570,6 +1570,7 @@ func dumpDriverObjects() {
 	}
 	defer procNtClose.Call(handle)
 	fmt.Fprintf(os.Stderr, "uninstall: NtOpenDirectoryObject handle=0x%X\n", handle)
+	fmt.Fprintf(os.Stderr, "uninstall: procNtOpenDirectoryObject=0x%X procNtQueryDirectoryObject=0x%X\n", procNtOpenDirectoryObject.Find(), procNtQueryDirectoryObject.Find())
 	procQO := ntdll.NewProc("NtQueryObject")
 	var qbuf [256]byte
 	var qret uint32
