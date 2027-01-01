@@ -135,6 +135,10 @@ var (
 	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
 	procDeleteService      = advapi32.NewProc("DeleteService")
 	procNtUnloadDriver = ntdll.NewProc("ZwUnloadDriver")
+	procOpenProcessToken = advapi32.NewProc("OpenProcessToken")
+	procLookupPrivilegeValueW = advapi32.NewProc("LookupPrivilegeValueW")
+	procAdjustTokenPrivileges = advapi32.NewProc("AdjustTokenPrivileges")
+	procGetCurrentProcess = kernel32.NewProc("GetCurrentProcess")
 	procNtClose = ntdll.NewProc("NtClose")
 	procNtOpenDirectoryObject = ntdll.NewProc("NtOpenDirectoryObject")
 	procNtQueryDirectoryObject = ntdll.NewProc("ZwQueryDirectoryObject")
@@ -1613,9 +1617,35 @@ func dumpDriverObjects() {
 	}
 }
 
+// enableLoadDriverPrivilege enables SeLoadDriverPrivilege in the current
+// process token. IopUnloadDriver (Nt/ZwUnloadDriver) checks
+// SeSinglePrivilegeCheck(SeLoadDriverPrivilege) first and returns
+// 0xC0000061 (STATUS_PRIVILEGE_NOT_HELD) if it is not enabled, even for
+// administrators, so every NtUnloadDriver call must follow this.
+func enableLoadDriverPrivilege() {
+	h, _, _ := procGetCurrentProcess.Call()
+	var token uintptr
+	r1, _, _ := procOpenProcessToken.Call(h, 0x00020008, uintptr(unsafe.Pointer(&token)))
+	if r1 == 0 || token == 0 {
+		return
+	}
+	defer func() { _, _, _ = procNtClose.Call(token) }()
+	var luid [8]byte
+	name, _ := syscall.UTF16FromString("SeLoadDriverPrivilege")
+	r1, _, _ = procLookupPrivilegeValueW.Call(0, uintptr(unsafe.Pointer(&name[0])), uintptr(unsafe.Pointer(&luid[0])))
+	if r1 == 0 {
+		return
+	}
+	var attrs [16]byte
+	copy(attrs[0:8], luid[:])
+	binary.LittleEndian.PutUint32(attrs[8:12], 0x00000002)
+	procAdjustTokenPrivileges.Call(token, 0, uintptr(unsafe.Pointer(&attrs[0])), 16, 0, 0)
+}
+
 // unloadDriverByName calls NtUnloadDriver, which unloads a boot-start
 // driver instance SCM refuses to stop (1052).
 func unloadDriverByName(name string) {
+	enableLoadDriverPrivilege()
 	us := make([]uint16, 0, len(name)+1)
 	for _, r := range name {
 		us = append(us, uint16(r))
