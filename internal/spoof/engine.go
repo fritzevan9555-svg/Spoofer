@@ -576,6 +576,12 @@ func RegistryChanges(r *model.Report) []Change {
 		if a.Status != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\Status`, "", a.Status)
 		}
+		if a.Channels > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\Channels`, "", fmt.Sprint(a.Channels))
+		}
+		if a.FrequencyBands != nil {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\FrequencyBands`, "", strings.Join(a.FrequencyBands, ","))
+		}
 	}
 	// Bluetooth class: separate instance keys from the NDIS network class.
 	btIdx := 0
@@ -645,6 +651,18 @@ func RegistryChanges(r *model.Report) []Change {
 	}
 	if r.GPU.PowerDrawW > 0 {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\PowerDrawW`, "", fmt.Sprint(r.GPU.PowerDrawW))
+	}
+	if r.GPU.VendorID != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\VendorID`, "", r.GPU.VendorID)
+	}
+	if r.GPU.DeviceID != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\DeviceID`, "", r.GPU.DeviceID)
+	}
+	if r.GPU.SubSysVendorID != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\SubSysVendorID`, "", r.GPU.SubSysVendorID)
+	}
+	if r.GPU.SubSysDeviceID != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\SubSysDeviceID`, "", r.GPU.SubSysDeviceID)
 	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
