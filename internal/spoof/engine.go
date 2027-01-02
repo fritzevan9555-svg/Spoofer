@@ -1134,6 +1134,9 @@ func RegistryChanges(r *model.Report) []Change {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(i)+`\ProviderName`, "", c.Driver)
 		}
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(i)+`\Name`, "", c.Name)
+		if c.Firmware != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(i)+`\Firmware`, "", c.Firmware)
+		}
 	}
 
 	// Disk drives — every physical disk, not only disk 0
