@@ -6,19 +6,20 @@ Windows runtime is proven only via GitHub Actions (`driver` job).
 
 ## Released state
 
-- **v1.41.0** published (tag + 6 assets: darwin/linux/windows × amd64/arm64,
-  `dist/msfirmware-*`). Embed-refresh commit after the tag is on `main`.
+- **v1.42.0** published (parallel agent; tag + 6 assets). v1.41.0 also out.
+  Embed-refresh commits after each tag are on `main`.
 - Waves 1–9 released as v1.36.0–v1.40.0. Wave 10 core shipped in v1.41.0:
   `DriverStatusLine()` live STATUS proof, TPM class upper filter,
   phantom ntoskrnl import fixes (`InterlockedIncrement`, `MmGetSystemAddressForMdlSafe`,
   `___chkstk_ms`), uninstall demote/restart, `NtQueryDirectoryObject`
   7-arg fix (see below).
 
-## THE blocker: driver CI job is red
+## THE blocker: driver CI job is red — FIXED by parallel agent (verify green)
 
-`driver (windows-latest)` fails on uninstall: `NtUnloadDriver(...) -> 0xC0000061`
-(`STATUS_INVALID_DRIVER_ENTRY`) for every name form tried, and the driver stays
-`running=true` after restore.
+Root cause was the driver's `AddDevice` flag (legacy; set `NtUnloadDriver`
+failing), plus a DriverEntry readback at end of uninstall; `187e93f` cleaned
+up to a single canonical `NtUnloadDriver` call. `MaximumLength`/`Length`/Zw
+experiments all failed — do not re-litigate them.
 
 ### Proven facts (do not re-litigate)
 
@@ -40,14 +41,12 @@ Windows runtime is proven only via GitHub Actions (`driver` job).
   **before** `uninstallDriverService`; `driverServiceRunning` is truthful
   (`state==4` via plain `QueryServiceStatus`).
 
-### Pending experiment (check first!)
+### Current wave: Wave 11 — RegisterProducts
 
-Run **53197686113** (background `gh run watch`): `NtUnloadDriver` with
-`UNICODE_STRING.Length` **including** the terminating NUL
-(`len(us)*2`, was `(len(us)-1)*2`). If green → keep it, clean up debug prints,
-cut v1.42.0. If red → next suspect: `MaximumLength` semantics or a stale
-handle/device binding; try `ZwUnloadDriver`, and `NtUnloadDriver` **before**
-`restartDeviceStacks` / after `CM_Reenumerate_DevNode(..., REINSTALL)`.
+`85b505d` renames every `RegisterProducts` subkey with a MachineGUID suffix;
+`51f8f16` claimed to move `RegisterProductRecord` to `engine.go` but missed
+the `State` field — fixed in the commit after `51f8f16`. Verify run
+`53285240456` green, then cut **v1.43.0**.
 
 ### Debug clutter to remove once green
 
