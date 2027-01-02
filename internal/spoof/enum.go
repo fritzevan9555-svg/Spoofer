@@ -108,6 +108,12 @@ func planEnumSpoof(instances []EnumInstanceInput, real, spoofed *model.Report) [
 			want = usbNames[key]
 		case "USBSTOR", "SCSI":
 			want = diskSpoofedModel(in.FriendlyName, real, spoofed)
+			if hw := diskHardwareIDRewrite(in, real, spoofed); hw != "" {
+				recs = append(recs, EnumRecord{
+					KeyPath:    enumRoot + `\` + in.Enumerator + `\` + in.ID + `\` + in.Instance + `\FriendlyName`,
+					HardwareID: hw,
+				})
+			}
 		case "PCI":
 			want = gpuSpoofedName(in.FriendlyName, real, spoofed)
 			if hw := pciHardwareIDRewrite(in, real, spoofed); hw != "" {
@@ -261,6 +267,53 @@ func diskSpoofedModel(current string, real, spoofed *model.Report) string {
 		return "" // unchanged or unknown
 	}
 	return sm
+}
+
+// diskHardwareIDRewrite rewrites the Prod_ token of a disk instance's
+// HardwareID list (e.g. SCSI\Disk&Ven_SAMSUNG&Prod_SSD_980...) to the
+// spoofed drive at the same verified position. The Ven_ token has no
+// separate vendor field in the model, so only Prod_ is rewritten.
+func diskHardwareIDRewrite(in EnumInstanceInput, real, spoofed *model.Report) string {
+	if real == nil || spoofed == nil || in.HardwareID == "" {
+		return ""
+	}
+	realDrives, spoofedDrives := real.Storage.Drives, spoofed.Storage.Drives
+	if len(realDrives) == 0 || len(realDrives) != len(spoofedDrives) {
+		return ""
+	}
+	cur := strings.TrimSpace(in.FriendlyName)
+	match := -1
+	for i, d := range realDrives {
+		if strings.EqualFold(strings.TrimSpace(d.Model), cur) {
+			if match >= 0 {
+				return ""
+			}
+			match = i
+		}
+	}
+	if match < 0 {
+		return ""
+	}
+	prod := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(spoofedDrives[match].Model), " ", "_"))
+	if prod == "" {
+		return ""
+	}
+	lines := strings.Split(in.HardwareID, "\n")
+	changed := false
+	for i, line := range lines {
+		fields := strings.Split(line, "&")
+		for j, f := range fields {
+			if strings.HasPrefix(strings.ToUpper(f), "PROD_") && fields[j] != "PROD_"+prod {
+				fields[j] = "PROD_" + prod
+				changed = true
+			}
+		}
+		lines[i] = strings.Join(fields, "&")
+	}
+	if !changed {
+		return ""
+	}
+	return strings.Join(lines, "\n")
 }
 
 // splitUSBVIDPID normalizes a report USB device's VID/PID into the bare

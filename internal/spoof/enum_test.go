@@ -92,6 +92,34 @@ func TestPlanEnumSpoofPCIHardwareID(t *testing.T) {
 	}
 }
 
+func TestPlanEnumSpoofDiskHardwareID(t *testing.T) {
+	in := []EnumInstanceInput{{
+		Enumerator:   "SCSI",
+		ID:           `SCSI\Disk&Ven_SAMSUNG&Prod_SSD_980_1TB`,
+		Instance:     "1&0&0&0",
+		FriendlyName: "Samsung SSD 980 1TB",
+		HardwareID:   "SCSI\\\\Disk&Ven_SAMSUNG&Prod_SSD_980_1TB&Rev_1.0\\nSCSI\\\\Disk&Ven_SAMSUNG&Prod_SSD_980_1TB",
+	}}
+	real := &model.Report{Storage: model.Storage{Drives: []model.Drive{{Model: "Samsung SSD 980 1TB"}}}}
+	spoofed := &model.Report{Storage: model.Storage{Drives: []model.Drive{{Model: "WD Blue SN570 1TB"}}}}
+	recs := planEnumSpoof(in, real, spoofed)
+	var hw string
+	for _, r := range recs {
+		if r.HardwareID != "" {
+			hw = r.HardwareID
+		}
+	}
+	if hw == "" {
+		t.Fatalf("no HardwareID rewrite in %+v", recs)
+	}
+	if !strings.Contains(hw, "PROD_WD_BLUE_SN570_1TB") {
+		t.Errorf("HardwareID = %q", hw)
+	}
+	if strings.Contains(hw, "PROD_SSD_980") {
+		t.Errorf("real Prod_ left in %q", hw)
+	}
+}
+
 func TestPlanEnumSpoofDiskVerifiedJoin(t *testing.T) {
 	in := []EnumInstanceInput{{
 		Enumerator:   "SCSI",
