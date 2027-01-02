@@ -664,6 +664,9 @@ func RegistryChanges(r *model.Report) []Change {
 	if r.GPU.SubSysDeviceID != "" {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\SubSysDeviceID`, "", r.GPU.SubSysDeviceID)
 	}
+	if r.GPU.Revision != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\Revision`, "", r.GPU.Revision)
+	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
 	for i, d := range r.Displays {
@@ -695,6 +698,9 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if d.ConnectedTo != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\ConnectedTo`, "", d.ConnectedTo)
+		}
+		if d.ProductCode != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\ProductCode`, "", d.ProductCode)
 		}
 	}
 
