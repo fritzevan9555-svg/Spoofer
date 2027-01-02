@@ -589,6 +589,9 @@ func RegistryChanges(r *model.Report) []Change {
 	if r.GPU.Serial != "" {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\SerialNumber`, "", r.GPU.Serial)
 	}
+	if r.GPU.BIOSVersion != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\BIOSVersion`, "", r.GPU.BIOSVersion)
+	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
 	for i, d := range r.Displays {
