@@ -558,8 +558,16 @@ static NTSTATUS ApplyRegPlanNow(const UCHAR *Plan, ULONG Len, const WCHAR *KeyPa
 }
 
 static NTSTATUS ApplyCpuPlanNow(VOID) {
-    return ApplyRegPlanNow(g_CpuPlan, g_CpuPlanLen,
+    NTSTATUS s = ApplyRegPlanNow(g_CpuPlan, g_CpuPlanLen,
         L"\\Registry\\Machine\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0");
+    /* Multi-socket: \1 leaks the real second CPU if left alone. Best-effort:
+     * the key may not exist on single-socket machines. */
+    if (s == STATUS_SUCCESS) {
+        NTSTATUS s1 = ApplyRegPlanNow(g_CpuPlan, g_CpuPlanLen,
+            L"\\Registry\\Machine\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\1");
+        if (s1 != STATUS_SUCCESS && s1 != STATUS_OBJECT_NAME_NOT_FOUND) s = s1;
+    }
+    return s;
 }
 static NTSTATUS ApplyBiosPlanNow(VOID) {
     return ApplyRegPlanNow(g_BiosPlan, g_BiosPlanLen,
