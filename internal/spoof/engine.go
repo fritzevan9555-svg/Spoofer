@@ -615,6 +615,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if u.Serial != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\SerialNumber`, "", u.Serial)
 		}
+		if u.Revision != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\Revision`, "", u.Revision)
+		}
 	}
 	peripherals := append(append([]model.Peripheral{}, r.Peripherals.Keyboards...), r.Peripherals.Mice...)
 	peripherals = append(peripherals, r.Peripherals.Other...)
