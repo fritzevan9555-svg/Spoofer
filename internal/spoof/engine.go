@@ -570,6 +570,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if a.BluetoothVersion != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\BluetoothVersion`, "", a.BluetoothVersion)
 		}
+		if a.LinkSpeedMbps > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\LinkSpeedMbps`, "", fmt.Sprint(a.LinkSpeedMbps))
+		}
 	}
 	// Bluetooth class: separate instance keys from the NDIS network class.
 	btIdx := 0
@@ -651,6 +654,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if d.DiagonalInches > 0 {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\DiagonalInches`, "", fmt.Sprint(d.DiagonalInches))
 		}
+		if d.HDR {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\HDR`, "", "true")
+		}
 	}
 
 	// USB devices and HID peripherals
@@ -716,6 +722,9 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if c.Resolution != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\Resolution`, "", c.Resolution)
+		}
+		if c.MaxFPS > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\MaxFPS`, "", fmt.Sprint(c.MaxFPS))
 		}
 	}
 
