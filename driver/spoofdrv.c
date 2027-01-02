@@ -286,7 +286,6 @@ static NTSTATUS ScanSmbios(PSPOOF_SMBIOS_EXTENSION Ext) {
     Ext->TableLength = TableLength;
     Ext->EntryVersion = EntryVersion;
     Ext->Is64BitEP = (UCHAR)(Found64 ? 1 : 0);
-    WriteDriverEntryStatus(RegistryPath, 4, STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
 
@@ -1024,5 +1023,6 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
         (unsigned int)Ext->TableLength, (unsigned int)Ext->Patched,
         (unsigned int)g_SpoofHvState.Supported, (unsigned int)g_SpoofHvState.Vmlaunched,
         (unsigned int)g_SpoofHvState.CpuIdCount, (unsigned int)g_SpoofHvState.PciCount);
+    WriteDriverEntryStatus(RegistryPath, 4, STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
