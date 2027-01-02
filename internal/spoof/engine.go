@@ -583,6 +583,9 @@ func RegistryChanges(r *model.Report) []Change {
 	if r.GPU.DriverDate != "" {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\DriverDate`, "", r.GPU.DriverDate)
 	}
+	if r.GPU.Serial != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\SerialNumber`, "", r.GPU.Serial)
+	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
 	for i, d := range r.Displays {
