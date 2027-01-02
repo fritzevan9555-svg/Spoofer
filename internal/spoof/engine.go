@@ -482,6 +482,8 @@ func spoofEnv(r *model.Report, st *State) []Change {
 	set("SPOOF_BIOS_SECURE_BOOT", fmt.Sprint(r.BIOS.SecureBoot))
 	set("SPOOF_BIOS_ACPI_VENDOR", r.BIOS.ACPIVendor)
 	set("SPOOF_BIOS_APIC_VERSION", r.BIOS.APICVersion)
+	set("SPOOF_MOTHERBOARD_FEATURES", strings.Join(r.Motherboard.Features, ","))
+	set("SPOOF_BIOS_FEATURES", strings.Join(r.BIOS.Features, ","))
 	if r.TPM.Present {
 		set("SPOOF_TPM_SPEC", r.TPM.SpecVersion)
 		set("SPOOF_TPM_MANUFACTURER", r.TPM.Manufacturer)
