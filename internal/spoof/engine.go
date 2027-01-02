@@ -854,6 +854,12 @@ func RegistryChanges(r *model.Report) []Change {
 		if a.GUID != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\InterfaceGUID`, "", a.GUID)
 		}
+		if a.PermanentMAC != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\PermanentMAC`, "", a.PermanentMAC)
+		}
+		if a.AdapterType != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\AdapterType`, "", a.AdapterType)
+		}
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\Name`, "", a.Name)
 	}
 	// Bluetooth class: separate instance keys from the NDIS network class.
