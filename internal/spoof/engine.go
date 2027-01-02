@@ -539,6 +539,7 @@ func RegistryChanges(r *model.Report) []Change {
 	for i, a := range r.Network.Adapters {
 		idx := fmt.Sprint(i)
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\DriverDesc`, "", a.Name)
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\FriendlyName`, "", a.Name)
 		if a.MAC != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\NetworkAddress`, "", strings.ReplaceAll(a.MAC, "-", ""))
 		}
@@ -584,6 +585,7 @@ func RegistryChanges(r *model.Report) []Change {
 			continue
 		}
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", d.Name)
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\FriendlyName`, "", d.Name)
 	}
 
 	// USB devices and HID peripherals
@@ -630,6 +632,7 @@ func RegistryChanges(r *model.Report) []Change {
 			continue
 		}
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", d.Model)
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\FriendlyName`, "", d.Model)
 	}
 
 	// Vanguard / kernel-anti-cheat fingerprint targets.
