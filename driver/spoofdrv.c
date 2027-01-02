@@ -587,6 +587,12 @@ VOID SpoofTryApplyDeferredCpu(VOID) {
     }
 }
 
+static VOID FreeRegPlan(UCHAR **Plan, ULONG *Len) {
+    if (*Plan) ExFreePoolWithTag(*Plan, SPOOF_DRIVER_TAG);
+    *Plan = 0;
+    *Len = 0;
+}
+
 static VOID SetCpuPlan(const UCHAR *Data, ULONG Len) {
     UCHAR *Copy = 0;
     if (Len > 0) {
@@ -594,6 +600,7 @@ static VOID SetCpuPlan(const UCHAR *Data, ULONG Len) {
         if (Copy == 0) return;
         CopyMem(Copy, Data, Len);
     }
+    FreeRegPlan(&g_CpuPlan, &g_CpuPlanLen);
     g_CpuPlan = Copy;
     g_CpuPlanLen = Len;
     g_CpuApplied = FALSE;
@@ -607,6 +614,7 @@ static VOID SetBiosPlan(const UCHAR *Data, ULONG Len) {
         if (Copy == 0) return;
         CopyMem(Copy, Data, Len);
     }
+    FreeRegPlan(&g_BiosPlan, &g_BiosPlanLen);
     g_BiosPlan = Copy;
     g_BiosPlanLen = Len;
     g_BiosApplied = FALSE;
@@ -679,6 +687,7 @@ static VOID SetGpuUUIDPlan(const UCHAR *Data, ULONG Len) {
         if (Copy == 0) return;
         CopyMem(Copy, Data, Len);
     }
+    FreeRegPlan(&g_GpuUUIDPlan, &g_GpuUUIDPlanLen);
     g_GpuUUIDPlan = Copy;
     g_GpuUUIDPlanLen = Len;
     g_GpuUUIDApplied = FALSE;
@@ -715,14 +724,11 @@ static NTSTATUS ApplyUnifiedPlan(PSPOOF_SMBIOS_EXTENSION Ext, UCHAR *Data, ULONG
     SpoofClearGpuPlan();
     SpoofClearMonitorPlan();
     SpoofClearAcpiPlan();
-    g_CpuPlan = 0;
-    g_CpuPlanLen = 0;
+    FreeRegPlan(&g_CpuPlan, &g_CpuPlanLen);
     g_CpuApplied = FALSE;
-    g_BiosPlan = 0;
-    g_BiosPlanLen = 0;
+    FreeRegPlan(&g_BiosPlan, &g_BiosPlanLen);
     g_BiosApplied = FALSE;
-    g_GpuUUIDPlan = 0;
-    g_GpuUUIDPlanLen = 0;
+    FreeRegPlan(&g_GpuUUIDPlan, &g_GpuUUIDPlanLen);
     g_GpuUUIDApplied = FALSE;
 
     off = 12;
@@ -920,9 +926,12 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Ir
         SpoofHvClearPlans();
         SpoofClearUsbPlan();
         SpoofClearGpuPlan();
-        g_CpuPlan = 0;
-        g_CpuPlanLen = 0;
+        FreeRegPlan(&g_CpuPlan, &g_CpuPlanLen);
+        FreeRegPlan(&g_BiosPlan, &g_BiosPlanLen);
+        FreeRegPlan(&g_GpuUUIDPlan, &g_GpuUUIDPlanLen);
         g_CpuApplied = TRUE; /* nothing more to defer */
+        g_BiosApplied = TRUE;
+        g_GpuUUIDApplied = TRUE;
         if (S != STATUS_SUCCESS) {
             Status = S;
             break;
@@ -980,6 +989,9 @@ static NTSTATUS SmbiosDeviceControl(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 Ir
 static VOID SmbiosUnload(PDRIVER_OBJECT_X64 DriverObject) {
     PSPOOF_SMBIOS_EXTENSION Ext;
     DbgPrintEx(78, 0, "drv: unload\n");
+    FreeRegPlan(&g_CpuPlan, &g_CpuPlanLen);
+    FreeRegPlan(&g_BiosPlan, &g_BiosPlanLen);
+    FreeRegPlan(&g_GpuUUIDPlan, &g_GpuUUIDPlanLen);
     SpoofHvUninit();
     if (g_DeviceObject) {
         Ext = (PSPOOF_SMBIOS_EXTENSION)g_DeviceObject->DeviceExtension;
