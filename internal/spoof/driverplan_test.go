@@ -124,6 +124,31 @@ func TestCPUPlanRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBootRegPlanCarriesClassKeys(t *testing.T) {
+	r := &model.Report{
+		Identifiers: model.Identifiers{MachineGUID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
+		Network: model.Network{Adapters: []model.Adapter{
+			{Name: "Intel(R) Wi-Fi 6 AX201", MAC: "00:11:22:33:44:55"},
+		}},
+		GPU: model.GPU{Name: "NVIDIA GeForce RTX 4060"},
+	}
+	blob := BootRegPlanFor(r, []VideoInstanceInput{{GUID: "{11111111-2222-3333-4444-555555555555}", Instances: []string{"0000"}}})
+	if len(blob) < 12 {
+		t.Fatalf("plan too short: %d", len(blob))
+	}
+	if string(blob[:4]) != "SGPZ" {
+		t.Errorf("magic = %q", blob[:4])
+	}
+	if c := binary.LittleEndian.Uint32(blob[8:12]); c != 4 {
+		t.Errorf("entry count = %d, want 4 (AdapterUUID + DriverDesc + NetworkAddress + display DriverDesc)", c)
+	}
+	// Envelope round-trip through section 12.
+	secs, err := ParseDriverData(BuildDriverData(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, blob))
+	if err != nil || string(secs.GPUUUID) != string(blob) {
+		t.Errorf("GPUUUID round-trip: err=%v equal=%v", err, string(secs.GPUUUID) == string(blob))
+	}
+}
+
 func TestBIOSPlanRoundTrip(t *testing.T) {
 	bios := model.BIOS{ Vendor: "American Megatrends Inc.", Name: "A.1.2", Version: "5.27", Date: "01/02/2026", Serial: "MB-12345" }
 	data := BIOSPlanFor(bios)
