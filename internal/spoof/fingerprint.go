@@ -111,6 +111,16 @@ func FingerprintRegistryChanges(r *model.Report) []Change {
 		add(regSecureBoot, "DWORD", v)
 	}
 
+	// Registration identity: RegisteredOwner/Organization and EditionID
+	// are read by licensing tools alongside ProductId.
+	if r.Identifiers.MachineGUID != "" {
+		if name := strings.TrimSpace(r.Identifiers.ComputerName); name != "" {
+			add(regWinNTVersion+`\RegisteredOwner`, "SZ", name)
+		}
+		add(regWinNTVersion+`\RegisteredOrganization`, "SZ", "OEM")
+		add(regWinNTVersion+`\EditionID`, "SZ", "Professional")
+	}
+
 	// Per-adapter network identity keyed by the real interface GUID. These
 	// keys already exist on the machine, so the writes update values in place
 	// instead of creating orphan keys. Adapters without a usable GUID are
