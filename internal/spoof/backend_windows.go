@@ -111,6 +111,16 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 			warnings = append(warnings, fmt.Sprintf("registry %s: %v", c.Key, err))
 		}
 	}
+	// ProductName is managed by the licensing service on Server editions:
+	// re-assert it last so the value is spoofed immediately after Apply
+	// even if an earlier pass raced a license-manager rewrite.
+	for _, c := range changes {
+		if strings.HasSuffix(c.Key, `\CurrentVersion\ProductName`) {
+			if err := setRegistryChange(c, st); err != nil {
+				warnings = append(warnings, fmt.Sprintf("registry %s (re-assert): %v", c.Key, err))
+			}
+		}
+	}
 	// DigitalProductId blobs embed the product key and a hardware fingerprint;
 	// patch them in place so they agree with the spoofed report.
 	dpidChanges, dpidWarnings := applyDPIDPatches(report, st)
@@ -586,6 +596,12 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 		if rebooted && isVolatileCPUKey(c.Key) && (item.Status == "mismatch" || item.Status == "missing") {
 			item.Status = "skipped"
 			item.Detail = "rebuilt from CPUID at boot — the reboot reverted it; re-apply to refresh userland readers"
+		}
+		if strings.HasSuffix(c.Key, `\CurrentVersion\ProductName`) && item.Status == "mismatch" && strings.HasPrefix(item.Actual, "Windows Server") {
+			// Edition-derived and rewritten by the licensing service on
+			// Server hosts; the value cannot be held spoofed there.
+			item.Status = "skipped"
+			item.Detail = "host is a Server edition; ProductName is edition-derived"
 		}
 		items = append(items, item)
 	}

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"context"
 	"time"
 	"unsafe"
 
@@ -2085,7 +2086,12 @@ if ($signtool) {
 Set-AuthenticodeSignature -FilePath $path -Certificate $cert | Out-Null
 exit 0
 `
-	cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	// Bound the whole PowerShell signing script: a hung signtool /
+	// cert-store call must not block installSmbiosDriver forever (CI saw
+	// a 9-minute WaitForSingleObject(INFINITE) here).
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
 	cmd.Env = append(os.Environ(), "MSFIRMWARE_SIGN_PATH="+sysPath)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
