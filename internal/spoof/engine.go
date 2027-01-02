@@ -573,6 +573,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if a.LinkSpeedMbps > 0 {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\LinkSpeedMbps`, "", fmt.Sprint(a.LinkSpeedMbps))
 		}
+		if a.Status != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\Status`, "", a.Status)
+		}
 	}
 	// Bluetooth class: separate instance keys from the NDIS network class.
 	btIdx := 0
@@ -657,6 +660,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if d.HDR {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\HDR`, "", "true")
 		}
+		if d.ConnectedTo != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\ConnectedTo`, "", d.ConnectedTo)
+		}
 	}
 
 	// USB devices and HID peripherals
@@ -707,6 +713,9 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if p.DeviceID != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\DeviceID`, "", p.DeviceID)
+		}
+		if p.BatteryLevel > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\BatteryLevel`, "", fmt.Sprint(p.BatteryLevel))
 		}
 	}
 
