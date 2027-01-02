@@ -1176,6 +1176,18 @@ func RegistryChanges(r *model.Report) []Change {
 		if d.IsExternal {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\IsExternal`, "", "true")
 		}
+		if d.ReallocatedSectors > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\ReallocatedSectors`, "", fmt.Sprint(d.ReallocatedSectors))
+		}
+		if d.PendingSectors > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\PendingSectors`, "", fmt.Sprint(d.PendingSectors))
+		}
+		if d.CorrectionUncorrectable > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\CorrectionUncorrectable`, "", fmt.Sprint(d.CorrectionUncorrectable))
+		}
+		if d.CommandTimeouts > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\CommandTimeouts`, "", fmt.Sprint(d.CommandTimeouts))
+		}
 		if d.Partitions > 0 {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\Partitions`, "", fmt.Sprint(d.Partitions))
 		}
