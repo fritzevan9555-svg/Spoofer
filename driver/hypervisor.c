@@ -2531,7 +2531,12 @@ ULONG SpoofHvExitHandlerC(PHV_REGS Regs) {
         t += 200u + (((seq++ * 2654435761u) >> 8) % 1800u);
         Regs->Rax = t & 0xFFFFFFFFULL;
         Regs->Rdx = (t >> 32) & 0xFFFFFFFFULL;
-        if (reason == EXIT_RDTSCP) Regs->Rcx = (ULONG)Regs->Rcx; /* TSC_AUX unchanged */
+        if (reason == EXIT_RDTSCP) {
+            /* RDTSCP returns the real TSC_AUX in RCX; serve it via MSR 0xC0000103. */
+            ULONG lo2 = 0, hi2 = 0;
+            __asm__ volatile("rdmsr" : "=a"(lo2), "=d"(hi2) : "c"((ULONG)0xC0000103u));
+            Regs->Rcx = ((ULONG64)hi2 << 32) | lo2;
+        }
     } else if (reason == EXIT_EPT_VIOLATION) {
         if (!HvHandleEptViolation()) return 0; /* degraded: re-execute natively */
     }
