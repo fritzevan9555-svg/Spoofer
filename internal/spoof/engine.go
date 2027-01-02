@@ -22,6 +22,12 @@ type Change struct {
 }
 
 // State is the on-disk record of an applied spoof.
+// RegisterProductRecord persists one RegisterProducts subkey rename.
+type RegisterProductRecord struct {
+	OldName string `json:"oldName"`
+	NewName string `json:"newName"`
+}
+
 // NetMACRecord persists one Enum\PCI instance-key MAC rewrite.
 type NetMACRecord struct {
 	InstancePath string `json:"instancePath"` // HKLM\SYSTEM\CurrentControlSet\Enum\PCI\...
@@ -79,6 +85,11 @@ type State struct {
 	// EnumDiskRenamed records the PnP disk instance keys renamed so their
 	// path carries the spoofed serial instead of the real one.
 	EnumDiskRenamed []EnumDiskRenameRecord `json:"enumDiskRenamed,omitempty"`
+	// RegisterProductsSpoofed records the RegisterProducts subkey renames,
+	// so restore can put every original subkey name back and verify can
+	// read the renamed subkeys back. Empty on state files created before
+	// RegisterProducts spoofing existed.
+	RegisterProductsSpoofed []RegisterProductRecord `json:"registerProductsSpoofed,omitempty"`
 	// SecureBootVar records the UEFI SecureBoot variable write (original value
 	// and attributes), so restore can put the original back and verify can
 	// read the variable back. Nil on state files created before UEFI variable
