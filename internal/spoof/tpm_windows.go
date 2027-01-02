@@ -381,8 +381,14 @@ func (s *tpmSession) submitOK(cmd []byte) bool {
 	return herr == nil && code == tpm.RcSuccess
 }
 
-// platformCreate re-mints the EK (and its cert at NV 0x01C00002).
+// platformCreate re-mints the EK (and its cert at NV 0x01C00002). When
+// the EK handle already exists PlatformCreate fails, so flush it first
+// and retry: the EK is then re-derived from the rotated seed.
 func (s *tpmSession) platformCreate() bool {
+	if s.submitOK(tpm.BuildPlatformCreate(tpm.RhOwner, tpm.RhShandle, 0x00000107)) {
+		return true
+	}
+	s.submitOK(tpm.BuildFlushContext(tpm.RhEK))
 	return s.submitOK(tpm.BuildPlatformCreate(tpm.RhOwner, tpm.RhShandle, 0x00000107))
 }
 
@@ -495,12 +501,9 @@ func applyTPMIdentity(r *model.Report, st *State) ([]Change, []string) {
 		return changes, append(warnings, "TPM identity: "+err.Error())
 	}
 	defer s.close()
+	var oldEK []byte
 	if u, ok := s.ekUnique(); ok {
-		st.TPMEKHex = hex.EncodeToString(u)
-		changes = append(changes, Change{
-			Target: "tpm", Key: "EK", Old: "(real endorsement key)",
-			New: hex.EncodeToString(u[:min(8, len(u))]) + "...",
-		})
+		oldEK = u
 	}
 	// EK apply path: ChangeEPS rotates the endorsement seed, then
 	// PlatformCreate re-mints the EK, then NV_Write the cert index
@@ -512,19 +515,30 @@ func applyTPMIdentity(r *model.Report, st *State) ([]Change, []string) {
 		warnings = append(warnings, "TPM ChangeEPS rejected: EK seed stays factory")
 	}
 	if s.platformCreate() {
-		seed := tpmPCRSeed(r)
-		cert := make([]byte, 32)
-		for i := range cert {
-			cert[i] = byte(seed>>((i%8)*8)) ^ byte(i*7+1)
-		}
-		if ok, werr := s.write(0x01C00002, cert); ok {
-			st.TPMEKCertWritten = true
+		// Re-read: the re-mint only counts if the EK actually changed.
+		if u, ok := s.ekUnique(); ok && len(u) > 0 {
+			st.TPMEKHex = hex.EncodeToString(u)
 			changes = append(changes, Change{
-				Target: "tpm", Key: "EK cert NV 0x01C00002",
-				Old: "(factory EK cert)", New: hex.EncodeToString(cert[:8]) + "...",
+				Target: "tpm", Key: "EK", Old: "(factory endorsement key)",
+				New: hex.EncodeToString(u[:min(8, len(u))]) + "...",
 			})
+			if len(oldEK) > 0 && string(u) == string(oldEK) {
+				warnings = append(warnings, "TPM PlatformCreate: EK unchanged (seed rotation did not re-mint)")
+			}
+			// EK cert NV bytes: the new EK public unique, verbatim.
+			cert := make([]byte, 32)
+			copy(cert, u)
+			if ok, werr := s.write(0x01C00002, cert); ok {
+				st.TPMEKCertWritten = true
+				changes = append(changes, Change{
+					Target: "tpm", Key: "EK cert NV 0x01C00002",
+					Old: "(factory EK cert)", New: hex.EncodeToString(cert[:8]) + "...",
+				})
+			} else {
+				warnings = append(warnings, fmt.Sprintf("TPM EK cert NV 0x01C00002: write rejected (%v)", werr))
+			}
 		} else {
-			warnings = append(warnings, fmt.Sprintf("TPM EK cert NV 0x01C00002: write rejected (%v)", werr))
+			warnings = append(warnings, "TPM PlatformCreate: EK re-read failed")
 		}
 	} else {
 		warnings = append(warnings, "TPM PlatformCreate rejected: EK stays factory")

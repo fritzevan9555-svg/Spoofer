@@ -180,21 +180,38 @@ func TestPlanCPUIDFeaturesSuperset(t *testing.T) {
 	fake := func(leaf, sub uint32) (uint32, uint32, uint32, uint32) {
 		switch leaf {
 		case 1:
-			return 0, 0, (1<<20)|(1<<31), 0
+			return 0, 0, (1 << 20) | (1 << 31), 0
 		case 7:
 			return 0, (1 << 5) | (1 << 16), 0, 0
 		}
 		return 0, 0, 0, 0
 	}
-	out := planCPUIDFeatures([]string{"SSE4.2", "AES-NI", "AVX2", "BOGUS"}, fake)
+	out := planCPUIDFeatures([]string{"SSE4.2", "AES-NI", "AVX2", "BOGUS"}, "GenuineIntel", fake)
 	if l := out[1][0]; l.RegMask != cpuIdRegEcx || l.Ecx != 1<<20 {
 		t.Errorf("leaf 1 feature: %+v (AES absent -> cleared)", l)
 	}
 	if l := out[7][0]; l.RegMask != cpuIdRegEbx || l.Ebx != 1<<5 {
 		t.Errorf("leaf 7 feature: %+v (native-only AVX512F -> zeroed)", l)
 	}
-	if len(planCPUIDFeatures(nil, fake)) != 0 {
+	if len(planCPUIDFeatures(nil, "", fake)) != 0 {
 		t.Error("empty features must produce no entries")
+	}
+}
+
+func TestPlanCPUIDFeaturesAMDBMI(t *testing.T) {
+	withNativeLeaf(t, func(leaf, sub uint32) (uint32, uint32, uint32, uint32) {
+		if leaf == 0x80000001 {
+			return 0, 0, 0xFFFFFFFF, 0
+		}
+		return 0, 0, 0, 0
+	})
+	out := planCPUIDFeatures([]string{"BMI1", "BMI2"}, "AuthenticAMD", cpuIDNativeLeaf)
+	e := out[0x80000001][0]
+	if e.RegMask != cpuIdRegEcx || e.Ecx != (1<<29)|(1<<22) {
+		t.Errorf("AMD BMI = %+v, want ECX bits 29+22", e)
+	}
+	if _, ok := out[7]; ok {
+		t.Errorf("AMD BMI must not emit leaf 7, got %+v", out[7])
 	}
 }
 

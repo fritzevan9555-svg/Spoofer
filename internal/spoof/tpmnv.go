@@ -165,11 +165,11 @@ type TPMNVPlan struct {
 // kind is an ordinary payload rewrite applied with NV_Write; state files
 // written before kinds existed decode as ordinary.
 const (
-	nvKindCounter      = "counter"
-	nvKindExtend       = "extend"
-	nvKindBits         = "bits"
-	nvKindPolicy       = "policy"
-	nvKindPin          = "pin"
+	nvKindCounter        = "counter"
+	nvKindExtend         = "extend"
+	nvKindBits           = "bits"
+	nvKindPolicy         = "policy"
+	nvKindPin            = "pin"
 	nvKindPlatformCreate = "platform-create"
 )
 
@@ -321,7 +321,7 @@ func planOneNV(idx uint32, probe func(handle uint32) (tpm.NVPublic, bool),
 			return
 		}
 		nb := make([]byte, 16)
-		nb[8] = 3 // maxFailures
+		nb[8] = 3  // maxFailures
 		nb[12] = 1 // lockoutInterval
 		nb[14] = 1 // lockoutRecovery (approx layout; zeroed counters matter)
 		plan.Rewrites = append(plan.Rewrites, TPMNVRewrite{

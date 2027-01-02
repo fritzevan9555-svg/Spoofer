@@ -135,6 +135,32 @@ func TestPatchEDIDRepurposesDummyDescriptor(t *testing.T) {
 	}
 }
 
+func TestPatchEDIDExtensionBlock(t *testing.T) {
+	src := testEDID("DEL", 1, 2, "OLD", "MON")
+	ext := make([]byte, edidBaseLen)
+	ext[0] = 0x02 // CEA-861 extension tag
+	d := ext[4 : 4+edidDescriptorLn]
+	d[3] = 0xFF
+	copy(d[5:18], "EXTOLD")
+	var sum byte
+	for i := 0; i < edidChecksumOff; i++ {
+		sum += ext[i]
+	}
+	ext[edidChecksumOff] = byte(0 - sum)
+	full := append(append([]byte(nil), src...), ext...)
+	out, changed := patchEDID(full, model.Display{Name: "N", Manufacturer: "SAM", Serial: "NEWSER123"})
+	if !changed || len(out) != 256 {
+		t.Fatalf("changed=%v len=%d", changed, len(out))
+	}
+	got := out[128:]
+	if string(got[9:18]) != "NEWSER123" {
+		t.Errorf("extension serial = %q", string(got[9:18]))
+	}
+	if !edidChecksumValid(got) {
+		t.Error("extension checksum invalid after patch")
+	}
+}
+
 func TestEDIDManufacturerPNPIDs(t *testing.T) {
 	cases := map[string]string{
 		"ASUS":    "AUS",

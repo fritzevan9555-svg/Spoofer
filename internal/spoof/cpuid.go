@@ -243,7 +243,7 @@ var cpuIDFeatureMap = map[string][]cpuIDFeatureBit{
 // exactly the profile's ISA. Returns leaf -> subleaf -> override, grouped
 // per (leaf, subleaf) with RegMask union. An entry is emitted only when
 // emitted != 0 and emitted != native value.
-func planCPUIDFeatures(features []string, native func(leaf, sub uint32) (uint32, uint32, uint32, uint32)) map[uint32]map[uint32]CpuIdLeafOverride {
+func planCPUIDFeatures(features []string, vendor string, native func(leaf, sub uint32) (uint32, uint32, uint32, uint32)) map[uint32]map[uint32]CpuIdLeafOverride {
 	if len(features) == 0 || native == nil {
 		return nil
 	}
@@ -255,8 +255,26 @@ func planCPUIDFeatures(features []string, native func(leaf, sub uint32) (uint32,
 		present bool
 	}
 	accs := map[key]*acc{}
+	isAMD := strings.Contains(strings.ToLower(vendor), "amd")
 	for _, f := range features {
 		norm := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(f), "_", "-"))
+		// AMD reports BMI on leaf 0x80000001 ECX (29=BMI1, 22=BMI2), not
+		// Intel leaf 7 EBX. Same profile strings, vendor-specific bits.
+		if isAMD && (norm == "BMI1" || norm == "BMI2") {
+			bit := uint32(29)
+			if norm == "BMI2" {
+				bit = 22
+			}
+			k := key{0x80000001, 0}
+			a := accs[k]
+			if a == nil {
+				a = &acc{}
+				accs[k] = a
+			}
+			a.desired[2] |= 1 << bit
+			a.present = true
+			continue
+		}
 		for _, b := range cpuIDFeatureMap[norm] {
 			k := key{b.leaf, b.sub}
 			a := accs[k]
@@ -345,7 +363,7 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 	}
 	var leaves []CpuIdLeafOverride
 
-	feat := planCPUIDFeatures(spoofed.CPU.Features, cpuIDNativeLeaf)
+	feat := planCPUIDFeatures(spoofed.CPU.Features, spoofed.CPU.Vendor, cpuIDNativeLeaf)
 
 	// Vendor leaf 0 (EBX, EDX, ECX spell the 12-byte vendor string). Patch
 	// the vendor registers and, when the vendor changes, the EAX max basic

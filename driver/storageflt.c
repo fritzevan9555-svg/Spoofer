@@ -1040,14 +1040,32 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
     }
     if (code == SPOOF_IOCTL_DD_GET_EDID && outLen >= 128) {
         /* Live DDC EDID: re-derive manufacturer + numeric serial
-         * deterministically from the original bytes, then fix checksum. */
+         * deterministically from the original bytes, then fix checksum
+         * per 128-byte block (base + every extension block). Extension
+         * 0xFF/0xFC descriptor text is rewritten the same way. */
         if (Sys[0] == 0 && Sys[1] == 0xFF && Sys[7] == 0) {
             ULONG h = Sys[8] * 31u + Sys[9] * 17u + Sys[12] * 7u + Sys[13];
-            ULONG k, sum = 0;
+            ULONG k, blk, off, sum;
             Sys[8] = (UCHAR)((h >> 8) & 0xFF); Sys[9] = (UCHAR)(h & 0xFF);
             for (k = 0; k < 4; k++) Sys[12 + k] = (UCHAR)((h >> (k * 8)) & 0xFF);
-            for (k = 0; k < 127; k++) sum += Sys[k];
-            Sys[127] = (UCHAR)(0 - sum);
+            for (blk = 0; blk + 128 <= outLen; blk += 128) {
+                UCHAR *B = Sys + blk;
+                if (blk > 0) {
+                    /* Extension block: descriptors start at offset 4. */
+                    for (off = 4; off + 18 <= 128; off += 18) {
+                        if (B[off] == 0 && B[off + 1] == 0 &&
+                            (B[off + 3] == 0xFF || B[off + 3] == 0xFC)) {
+                            ULONG k2;
+                            for (k2 = 0; k2 < 13; k2++)
+                                B[off + 5 + k2] = (UCHAR)('0' + ((h >> (k2 % 8)) & 0xFu) % 10u);
+                            B[off + 18 - 1] = 0x0A;
+                        }
+                    }
+                }
+                sum = 0;
+                for (k = 0; k < 127; k++) sum += B[k];
+                B[127] = (UCHAR)(0 - sum);
+            }
         }
         return;
     }
