@@ -444,6 +444,14 @@ func spoofEnv(r *model.Report, st *State) []Change {
 	set("SPOOF_RAM_SLOTS_USED", fmt.Sprint(r.RAM.SlotsUsed))
 	set("SPOOF_RAM_SOCKET", r.RAM.SocketDesignation)
 	set("SPOOF_RAM_MANUFACTURER", r.RAM.Manufacturer)
+	for i, m := range r.RAM.Modules {
+		prefix := fmt.Sprintf("SPOOF_RAM_MODULE_%d_", i)
+		set(prefix+"DEVICE_LOCATOR", m.DeviceLocator)
+		set(prefix+"BANK_LABEL", m.BankLabel)
+		set(prefix+"MANUFACTURER", m.Manufacturer)
+		set(prefix+"PART_NUMBER", m.PartNumber)
+		set(prefix+"SERIAL_NUMBER", m.SerialNumber)
+	}
 	if r.NPU.Present {
 		set("SPOOF_NPU_MODEL", r.NPU.Name)
 		set("SPOOF_NPU_TOPS", fmt.Sprint(r.NPU.TOPS))
