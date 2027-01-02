@@ -618,6 +618,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if p.Manufacturer != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\ProviderName`, "", p.Manufacturer)
 		}
+		if p.Serial != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\SerialNumber`, "", p.Serial)
+		}
 	}
 
 	// Webcams / imaging devices
