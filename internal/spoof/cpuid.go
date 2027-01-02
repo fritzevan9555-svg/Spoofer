@@ -530,6 +530,36 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 			}
 		}
 	}
+
+	// Leaf 0xD sub-leaf 0: XCR0 (xsave state components). Gate AVX/AVX-512
+	// components on the spoofed feature set so a target without AVX does
+	// not claim XMM/YMM/OpMask/ZMM state; X87/SSE stay when natively present.
+	// Superset rule: only clear bits the target lacks, never set new ones.
+	xcr0, _, _, _ := cpuIDNativeLeaf(0xD, 0)
+	if xcr0 != 0 {
+		mask := uint32(0x00000003) // X87 + SSE
+		feats := spoofed.CPU.Features
+		has := func(s string) bool {
+			for _, f := range feats {
+				if strings.EqualFold(f, s) {
+					return true
+				}
+			}
+			return false
+		}
+		if has("AVX") || has("AVX2") {
+			mask |= 0x00000004 // YMM
+		}
+		if has("AVX512F") || has("AVX512") {
+			mask |= 0x00000020 | 0x00000040 | 0x00200000 | 0x00400000 | 0x00800000
+		}
+		want := xcr0 & mask
+		if want != xcr0 {
+			leaves = append(leaves, CpuIdLeafOverride{
+				Leaf: 0xD, Subleaf: 0, RegMask: cpuIdRegEax, Eax: want,
+			})
+		}
+	}
 	return leaves
 }
 

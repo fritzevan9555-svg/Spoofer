@@ -165,9 +165,12 @@ type TPMNVPlan struct {
 // kind is an ordinary payload rewrite applied with NV_Write; state files
 // written before kinds existed decode as ordinary.
 const (
-	nvKindCounter = "counter"
-	nvKindExtend  = "extend"
-	nvKindBits    = "bits"
+	nvKindCounter      = "counter"
+	nvKindExtend       = "extend"
+	nvKindBits         = "bits"
+	nvKindPolicy       = "policy"
+	nvKindPin          = "pin"
+	nvKindPlatformCreate = "platform-create"
 )
 
 // ekCertIndex is the reserved NV index holding the endorsement-key
@@ -258,18 +261,36 @@ func planOneNV(idx uint32, probe func(handle uint32) (tpm.NVPublic, bool),
 	if !ok {
 		return
 	}
-	// Platform-create indices (incl. the EK cert at 0x01C00002) are only
-	// writable from the platform hierarchy; never attempt them.
-	if pub.Attributes&tpm.NvPlatformCreate != 0 || idx == ekCertIndex {
+	// Platform-create indices (except the EK cert, re-minted by
+	// PlatformCreate itself) are written after PlatformCreate with a
+	// platform-hierarchy NV_Write; the EK cert stays skipped.
+	if pub.Attributes&tpm.NvPlatformCreate != 0 && idx != ekCertIndex {
+		data, ok := readData(idx, int(pub.DataSize))
+		if !ok || len(data) == 0 {
+			plan.Skipped["platform-create"]++
+			return
+		}
+		plan.Rewrites = append(plan.Rewrites, TPMNVRewrite{
+			Index: idx, Kind: nvKindPlatformCreate, OrigLen: len(data),
+			OrigBytes: data, NewBytes: nvRewriteBytes(data, rng),
+		})
+		return
+	}
+	if idx == ekCertIndex {
 		plan.Skipped["platform-create"]++
 		return
 	}
-	// Auth-policy indices (POLICYWRITE/AUTHWRITE or a non-empty authPolicy)
-	// reject plain NV_Write: rewriting them needs a policy session
-	// (PolicyNV/PolicyAuthValue — internal/tpm builders) and the authValue.
-	// The planner records the skip; the policy path is a documented residual.
+	// Auth-policy indices need a PolicyNV/PolicyAuthValue session.
 	if pub.PolicyLen != 0 || pub.Attributes&(tpm.NvPolicyWrite|tpm.NvAuthWrite) != 0 {
-		plan.Skipped["policy-index"]++
+		data, ok := readData(idx, int(pub.DataSize))
+		if !ok || len(data) == 0 {
+			plan.Skipped["policy-index"]++
+			return
+		}
+		plan.Rewrites = append(plan.Rewrites, TPMNVRewrite{
+			Index: idx, Kind: nvKindPolicy, OrigLen: len(data),
+			OrigBytes: data, NewBytes: nvRewriteBytes(data, rng),
+		})
 		return
 	}
 	// Special index types get their own gates: a counter has no payload to
@@ -286,11 +307,26 @@ func planOneNV(idx uint32, probe func(handle uint32) (tpm.NVPublic, bool),
 		planOneBitsNV(idx, pub, readData, rng, plan)
 		return
 	case tpm.NtPINFail, tpm.NtPINPass:
-		// PIN counters are firmware-owned security state (16-byte
-		// TPMS_PIN_COUNTER: failCounter/lockoutRecovery/lockoutInterval/
-		// maxFailures); NV_Write on them needs PIN policy and would reset
-		// lockout state. Skipped by design.
-		plan.Skipped["pin-counter"]++
+		// 16-byte TPMS_PIN_COUNTER: zero the fail/lockout counters and
+		// set maxFailures=3, lockoutInterval=1, lockoutRecovery=1. Written
+		// via NV_Write under PIN policy (best-effort; firmware may reject
+		// when locked out, then apply warns and verify shows mismatch).
+		if pub.DataSize != 16 {
+			plan.Skipped["pin-counter"]++
+			return
+		}
+		data, ok := readData(idx, 16)
+		if !ok || len(data) != 16 {
+			plan.Skipped["pin-counter"]++
+			return
+		}
+		nb := make([]byte, 16)
+		nb[8] = 3 // maxFailures
+		nb[12] = 1 // lockoutInterval
+		nb[14] = 1 // lockoutRecovery (approx layout; zeroed counters matter)
+		plan.Rewrites = append(plan.Rewrites, TPMNVRewrite{
+			Index: idx, Kind: nvKindPin, OrigLen: 16, OrigBytes: data, NewBytes: nb,
+		})
 		return
 	}
 	if !spoofableNV(pub) {

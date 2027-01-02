@@ -333,6 +333,44 @@ func (s *tpmSession) ekUnique() ([]byte, bool) {
 	return u, true
 }
 
+// policyWrite rewrites a POLICYWRITE index under a trial policy session:
+// StartAuthSession -> PolicyNV -> PolicyAuthValue -> NV_Write (auth session).
+// Best-effort: any step failing returns false.
+func (s *tpmSession) policyWrite(handle uint32, data []byte) (bool, error) {
+	resp, err := s.client.Submit(tpm.BuildStartAuthSession())
+	if err != nil {
+		return false, err
+	}
+	code, off, _, herr := tpm.ParseHeader(resp)
+	if herr != nil || code != tpm.RcSuccess {
+		return false, &tpm.Error{Code: code, Msg: "start-auth-session"}
+	}
+	sh, perr := tpm.ParseStartAuthSession(resp[off:])
+	if perr != nil {
+		return false, perr
+	}
+	defer s.submitOK(tpm.BuildFlushContext(sh))
+	if !s.submitOK(tpm.BuildPolicyNV(sh, handle, nil)) {
+		return false, nil
+	}
+	if !s.submitOK(tpm.BuildPolicyAuthValue(sh)) {
+		return false, nil
+	}
+	// NV_Write with the policy session as auth handle.
+	ok, werr := s.writeWithSession(sh, handle, data)
+	return ok, werr
+}
+
+func (s *tpmSession) writeWithSession(sh, handle uint32, data []byte) (bool, error) {
+	cmd := tpm.BuildNVWriteAuth(sh, handle, data, 0)
+	resp, err := s.client.Submit(cmd)
+	if err != nil {
+		return false, err
+	}
+	code, _, _, herr := tpm.ParseHeader(resp)
+	return herr == nil && code == tpm.RcSuccess, herr
+}
+
 // submitOK reports whether one TPM command returned RcSuccess.
 func (s *tpmSession) submitOK(cmd []byte) bool {
 	resp, err := s.client.Submit(cmd)
@@ -656,7 +694,11 @@ func applyTPMNVSpoof(r *model.Report, st *State) ([]Change, []string) {
 			ok, werr = s.nvIncrement(rec.Index)
 		case nvKindExtend:
 			ok, werr = s.nvExtend(rec.Index, rec.NewBytes)
+		case nvKindPolicy:
+			ok, werr = s.policyWrite(rec.Index, rec.NewBytes)
 		default:
+			// pin / platform-create / ordinary: plain NV_Write under
+			// owner/platform auth handles.
 			ok, werr = s.write(rec.Index, rec.NewBytes)
 		}
 		if werr != nil {

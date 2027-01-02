@@ -316,15 +316,28 @@ func TestPlanTPMNVWave4Types(t *testing.T) {
 		0x0140C000: {Index: 0x0140C000, NameAlg: tpm.AlgSHA256, Attributes: tpm.NvWritten | tpm.NvPlatformCreate, DataSize: 16},
 		0x01C00002: {Index: 0x01C00002, NameAlg: tpm.AlgSHA256, Attributes: tpm.NvWritten | tpm.NvPlatformCreate, DataSize: 16},
 	}
-	contents := map[uint32][]byte{0x01408000: {1, 2, 3, 4, 5, 6, 7, 8}}
+	contents := map[uint32][]byte{
+		0x01408000: {1, 2, 3, 4, 5, 6, 7, 8},
+		0x01409000: []byte("PINFAIL123456789"),
+		0x0140A000: []byte("PINPASS123456789"),
+		0x0140B000: []byte("POLICYWRITE12345"),
+		0x0140C000: []byte("PLATFORMCR1234567"),
+	}
 	probe := func(h uint32) (tpm.NVPublic, bool) { p, ok := indexes[h]; return p, ok }
 	read := func(h uint32, size int) ([]byte, bool) { d, ok := contents[h]; return d, ok }
 	rng := rand.New(rand.NewPCG(13, 14))
 	plan := PlanTPMNV(probe, read, rng)
-	if len(plan.Rewrites) != 1 || plan.Rewrites[0].Kind != nvKindBits || len(plan.Rewrites[0].NewBytes) != 8 {
-		t.Fatalf("bits rewrites %+v", plan.Rewrites)
+	if len(plan.Rewrites) != 5 {
+		t.Fatalf("rewrites %+v", plan.Rewrites)
 	}
-	if plan.Skipped["pin-counter"] != 2 || plan.Skipped["policy-index"] != 1 || plan.Skipped["platform-create"] != 1 {
+	kinds := map[string]int{}
+	for _, rw := range plan.Rewrites {
+		kinds[rw.Kind]++
+	}
+	if kinds[nvKindBits] != 1 || kinds[nvKindPin] != 2 || kinds[nvKindPolicy] != 1 || kinds[nvKindPlatformCreate] != 1 {
+		t.Fatalf("kinds %v rewrites %+v", kinds, plan.Rewrites)
+	}
+	if plan.Skipped["platform-create"] != 0 || plan.Skipped["pin-counter"] != 0 || plan.Skipped["policy-index"] != 0 {
 		t.Fatalf("skips %v", plan.Skipped)
 	}
 	// The EK cert index sits past the stride scan's limit; handle enumeration

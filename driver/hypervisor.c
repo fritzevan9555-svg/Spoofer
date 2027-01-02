@@ -460,6 +460,8 @@ static volatile ULONG g_HvAtaLba[512];    /* 28-bit LBA (0x1F3-0x1F5/0x173-0x175
 static volatile ULONG g_HvAtaHead[512];   /* drive/head (0x1F6/0x176) */
 static volatile ULONG g_HvAtaOff[512];    /* byte offset inside the sector buffer */
 static volatile ULONG g_HvAtaFeat[512];   /* features (0x1F1/0x171) */
+static volatile ULONG g_HvAtaRemaining[512]; /* sectors left in current READ */
+static volatile ULONG g_HvAtaCurLba[512]; /* LBA of sector currently served */
 
 /* Per-CPU state indexed by the low 8 bits of the APIC id: the exit
  * handler only knows the current CPU's APIC id, so per-CPU tables must be
@@ -1295,11 +1297,14 @@ static VOID HvHandleRtc(PHV_REGS Regs, int isIn, ULONG lapic) {
  * Status: 0x50 idle/ready, 0x58 with DRQ while data is pending. */
 /* The secondary channel is deviceless: READY, never DRQ — the "no device
  * on this channel" answer, matching an NVMe-only system. */
-static ULONG HvAtaStatus(ULONG Cmd, int secondary) {
+static ULONG HvAtaStatus(ULONG ch, int secondary) {
+    ULONG Cmd = g_HvAtaCmd[ch];
     if (secondary) return HV_ATA_STATUS_READY;
-    if (Cmd == HV_ATA_CMD_IDENTIFY || Cmd == HV_ATA_CMD_READ ||
-        Cmd == HV_ATA_CMD_READMULT) {
-        return HV_ATA_STATUS_DATA; /* DRDY | DRAT | DRQ */
+    if (Cmd == HV_ATA_CMD_IDENTIFY) return HV_ATA_STATUS_DATA;
+    if (Cmd == HV_ATA_CMD_READ || Cmd == HV_ATA_CMD_READMULT) {
+        /* DRQ while sectors remain; READY once the count is drained. */
+        if (g_HvAtaRemaining[ch] > 0) return HV_ATA_STATUS_DATA;
+        return HV_ATA_STATUS_READY;
     }
     return HV_ATA_STATUS_READY;
 }
@@ -1322,7 +1327,7 @@ static ULONG HvAtaReadData(ULONG ch, int secondary) {
         return g_HvAtaWords[off >> 1];
     }
     if (cmd == HV_ATA_CMD_READ || cmd == HV_ATA_CMD_READMULT) {
-        ULONG lba = g_HvAtaLba[ch];
+        ULONG lba = g_HvAtaCurLba[ch];
         /* NVMe-only channel (no IDENTIFY device): the drive answers nothing,
          * just like the IDENTIFY path — 0xFF, not seed data. */
         if (!g_HvAtaIdValid) return 0xFFFFu;
@@ -1347,7 +1352,7 @@ static VOID HvHandleAta(PHV_REGS Regs, int isIn, int size, ULONG port,
     if (port == (secondary ? 0x376u : 0x3F6u)) {
         /* Alternate status / control: reads mirror the status register;
          * writes (nIEN, software reset) are absorbed. */
-        if (isIn) HvSetGuestRax(Regs, size, HvAtaStatus(*cmd, secondary));
+        if (isIn) HvSetGuestRax(Regs, size, HvAtaStatus(ch, secondary));
         return;
     }
     if (off == 0) {
@@ -1359,7 +1364,15 @@ static VOID HvHandleAta(PHV_REGS Regs, int isIn, int size, ULONG port,
             HvSetGuestRax(Regs, size, v);
         }
         /* Data writes (WRITE SECTORS payload) are swallowed. */
-        g_HvAtaOff[ch] = (g_HvAtaOff[ch] + (ULONG)size) & 0x1FFu;
+        g_HvAtaOff[ch] += (ULONG)size;
+        if (g_HvAtaOff[ch] >= 512u) {
+            g_HvAtaOff[ch] -= 512u;
+            if (isIn && (*cmd == HV_ATA_CMD_READ || *cmd == HV_ATA_CMD_READMULT) && !secondary) {
+                /* Sector drained: advance to the next LBA in the count. */
+                if (g_HvAtaRemaining[ch] > 0) g_HvAtaRemaining[ch]--;
+                if (g_HvAtaRemaining[ch] > 0) g_HvAtaCurLba[ch]++;
+            }
+        }
         return;
     }
     if (off == 1) {
@@ -1394,7 +1407,7 @@ static VOID HvHandleAta(PHV_REGS Regs, int isIn, int size, ULONG port,
     }
     /* off 7: status (read) / command (write). */
     if (isIn) {
-        HvSetGuestRax(Regs, size, HvAtaStatus(*cmd, secondary));
+        HvSetGuestRax(Regs, size, HvAtaStatus(ch, secondary));
         return;
     }
     *cmd = val & 0xFFu;
@@ -1405,6 +1418,8 @@ static VOID HvHandleAta(PHV_REGS Regs, int isIn, int size, ULONG port,
         ULONG lba = g_HvAtaLba[ch];
         lba = (lba & 0x0FFFFFFFu) | ((g_HvAtaHead[ch] & 0x0Fu) << 24);
         g_HvAtaLba[ch] = lba;
+        g_HvAtaCurLba[ch] = lba;
+        g_HvAtaRemaining[ch] = (g_HvAtaCount[ch] == 0) ? 256u : g_HvAtaCount[ch];
     }
 }
 
@@ -1574,6 +1589,7 @@ static VOID HvHandleStringIo(PHV_REGS Regs) {
     base = (isIn ? HvStringBase(0) : HvStringBase(1)) & 0xFFFFFFFFFULL;
     idx = isIn ? Regs->Rdi : Regs->Rsi;
 
+    ULONG remaining = count;
     for (i = 0; i < count; i++) {
         ULONG64 addr = base + idx;
         ULONG64 val;
@@ -1591,13 +1607,13 @@ static VOID HvHandleStringIo(PHV_REGS Regs) {
             for (j = 0; j < size; j++) {
                 g_HvStringBounce[j] = (UCHAR)(val >> (8 * j)); /* little-endian */
             }
-            if (!HvStringCopy(addr, g_HvStringBounce, size, 1)) break; /* fault: abort */
+            if (!HvStringCopy(addr, g_HvStringBounce, size, 1)) { remaining = count - i; break; } /* fault: abort, keep remaining */
         } else {
             /* OUTS m8/m16/m32, DX: source is DS:SI memory. The dispatch
              * paths read the element through Rax, so stage it there; the
              * guest's own Rax is restored after the loop (OUTS does not
              * touch the accumulator). */
-            if (!HvStringCopy(addr, g_HvStringBounce, size, 0)) break; /* fault: abort */
+            if (!HvStringCopy(addr, g_HvStringBounce, size, 0)) { remaining = count - i; break; } /* fault: abort, keep remaining */
             val = (size == 1) ? g_HvStringBounce[0]
                : (size == 2) ? (ULONG)(USHORT)((g_HvStringBounce[0]) | ((ULONG)g_HvStringBounce[1] << 8))
                : (ULONG)(ULONG)((g_HvStringBounce[0]) | ((ULONG)g_HvStringBounce[1] << 8) |
@@ -1621,7 +1637,9 @@ static VOID HvHandleStringIo(PHV_REGS Regs) {
     /* DF preserved: INS/OUTS affect no flags (SDM "Flags Affected: None").
      * ECX: REP counts down to 0; a plain INS/OUTS leaves ECX untouched. */
     if (rep) {
-        Regs->Rcx = 0;
+        /* 0 only when the whole REP drained; on a mid-rep fault the
+         * untransferred elements stay in ECX so the guest retries. */
+        Regs->Rcx = remaining;
     }
 }
 
@@ -2033,6 +2051,8 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     g_HvAtaHead[lapic & 0xFFu] = 0;
     g_HvAtaOff[lapic & 0xFFu] = 0;
     g_HvAtaFeat[lapic & 0xFFu] = 0;
+    g_HvAtaRemaining[lapic & 0xFFu] = 0;
+    g_HvAtaCurLba[lapic & 0xFFu] = 0;
 
     HvWriteCr0(cr0);
     HvWriteCr4(cr4);

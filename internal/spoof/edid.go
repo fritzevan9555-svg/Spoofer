@@ -180,15 +180,16 @@ func planEDIDSpoof(inputs []EDIDInput, displays []model.Display) []EDIDRecord {
 		}
 		recs = append(recs, EDIDRecord{
 			KeyPath: in.KeyPath,
-			EDID:    hex.EncodeToString(patched[:edidBaseLen]),
+			EDID:    hex.EncodeToString(patched),
 		})
 	}
 	return recs
 }
 
 // patchEDID rewrites the identity fields of a base EDID block and fixes the
-// checksum. It only touches the first 128 bytes; extension blocks (if any)
-// are preserved untouched. Returns the patched copy and whether anything
+// checksum. Extension blocks (128-byte blocks after the base) are preserved
+// and their 0xFF/0xFC descriptor strings are patched the same way, with
+// per-block checksums fixed. Returns the patched copy and whether anything
 // actually changed.
 func patchEDID(src []byte, d model.Display) ([]byte, bool) {
 	if len(src) < edidBaseLen || !validEDIDHeader(src) {
@@ -196,6 +197,7 @@ func patchEDID(src []byte, d model.Display) ([]byte, bool) {
 	}
 	out := append([]byte(nil), src...)
 	changed := false
+	base := out[:edidBaseLen]
 
 	if code, ok := encodeEDIDMfr(d.Manufacturer); ok {
 		cur := binary.BigEndian.Uint16(out[edidMfrOff : edidMfrOff+2])
@@ -241,11 +243,62 @@ func patchEDID(src []byte, d model.Display) ([]byte, bool) {
 	if changed {
 		var sum byte
 		for i := 0; i < edidChecksumOff; i++ {
-			sum += out[i]
+			sum += base[i]
 		}
-		out[edidChecksumOff] = byte(0 - sum)
+		base[edidChecksumOff] = byte(0 - sum)
 	}
-	return out[:edidBaseLen], changed
+	dname := d.Name
+	// Extension blocks: patch serial/name descriptors (18-byte blocks
+	// starting at offset 4, tag byte 3) and fix each block's checksum.
+	for blk := edidBaseLen; blk+edidBaseLen <= len(out); blk += edidBaseLen {
+		ext := out[blk : blk+edidBaseLen]
+		extChanged := false
+		for k := 0; k+edidDescriptorLn <= len(ext)-4; k += edidDescriptorLn {
+			off := 4 + k
+			if off+edidDescriptorLn > len(ext) {
+				break
+			}
+			d := ext[off : off+edidDescriptorLn]
+			if d[0] != 0 || d[1] != 0 {
+				continue
+			}
+			var text string
+			switch d[3] {
+			case 0xFF:
+				text = sanitizeStorageStr(source, 13)
+			case 0xFC:
+				text = sanitizeStorageStr(dname, 13)
+			default:
+				continue
+			}
+			if text == "" {
+				continue
+			}
+			var want [edidDescriptorLn]byte
+			want[3] = d[3]
+			copy(want[5:18], text)
+			for i := 5 + len(text); i < 18; i++ {
+				if i == 5+len(text) {
+					want[i] = 0x0A
+				} else {
+					want[i] = 0x20
+				}
+			}
+			if string(d[:]) != string(want[:]) {
+				copy(d, want[:])
+				extChanged = true
+			}
+		}
+		if extChanged {
+			changed = true
+			var sum byte
+			for i := 0; i < edidChecksumOff; i++ {
+				sum += ext[i]
+			}
+			ext[edidChecksumOff] = byte(0 - sum)
+		}
+	}
+	return out, changed
 }
 
 // patchEDIDDescriptorText writes text into the first 0x00 0x00 0x00 <tag>

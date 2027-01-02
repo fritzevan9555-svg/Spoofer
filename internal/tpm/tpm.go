@@ -41,6 +41,7 @@ const (
 	ccPolicyPCR           = 0x0000017F
 	ccPolicyAuthValue     = 0x0000016B
 	ccPolicyAuthorizeNV   = 0x00000192
+	ccStartAuthSession    = 0x0000015F
 	ccChangeEPS            = 0x0000012C
 	ccPlatformCreate       = 0x0000018D
 )
@@ -799,6 +800,36 @@ func ParseFixedProps(body []byte) (map[uint32]uint32, error) {
 		out[binary.BigEndian.Uint32(body[off:off+4])] = binary.BigEndian.Uint32(body[off+4 : off+8])
 	}
 	return out, nil
+}
+
+// BuildStartAuthSession constructs TPM2_StartAuthSession with a trial
+// policy session (authHash SHA256, empty nonce/bind, owner hierarchy).
+// The response's first dword is the new policy session handle.
+func BuildStartAuthSession() []byte {
+	b := buildHeader(ccStartAuthSession)
+	b = binary.BigEndian.AppendUint32(b, 0) // TPM_KAF
+	b = binary.BigEndian.AppendUint32(b, 0) // bind (null)
+	b = binary.BigEndian.AppendUint16(b, 0) // nonceCaller (empty)
+	b = append(b, 0x01) // sessionAttributes: continueSession
+	b = binary.BigEndian.AppendUint16(b, AlgSHA256)
+	b = binary.BigEndian.AppendUint32(b, RhOwner)
+	return finish(b)
+}
+
+// ParseStartAuthSession extracts the session handle from a
+// StartAuthSession response body (after the 10-byte header).
+func ParseStartAuthSession(body []byte) (uint32, error) {
+	if len(body) < 4 {
+		return 0, &Error{Msg: "start-auth-session response truncated"}
+	}
+	return binary.BigEndian.Uint32(body[0:4]), nil
+}
+
+// BuildFlushContext constructs TPM2_FlushContext(handle).
+func BuildFlushContext(handle uint32) []byte {
+	b := buildHeader(ccFlushContext)
+	b = binary.BigEndian.AppendUint32(b, handle)
+	return finish(b)
 }
 
 func BuildPolicyAuthorizeNV(sessionHandle uint32, authorizedDigest, policyRef []byte) []byte {
