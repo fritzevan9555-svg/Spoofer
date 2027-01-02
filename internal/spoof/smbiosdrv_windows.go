@@ -1642,6 +1642,7 @@ func enableLoadDriverPrivilege() {
 	var attrs [16]byte
 	copy(attrs[0:8], luid[:])
 	binary.LittleEndian.PutUint32(attrs[8:12], 0x00000002)
+	fmt.Fprintf(os.Stderr, "uninstall: AdjustTokenPrivileges attrs=%x\n", attrs)
 	r1, _, _ = procAdjustTokenPrivileges.Call(token, 0, uintptr(unsafe.Pointer(&attrs[0])), 16, 0, 0)
 	le, _, _ := procGetLastError.Call()
 	fmt.Fprintf(os.Stderr, "uninstall: AdjustTokenPrivileges -> %d lastErr=%d\n", r1, le)
@@ -1654,7 +1655,7 @@ func enableLoadDriverPrivilege() {
 		cnt := binary.LittleEndian.Uint32(privBuf[0:4])
 		fmt.Fprintf(os.Stderr, "uninstall: token privilege count=%d\n", cnt)
 		for i := uint32(0); i < cnt && int(8+i*16) < len(privBuf); i++ {
-			off := 8 + int(i)*16
+			off := 4 + int(i)*16
 			fmt.Fprintf(os.Stderr, "uninstall: priv[%d] LuidLow=0x%08X LuidHigh=0x%08X Attr=0x%08X\n", i, binary.LittleEndian.Uint32(privBuf[off:off+4]), binary.LittleEndian.Uint32(privBuf[off+4:off+8]), binary.LittleEndian.Uint32(privBuf[off+8:off+12]))
 		}
 	}
