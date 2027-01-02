@@ -375,6 +375,7 @@ func BootRegPlanFor(r *model.Report, instances []VideoInstanceInput) []byte {
 		keyPath := classRoot + `{4d36e972-e325-11ce-bfc1-08002be10318}` + `\` + fmt.Sprint(i)
 		if a.Name != "" {
 			entries = append(entries, sgpzEntry{keyPath: keyPath, name: "DriverDesc", data: utf16SZ(a.Name)})
+			entries = append(entries, sgpzEntry{keyPath: keyPath, name: "FriendlyName", data: utf16SZ(a.Name)})
 		}
 		if a.MAC != "" {
 			entries = append(entries, sgpzEntry{keyPath: keyPath, name: "NetworkAddress", data: utf16SZ(strings.ReplaceAll(a.MAC, "-", ""))})
@@ -387,6 +388,9 @@ func BootRegPlanFor(r *model.Report, instances []VideoInstanceInput) []byte {
 		entries = append(entries, sgpzEntry{
 			keyPath: classRoot + `{4d36e968-e325-11ce-bfc1-08002be10318}` + `\0`,
 			name:     "DriverDesc", data: utf16SZ(r.GPU.Name)})
+		entries = append(entries, sgpzEntry{
+			keyPath: classRoot + `{4d36e968-e325-11ce-bfc1-08002be10318}` + `\0`,
+			name:     "FriendlyName", data: utf16SZ(r.GPU.Name)})
 	}
 	return encodeSGPZ(entries)
 }

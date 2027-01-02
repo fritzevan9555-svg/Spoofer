@@ -139,8 +139,8 @@ func TestBootRegPlanCarriesClassKeys(t *testing.T) {
 	if string(blob[:4]) != "SGPZ" {
 		t.Errorf("magic = %q", blob[:4])
 	}
-	if c := binary.LittleEndian.Uint32(blob[8:12]); c != 5 {
-		t.Errorf("entry count = %d, want 5 (AdapterUUID + DriverDesc + NetworkAddress + display DriverDesc + MachineGuid)", c)
+	if c := binary.LittleEndian.Uint32(blob[8:12]); c != 7 {
+		t.Errorf("entry count = %d, want 7 (AdapterUUID + DriverDesc + FriendlyName + NetworkAddress + display DriverDesc + display FriendlyName + MachineGuid)", c)
 	}
 	// Envelope round-trip through section 12.
 	secs, err := ParseDriverData(BuildDriverData(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, blob))
