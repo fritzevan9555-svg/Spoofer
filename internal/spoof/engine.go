@@ -564,6 +564,12 @@ func RegistryChanges(r *model.Report) []Change {
 		if a.WiFiStandard != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\WiFiStandard`, "", a.WiFiStandard)
 		}
+		if a.AdapterType != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\AdapterType`, "", a.AdapterType)
+		}
+		if a.BluetoothVersion != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\BluetoothVersion`, "", a.BluetoothVersion)
+		}
 	}
 	// Bluetooth class: separate instance keys from the NDIS network class.
 	btIdx := 0
@@ -677,6 +683,9 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if c.DriverVersion != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\DriverVersion`, "", c.DriverVersion)
+		}
+		if c.Resolution != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\Resolution`, "", c.Resolution)
 		}
 	}
 
