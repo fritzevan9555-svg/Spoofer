@@ -594,7 +594,7 @@ func spoofEnv(r *model.Report, st *State) []Change {
 		set(prefix+"CONNECTED_TO", d.ConnectedTo)
 		set(prefix+"HDR", fmt.Sprint(d.HDR))
 	}
-	for i, c := range r.Controllers {
+	for i, c := range r.Storage.Controllers {
 		prefix := fmt.Sprintf("SPOOF_CONTROLLER_%d_", i)
 		set(prefix+"NAME", c.Name)
 		set(prefix+"DRIVER", c.Driver)
