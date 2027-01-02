@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -389,8 +390,21 @@ func (s *tpmSession) writeAt(handle uint32, data []byte, offset uint16) (bool, e
 // factory OEM signature is replaced by a spoofed CA whose public key is the
 // EK unique itself. Not OEM-signed (that needs the factory key), but the
 // cert's subject/issuer/serial no longer fingerprint the original chip.
+// pcgReader adapts math/rand/v2 to io.Reader for deterministic keys.
+type pcgReader struct{ r *rand.Rand }
+
+func (p *pcgReader) Read(b []byte) (int, error) {
+	for i := 0; i+8 <= len(b); i += 8 {
+		binary.LittleEndian.PutUint64(b[i:i+8], p.r.Uint64())
+	}
+	if rem := len(b) % 8; rem != 0 {
+		binary.LittleEndian.PutUint64(b[len(b)-8:], p.r.Uint64())
+	}
+	return len(b), nil
+}
+
 func buildEKCertDER(ekUnique []byte, seed uint64) []byte {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), &pcgReader{rand.New(rand.NewPCG(seed, seed^0x9E3779B97F4A7C15))})
 	if err != nil {
 		return nil
 	}
@@ -407,11 +421,16 @@ func buildEKCertDER(ekUnique []byte, seed uint64) []byte {
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 		BasicConstraintsValid: true,
 		IsCA:                  true,
+		ExtraExtensions: []pkix.Extension{{
+			Id:       asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 27, 4, 2},
+			Value:    ekUnique,
+			Critical: false,
+		}},
 	}
 	// Chain: fresh intermediate CA issues the EK leaf; NV blob holds
 	// leaf||intermediate so verifiers can walk the chain. Still self-signed
 	// (no OEM key), but issuer != subject.
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), &pcgReader{rand.New(rand.NewPCG(seed^0xA5A5A5A5, seed))})
 	if err != nil {
 		return nil
 	}

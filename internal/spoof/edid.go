@@ -217,7 +217,23 @@ func spoofDTD(d []byte, seed uint32) {
 	}
 	d[12] = byte(seed >> 8)
 	d[13] = byte(seed >> 16)
-	d[16] = byte(seed >> 24)
+	// Active resolution: pick a standard mode by hash (never the panel's
+	// native one when a different standard exists), so HActive/VActive
+	// no longer fingerprint the panel. Blanking stays (sync tolerance).
+	type mode struct{ h, v int }
+	modes := []mode{{1920, 1080}, {1280, 720}, {2560, 1440}, {2560, 1080}, {1600, 900}}
+	curH := int(d[2]) | int(d[3])<<8 | (int(d[16])>>4)<<8
+	curV := int(d[6]) | int(d[7])<<8 | (int(d[17])>>4)<<8
+	m := modes[int(seed)%len(modes)]
+	if m.h == curH && m.v == curV {
+		m = modes[((int(seed)%len(modes))+1)%len(modes)]
+	}
+	d[2] = byte(m.h)
+	d[3] = byte(m.h >> 8)
+	d[16] = (byte((m.h>>8)&0xF) << 4) | (d[16] & 0x0F)
+	d[6] = byte(m.v)
+	d[7] = byte(m.v >> 8)
+	d[17] = (byte((m.v>>8)&0xF) << 4) | (byte(seed>>24) & 0x0F)
 }
 
 func patchEDID(src []byte, d model.Display) ([]byte, bool) {

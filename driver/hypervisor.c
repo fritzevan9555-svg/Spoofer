@@ -1705,7 +1705,7 @@ static int HvHandleEptViolation(VOID) {
     ULONG w, p = 0, rexW = 0, rexR = 0, rexX = 0, rexB = 0, op, modrm, mod, reg, rm;
     ULONG size, isStore, idx, isLea, isZx, isSx, srcSize, aluOp = 0, immSize = 0;
     ULONG xmmOp = 0, xmmSize = 0, farPtr = 0, has66 = 0, hasF2 = 0, hasF3 = 0;
-    ULONG xmmArith = 0, xmmVec = 0, vexVvvv = 0, isGather = 0;
+    ULONG xmmArith = 0, xmmVec = 0, vexVvvv = 0, isGather = 0, isScatter = 0;
     LONG imm = 0; ULONG64 imm64 = 0;
     ULONG64 ea = 0, base = 0, index = 0, disp64 = 0;
     int ripRel = 0;
@@ -1717,6 +1717,39 @@ static int HvHandleEptViolation(VOID) {
     }
     if (!Win || !Win->Va) { HvEptDegrade(); return 0; }
     if (!HvStringCopy(rip, B, 15, 0)) { HvEptDegrade(); return 0; }
+    /* EVEX (AVX-512): 0x62 -- only 0F-map, unmasked (aaa==0) memory forms. */
+    if (B[0] == 0x62) {
+        ULONG pp, ll;
+        if (p + 5 > 14) { HvEptDegrade(); return 0; }
+        if ((B[1] & 7) != 1) { HvEptDegrade(); return 0; } /* 0F map only */
+        pp = B[2] & 3; ll = (B[3] >> 5) & 3;
+        if ((B[3] & 7) != 0) { HvEptDegrade(); return 0; } /* aaa mask */
+        vexVvvv = ((B[2] >> 3) & 15) ^ 15;
+        rexR = ((B[1] >> 4) & 1) ? 0 : 1;
+        op = B[4]; p = 5;
+        xmmVec = (ll == 1 || ll == 2) ? 1 : 0; /* 256/512-bit: ZMM fields */
+        has66 = (pp == 1); hasF3 = (pp == 2); hasF2 = (pp == 3);
+        if (ll == 2) xmmSize = 64; else if (ll == 1) xmmSize = 32; else xmmSize = 16;
+        if (op == 0x28 || op == 0x29 || op == 0x6F || op == 0x7F ||
+            op == 0x10 || op == 0x11) {
+            xmmOp = (op == 0x29 || op == 0x7F || op == 0x11) ? 2 : 1;
+            if (op == 0x10 || op == 0x11) {
+                if (hasF3) xmmSize = 4; else if (hasF2) xmmSize = 8;
+            }
+        } else if (op == 0xFC || op == 0xFD || op == 0xFE || op == 0xD4 || op == 0xD5 ||
+                  op == 0xF8 || op == 0xF9 || op == 0xFA || op == 0xFB || op == 0xDB ||
+                  op == 0xDF || op == 0xEB || op == 0xEF) {
+            xmmOp = 3;
+            if (op == 0xFC) xmmArith = 1; else if (op == 0xFD) xmmArith = 2;
+            else if (op == 0xFE) xmmArith = 4; else if (op == 0xD4) xmmArith = 8;
+            else if (op == 0xD5) xmmArith = 9; else if (op == 0xF8) xmmArith = 11;
+            else if (op == 0xF9) xmmArith = 12; else if (op == 0xFA) xmmArith = 14;
+            else if (op == 0xFB) xmmArith = 16; else if (op == 0xDB) xmmArith = 20;
+            else if (op == 0xDF) xmmArith = 21; else if (op == 0xEB) xmmArith = 22;
+            else xmmArith = 23;
+        } else { HvEptDegrade(); return 0; }
+        goto have_modrm;
+    }
     /* VEX: C5 (2-byte) / C4 (3-byte) -- only MMCONFIG memory forms decoded. */
     if (B[0] == 0xC5 || B[0] == 0xC4) {
         ULONG vpp, vexL;
@@ -1741,6 +1774,7 @@ static int HvHandleEptViolation(VOID) {
         else if (op == 0x28) { xmmOp = 1; xmmSize = vexL ? 32 : 16; }
         else if (op == 0x29) { xmmOp = 2; xmmSize = vexL ? 32 : 16; }
         else if (op == 0x90 || op == 0x91 || op == 0x92 || op == 0x93) { isGather = 1; xmmOp = 3; xmmSize = vexL ? 32 : 16; }
+        else if (op == 0x94 || op == 0x95 || op == 0x96 || op == 0x97) { isScatter = 1; xmmOp = 5; xmmSize = vexL ? 32 : 16; }
         else if (op == 0x6E && has66 && vexL) { xmmOp = 4; xmmSize = 32; } /* VPBROADCASTB */
         else if (op == 0x18 && has66 && vexL) { xmmOp = 4; xmmSize = 32; } /* VBROADCASTSS dword */
         else if (op == 0xFC || op == 0xFD || op == 0xFE || op == 0xD4 || op == 0xD5 ||
@@ -1996,7 +2030,7 @@ static int HvHandleEptViolation(VOID) {
         ea = base + index;
     }
     if (xmmOp) {
-        if (!isGather && ea != gpa) { HvEptDegrade(); return 0; }
+        if (!isGather && !isScatter && ea != gpa) { HvEptDegrade(); return 0; }
         {
             ULONG xi = reg | (rexR ? 8 : 0);
             ULONG fld = (xmmVec ? VMCS_GUEST_ZMM0 : VMCS_GUEST_XMM0) + 2u * xi;
@@ -2006,11 +2040,11 @@ static int HvHandleEptViolation(VOID) {
                 for (k2 = 0; k2 < xmmSize; k2 += 8) {
                     ULONG64 v = 0; ULONG j;
                     for (j = 0; j < 8; j++) v |= (ULONG64)M[k2 + j] << (8 * j);
-                    HvVmWrite(fld + 2u * (k2 / 8) + ((k2 % 16) ? 1u : 0u), v);
+                    HvVmWrite(fld + (k2 / 8), v);
                 }
             } else if (xmmOp == 2) { /* store: XMM/ZMM -> memory */
                 for (k2 = 0; k2 < xmmSize; k2 += 8) {
-                    ULONG64 v = HvVmRead(fld + 2u * (k2 / 8) + ((k2 % 16) ? 1u : 0u));
+                    ULONG64 v = HvVmRead(fld + (k2 / 8));
                     ULONG j;
                     for (j = 0; j < 8; j++) M[k2 + j] = (UCHAR)(v >> (8 * j));
                 }
@@ -2019,8 +2053,23 @@ static int HvHandleEptViolation(VOID) {
                 ULONG64 v = 0; ULONG j;
                 for (j = 0; j < n; j++) v |= (ULONG64)M[j] << (8 * j);
                 for (k2 = 0; k2 < xmmSize; k2 += 8)
-                    HvVmWrite(fld + 2u * (k2 / 8) + ((k2 % 16) ? 1u : 0u),
+                    HvVmWrite(fld + (k2 / 8),
                         (n == 1) ? (ULONG64)(UCHAR)v * 0x0101010101010101ULL : v * 0x0001000100010001ULL);
+                return 1;
+            } else if (isScatter) { /* VSCATTER: src vector = reg, indices = vvvv */
+                ULONG scale = (op == 0x94) ? 1u : (op == 0x95) ? 2u : (op == 0x96) ? 4u : 8u;
+                ULONG elem = (op == 0x94) ? 4u : (op == 0x95) ? 2u : (op == 0x96) ? 4u : 8u;
+                ULONG64 base = HvVmRead(HvGuestRegField(rm | (rexB ? 8 : 0)));
+                ULONG idxFld = (xmmVec ? VMCS_GUEST_ZMM0 : VMCS_GUEST_XMM0) + 2u * vexVvvv;
+                ULONG cnt = xmmSize / elem;
+                for (k2 = 0; k2 < cnt; k2++) {
+                    ULONG64 iv = HvVmRead(idxFld + ((k2 * elem) / 8));
+                    ULONG64 addr = base + (iv & ((1ULL << (elem * 8)) - 1ULL)) * scale;
+                    UCHAR *S = (UCHAR *)Win->Va + (ULONG)(addr - Win->Base);
+                    ULONG64 sv = HvVmRead(fld + ((k2 * elem) / 8));
+                    ULONG j;
+                    for (j = 0; j < elem; j++) S[j] = (UCHAR)(sv >> (8 * j));
+                }
                 return 1;
             } else if (isGather) { /* VPGATHER: index vector = vvvv, base = rm reg */
                 ULONG scale = (op == 0x90) ? 1u : (op == 0x91) ? 2u : (op == 0x92) ? 4u : 8u;
@@ -2029,19 +2078,19 @@ static int HvHandleEptViolation(VOID) {
                 ULONG idxFld = (xmmVec ? VMCS_GUEST_ZMM0 : VMCS_GUEST_XMM0) + 2u * vexVvvv;
                 ULONG cnt = xmmSize / elem;
                 for (k2 = 0; k2 < cnt; k2++) {
-                    ULONG64 iv = HvVmRead(idxFld + 2u * ((k2 * elem) / 8) + (((k2 * elem) % 16) ? 1u : 0u));
+                    ULONG64 iv = HvVmRead(idxFld + ((k2 * elem) / 8));
                     ULONG64 addr = base + (iv & ((1ULL << (elem * 8)) - 1ULL)) * scale;
                     UCHAR *S = (UCHAR *)Win->Va + (ULONG)(addr - Win->Base);
                     ULONG j; ULONG64 v = 0;
                     for (j = 0; j < elem; j++) v |= (ULONG64)S[j] << (8 * j);
-                    HvVmWrite(fld + 2u * ((k2 * elem) / 8) + (((k2 * elem) % 16) ? 1u : 0u), v);
+                    HvVmWrite(fld + ((k2 * elem) / 8), v);
                 }
                 return 1;
             } else { /* xmmOp == 3: packed integer arith, dest = reg, src = memory */
                 UCHAR buf[32], out[32];
                 ULONG64 dval[4];
                 for (k2 = 0; k2 < xmmSize; k2 += 8) {
-                    ULONG64 v = HvVmRead(fld + 2u * (k2 / 8) + ((k2 % 16) ? 1u : 0u));
+                    ULONG64 v = HvVmRead(fld + (k2 / 8));
                     ULONG j;
                     for (j = 0; j < 8; j++) buf[k2 + j] = (UCHAR)(v >> (8 * j));
                 }
@@ -2070,7 +2119,7 @@ static int HvHandleEptViolation(VOID) {
                 for (k2 = 0; k2 < xmmSize; k2 += 8) {
                     ULONG64 v = 0; ULONG j;
                     for (j = 0; j < 8; j++) v |= (ULONG64)out[k2 + j] << (8 * j);
-                    HvVmWrite(fld + 2u * (k2 / 8) + ((k2 % 16) ? 1u : 0u), v);
+                    HvVmWrite(fld + (k2 / 8), v);
                 }
             }
             return 1;
@@ -2182,7 +2231,7 @@ static int HvHandleEptViolation(VOID) {
                         HvVmWrite(VMCS_GUEST_RSP, rsp - 16);
                     }
                     HvVmWrite(VMCS_GUEST_CS_SEL, seg);
-                    HvVmWrite(VMCS_GUEST_CS_BASE, 0);
+                    HvVmWrite(VMCS_GUEST_CS_BASE, (ULONG64)seg << 4); /* legacy far base */
                     HvVmWrite(VMCS_GUEST_RIP, off32 - p); /* handler adds len */
                     return 1;
                 }
