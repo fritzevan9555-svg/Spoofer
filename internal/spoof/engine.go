@@ -563,6 +563,7 @@ func RegistryChanges(r *model.Report) []Change {
 			continue
 		}
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\DriverDesc`, "", a.Name)
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\FriendlyName`, "", a.Name)
 		btIdx++
 	}
 	// Display adapters
