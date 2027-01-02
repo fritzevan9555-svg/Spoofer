@@ -138,6 +138,7 @@ var (
 	procOpenProcessToken = advapi32.NewProc("OpenProcessToken")
 	procLookupPrivilegeValueW = advapi32.NewProc("LookupPrivilegeValueW")
 	procAdjustTokenPrivileges = advapi32.NewProc("AdjustTokenPrivileges")
+	procGetTokenInformation = advapi32.NewProc("GetTokenInformation")
 	procGetCurrentProcess = kernel32.NewProc("GetCurrentProcess")
 	procNtClose = ntdll.NewProc("NtClose")
 	procNtOpenDirectoryObject = ntdll.NewProc("NtOpenDirectoryObject")
@@ -1644,6 +1645,22 @@ func enableLoadDriverPrivilege() {
 	r1, _, _ = procAdjustTokenPrivileges.Call(token, 0, uintptr(unsafe.Pointer(&attrs[0])), 16, 0, 0)
 	le, _, _ := procGetLastError.Call()
 	fmt.Fprintf(os.Stderr, "uninstall: AdjustTokenPrivileges -> %d lastErr=%d\n", r1, le)
+	// Dump TokenPrivileges (class 3) to prove SeLoadDriverPrivilege is enabled.
+	var privBuf [4096]byte
+	var retLen uintptr
+	r2, _, _ := procGetTokenInformation.Call(token, 3, uintptr(unsafe.Pointer(&privBuf[0])), uintptr(len(privBuf)), uintptr(unsafe.Pointer(&retLen)))
+	fmt.Fprintf(os.Stderr, "uninstall: GetTokenInformation(TokenPrivileges) -> %d retLen=%d\n", r2, retLen)
+	if r2 != 0 && retLen >= 8 {
+		cnt := binary.LittleEndian.Uint32(privBuf[0:4])
+		fmt.Fprintf(os.Stderr, "uninstall: token privilege count=%d\n", cnt)
+		for i := uint32(0); i < cnt && int(8+i*16) < len(privBuf); i++ {
+			off := 8 + int(i)*16
+			fmt.Fprintf(os.Stderr, "uninstall: priv[%d] LuidLow=0x%08X LuidHigh=0x%08X Attr=0x%08X\n", i, binary.LittleEndian.Uint32(privBuf[off:off+4]), binary.LittleEndian.Uint32(privBuf[off+4:off+8]), binary.LittleEndian.Uint32(privBuf[off+8:off+12]))
+		}
+	}
+	if out, err := exec.Command("whoami", "/priv").CombinedOutput(); err == nil {
+		fmt.Fprintf(os.Stderr, "uninstall: whoami /priv:\n%s\n", out)
+	}
 }
 
 // unloadDriverByName calls NtUnloadDriver, which unloads a boot-start
