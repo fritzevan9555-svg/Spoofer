@@ -5,6 +5,7 @@ package spoof
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/sha1"
 	crand "crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -403,7 +404,18 @@ func (p *pcgReader) Read(b []byte) (int, error) {
 	return len(b), nil
 }
 
+// skidOf computes a certificate SubjectKeyId (SHA-1 of the public key).
+func skidOf(pub any) []byte {
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil
+	}
+	h := sha1.Sum(spki)
+	return h[:]
+}
+
 func buildEKCertDER(ekUnique []byte, seed uint64) []byte {
+	_ = skidOf
 	key, err := ecdsa.GenerateKey(elliptic.P256(), &pcgReader{rand.New(rand.NewPCG(seed, seed^0x9E3779B97F4A7C15))})
 	if err != nil {
 		return nil
@@ -421,6 +433,7 @@ func buildEKCertDER(ekUnique []byte, seed uint64) []byte {
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 		BasicConstraintsValid: true,
 		IsCA:                  true,
+		SubjectKeyId:          skidOf(&key.PublicKey),
 		ExtraExtensions: []pkix.Extension{{
 			Id:       asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 27, 4, 2},
 			Value:    ekUnique,
@@ -442,6 +455,7 @@ func buildEKCertDER(ekUnique []byte, seed uint64) []byte {
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
+		SubjectKeyId:          skidOf(&caKey.PublicKey),
 	}
 	caDER, err := x509.CreateCertificate(crand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
 	if err != nil {
