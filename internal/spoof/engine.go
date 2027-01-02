@@ -567,6 +567,7 @@ func RegistryChanges(r *model.Report) []Change {
 	}
 	// Display adapters
 	add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\DriverDesc`, "", r.GPU.Name)
+	add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\FriendlyName`, "", r.GPU.Name)
 	// ProviderName / DriverVersion / DriverDate leak the real driver vendor
 	// and version even when DriverDesc is renamed.
 	if r.GPU.Vendor != "" {
