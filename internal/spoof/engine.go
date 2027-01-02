@@ -555,6 +555,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if a.DriverVersion != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\DriverVersion`, "", a.DriverVersion)
 		}
+		if a.Serial != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\SerialNumber`, "", a.Serial)
+		}
 	}
 	// Bluetooth class: separate instance keys from the NDIS network class.
 	btIdx := 0
