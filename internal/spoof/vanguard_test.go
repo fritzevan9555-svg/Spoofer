@@ -1,6 +1,7 @@
 package spoof
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,20 @@ func TestVanguardRegistryChangesTargets(t *testing.T) {
 	}
 	if byKey[regInstallDate].Type != "DWORD" {
 		t.Errorf("InstallDate type = %q, want DWORD", byKey[regInstallDate].Type)
+	}
+	// OriginalInstallDate must be present and not later than InstallDate.
+	orig, ok := byKey[regWinNTVersion+`\OriginalInstallDate`]
+	if !ok {
+		t.Fatalf("missing OriginalInstallDate")
+	}
+	if orig.Type != "DWORD" {
+		t.Errorf("OriginalInstallDate type = %q, want DWORD", orig.Type)
+	}
+	if got, _ := strconv.ParseInt(orig.New, 10, 64); got > installDateUnix(testReport()) {
+		t.Errorf("OriginalInstallDate %d after InstallDate", got)
+	}
+	if pg, ok := byKey[regWinNTVersion+`\ProductGuid`]; !ok || len(pg.New) != 38 || !strings.HasPrefix(pg.New, "{") {
+		t.Errorf("ProductGuid = %+v", pg)
 	}
 	if byKey[regRNGSeed].Type != "BINARY" {
 		t.Errorf("RNG seed type = %q, want BINARY", byKey[regRNGSeed].Type)

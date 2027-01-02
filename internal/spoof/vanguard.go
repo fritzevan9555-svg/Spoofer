@@ -50,6 +50,17 @@ func VanguardRegistryChanges(r *model.Report) []Change {
 	// plausibility checks.
 	if ts := installDateUnix(r); ts > 0 {
 		add(regInstallDate, "DWORD", strconv.FormatInt(ts, 10))
+		// OriginalInstallDate is the FIRST install (<= InstallDate after a
+		// reinstall); leave it 0–90 days earlier, deterministically.
+		h := sha256.Sum256([]byte("originstall:" + r.Identifiers.MachineGUID))
+		off := int64(binary.BigEndian.Uint32(h[0:4])) % (90 * 24 * 60 * 60)
+		add(regWinNTVersion+`\OriginalInstallDate`, "DWORD", strconv.FormatInt(ts-off, 10))
+	}
+
+	// ProductGuid: braced GUID under CurrentVersion read by licensing and
+	// fingerprint tools alongside ProductId.
+	if r.Identifiers.MachineGUID != "" {
+		add(regWinNTVersion+`\ProductGuid`, "SZ", "{"+strings.ToUpper(deterministicGUID("productguid:"+r.Identifiers.MachineGUID))+"}")
 	}
 
 	// 128-byte RNG seed. The kernel RNG is initialized from this value; a
