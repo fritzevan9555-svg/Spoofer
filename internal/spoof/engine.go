@@ -619,6 +619,12 @@ func RegistryChanges(r *model.Report) []Change {
 	if r.GPU.MonitorsConnected > 0 {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\MonitorsConnected`, "", fmt.Sprint(r.GPU.MonitorsConnected))
 	}
+	if r.GPU.CoreClockMHz > 0 {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\CoreClockMHz`, "", fmt.Sprint(r.GPU.CoreClockMHz))
+	}
+	if r.GPU.TDPW > 0 {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\TDPW`, "", fmt.Sprint(r.GPU.TDPW))
+	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
 	for i, d := range r.Displays {
