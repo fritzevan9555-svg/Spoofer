@@ -732,6 +732,12 @@ func RegistryChanges(r *model.Report) []Change {
 		if c.MaxFPS > 0 {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\MaxFPS`, "", fmt.Sprint(c.MaxFPS))
 		}
+		if c.Microphone {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\Microphone`, "", "true")
+		}
+		if c.IR {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\IR`, "", "true")
+		}
 	}
 
 	// Storage controllers (SCSI adapter class keys are positional).
@@ -776,6 +782,12 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if d.CapacityGB > 0 {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\CapacityGB`, "", fmt.Sprint(d.CapacityGB))
+		}
+		if d.Health != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\Health`, "", d.Health)
+		}
+		if d.WearPercent > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\WearPercent`, "", fmt.Sprint(d.WearPercent))
 		}
 	}
 
