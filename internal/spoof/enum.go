@@ -463,6 +463,9 @@ func splitUSBVIDPID(vid, pid string) (string, string, bool) {
 func parseEnumVIDPID(id string) (string, string, bool) {
 	var vid, pid string
 	for _, field := range strings.Split(id, "&") {
+		if i := strings.IndexByte(field, '\\'); i >= 0 {
+			field = field[i+1:] // strip enumerator prefix (HID\, USB\...)
+		}
 		upper := strings.ToUpper(field)
 		switch {
 		case strings.HasPrefix(upper, "VID_"):
