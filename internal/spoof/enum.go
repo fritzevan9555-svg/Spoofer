@@ -28,7 +28,8 @@ type EnumInstanceInput struct {
 	ID           string // device-ID subkey (VID_046D&PID_C543, Disk&Ven_...)
 	Instance     string // instance subkey name
 	FriendlyName string // current FriendlyName value ("" when absent)
-	HardwareID   string // current HardwareID value, newline-joined ("" when absent)
+	HardwareID      string // current HardwareID value, newline-joined ("" when absent)
+	MatchingDeviceID string // current MatchingDeviceId value ("" when absent)
 }
 
 // EnumRecord is the planned FriendlyName rewrite for one instance key. It is
@@ -37,6 +38,7 @@ type EnumRecord struct {
 	KeyPath      string `json:"keyPath"` // ...\Enum\<enumerator>\<id>\<instance>\FriendlyName
 	FriendlyName string `json:"friendlyName"`
 	HardwareID   string `json:"hardwareID,omitempty"` // new HardwareID value, newline-joined
+	MatchingDeviceID string `json:"matchingDeviceId,omitempty"` // new MatchingDeviceId value
 }
 
 // enumPlanner is an optional Backend extension (same idiom as Verifier):
@@ -114,6 +116,12 @@ func planEnumSpoof(instances []EnumInstanceInput, real, spoofed *model.Report) [
 					HardwareID: hw,
 				})
 			}
+			if md := diskMatchingDeviceIDRewrite(in, real, spoofed); md != "" {
+				recs = append(recs, EnumRecord{
+					KeyPath:         enumRoot + `\` + in.Enumerator + `\` + in.ID + `\` + in.Instance + `\FriendlyName`,
+					MatchingDeviceID: md,
+				})
+			}
 		case "PCI":
 			want = gpuSpoofedName(in.FriendlyName, real, spoofed)
 			if hw := pciHardwareIDRewrite(in, real, spoofed); hw != "" {
@@ -121,6 +129,12 @@ func planEnumSpoof(instances []EnumInstanceInput, real, spoofed *model.Report) [
 				recs = append(recs, EnumRecord{
 					KeyPath:    enumRoot + `\` + in.Enumerator + `\` + in.ID + `\` + in.Instance + `\FriendlyName`,
 					HardwareID: hw,
+				})
+			}
+			if md := pciMatchingDeviceIDRewrite(in, real, spoofed); md != "" {
+				recs = append(recs, EnumRecord{
+					KeyPath:         enumRoot + `\` + in.Enumerator + `\` + in.ID + `\` + in.Instance + `\FriendlyName`,
+					MatchingDeviceID: md,
 				})
 			}
 		default:
@@ -160,7 +174,103 @@ func enumChanges(rec EnumRecord) []Change {
 			New:    rec.HardwareID,
 		})
 	}
+	if rec.MatchingDeviceID != "" {
+		out = append(out, Change{
+			Target: "registry",
+			Key:    strings.TrimSuffix(rec.KeyPath, `\FriendlyName`) + `\MatchingDeviceId`,
+			Type:   "SZ",
+			New:    rec.MatchingDeviceID,
+		})
+	}
 	return out
+}
+
+// pciMatchingDeviceIDRewrite rewrites the single MatchingDeviceId string
+// (the device ID the PnP manager actually matched) to the spoofed GPU IDs,
+// using the same GPU verification as pciHardwareIDRewrite.
+func pciMatchingDeviceIDRewrite(in EnumInstanceInput, real, spoofed *model.Report) string {
+	if real == nil || spoofed == nil || in.MatchingDeviceID == "" {
+		return ""
+	}
+	if !strings.EqualFold(strings.TrimSpace(in.FriendlyName), strings.TrimSpace(real.GPU.Name)) {
+		return ""
+	}
+	vid, pid := strings.TrimSpace(spoofed.GPU.VendorID), strings.TrimSpace(spoofed.GPU.DeviceID)
+	if vid == "" || pid == "" {
+		return ""
+	}
+	vid = strings.ToUpper(strings.TrimPrefix(vid, "0x"))
+	pid = strings.ToUpper(strings.TrimPrefix(pid, "0x"))
+	var subsys string
+	if sv, sd := strings.TrimSpace(spoofed.GPU.SubSysVendorID), strings.TrimSpace(spoofed.GPU.SubSysDeviceID); sv != "" && sd != "" {
+		subsys = strings.ToUpper(strings.TrimPrefix(sd, "0x")) + strings.ToUpper(strings.TrimPrefix(sv, "0x"))
+	}
+	fields := strings.Split(in.MatchingDeviceID, "&")
+	changed := false
+	for j, f := range fields {
+		switch {
+		case strings.HasPrefix(strings.ToUpper(f), "VEN_"):
+			if fields[j] != "VEN_"+vid {
+				fields[j] = "VEN_" + vid
+				changed = true
+			}
+		case strings.HasPrefix(strings.ToUpper(f), "DEV_"):
+			if fields[j] != "DEV_"+pid {
+				fields[j] = "DEV_" + pid
+				changed = true
+			}
+		case strings.HasPrefix(strings.ToUpper(f), "SUBSYS_") && subsys != "":
+			if fields[j] != "SUBSYS_"+subsys {
+				fields[j] = "SUBSYS_" + subsys
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return ""
+	}
+	return strings.Join(fields, "&")
+}
+
+// diskMatchingDeviceIDRewrite rewrites the Prod_ token of a disk's single
+// MatchingDeviceId string to the spoofed drive at the verified position.
+func diskMatchingDeviceIDRewrite(in EnumInstanceInput, real, spoofed *model.Report) string {
+	if real == nil || spoofed == nil || in.MatchingDeviceID == "" {
+		return ""
+	}
+	realDrives, spoofedDrives := real.Storage.Drives, spoofed.Storage.Drives
+	if len(realDrives) == 0 || len(realDrives) != len(spoofedDrives) {
+		return ""
+	}
+	cur := strings.TrimSpace(in.FriendlyName)
+	match := -1
+	for i, d := range realDrives {
+		if strings.EqualFold(strings.TrimSpace(d.Model), cur) {
+			if match >= 0 {
+				return ""
+			}
+			match = i
+		}
+	}
+	if match < 0 {
+		return ""
+	}
+	prod := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(spoofedDrives[match].Model), " ", "_"))
+	if prod == "" {
+		return ""
+	}
+	fields := strings.Split(in.MatchingDeviceID, "&")
+	changed := false
+	for j, f := range fields {
+		if strings.HasPrefix(strings.ToUpper(f), "PROD_") && fields[j] != "PROD_"+prod {
+			fields[j] = "PROD_" + prod
+			changed = true
+		}
+	}
+	if !changed {
+		return ""
+	}
+	return strings.Join(fields, "&")
 }
 
 // pciHardwareIDRewrite rewrites the VEN_/DEV_/SUBSYS_ tokens of a PCI

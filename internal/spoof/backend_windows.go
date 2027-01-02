@@ -1503,6 +1503,7 @@ func enumerateEnumInstances() []EnumInstanceInput {
 					if v, _, err := k.GetStringsValue("HardwareID"); err == nil {
 						in.HardwareID = strings.Join(v, "\n")
 					}
+					in.MatchingDeviceID, _, _ = readRegistryValue(k, "MatchingDeviceId")
 					k.Close()
 				}
 				out = append(out, in)
