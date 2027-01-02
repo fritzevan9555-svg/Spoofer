@@ -645,6 +645,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if c.Manufacturer != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\ProviderName`, "", c.Manufacturer)
 		}
+		if c.DriverVersion != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\DriverVersion`, "", c.DriverVersion)
+		}
 	}
 
 	// Storage controllers (SCSI adapter class keys are positional).
