@@ -369,20 +369,20 @@ func TestBuildChangeEPSLayout(t *testing.T) {
 		eps[i] = byte(i)
 	}
 	cmd := BuildChangeEPS(0x02000001, eps)
-	if len(cmd) != 10+4+2+32 || binary.BigEndian.Uint32(cmd[6:10]) != ccChangeEPS {
+	if len(cmd) != 10+4+13+2+32 || binary.BigEndian.Uint32(cmd[6:10]) != ccChangeEPS {
 		t.Fatalf("ChangeEPS len/code %d/%#x", len(cmd), binary.BigEndian.Uint32(cmd[6:10]))
 	}
-	if binary.BigEndian.Uint16(cmd[14:16]) != 32 || cmd[16] != 0 || cmd[47] != 31 {
+	if binary.BigEndian.Uint16(cmd[27:29]) != 32 || cmd[29] != 0 || cmd[60] != 31 {
 		t.Fatalf("ChangeEPS body wrong")
 	}
 }
 
 func TestBuildPlatformCreateLayout(t *testing.T) {
 	cmd := BuildPlatformCreate(0x40000001, 0x02000001, 0x00000107)
-	if len(cmd) != 10+16 || binary.BigEndian.Uint32(cmd[6:10]) != ccPlatformCreate {
+	if len(cmd) != 10+8+13+8 || binary.BigEndian.Uint32(cmd[6:10]) != ccPlatformCreate {
 		t.Fatalf("PlatformCreate len/code %d/%#x", len(cmd), binary.BigEndian.Uint32(cmd[6:10]))
 	}
-	if binary.BigEndian.Uint32(cmd[18:22]) != capTPMProperties || binary.BigEndian.Uint32(cmd[22:26]) != 0x107 {
+	if binary.BigEndian.Uint32(cmd[31:35]) != capTPMProperties || binary.BigEndian.Uint32(cmd[35:39]) != 0x107 {
 		t.Fatalf("PlatformCreate cap/property wrong")
 	}
 }

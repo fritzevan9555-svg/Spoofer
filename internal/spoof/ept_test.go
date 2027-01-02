@@ -62,7 +62,7 @@ func TestEPTStateHeaderInvariants(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(b)
-	for _, want := range []string{"EptEnabled", "EptDegrades", "MsrTrapped", "CrTrapped", "SPOOF_CPUID_MAX_ENTRIES 32"} {
+	for _, want := range []string{"EptEnabled", "EptDegrades", "MsrTrapped", "CrTrapped", "SPOOF_CPUID_MAX_ENTRIES 64"} {
 		if !strings.Contains(src, want) {
 			t.Errorf("driver/hypervisor.h missing %q", want)
 		}

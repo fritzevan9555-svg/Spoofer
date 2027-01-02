@@ -301,14 +301,14 @@ func TestPlanCPUIDSpoofMaxLeafVendorConsistency(t *testing.T) {
 	}
 }
 
-func TestCPUIDSpoofCap32RoundTrip(t *testing.T) {
+func TestCPUIDSpoofCap64RoundTrip(t *testing.T) {
 	var leaves []CpuIdLeafOverride
-	for i := 0; i < 33; i++ {
+	for i := 0; i < 65; i++ {
 		leaves = append(leaves, CpuIdLeafOverride{Leaf: uint32(i), RegMask: cpuIdRegEax, Eax: uint32(i)})
 	}
 	got, err := ParseCPUIDSpoof(CPUIDSpoofFor(leaves))
-	if err != nil || len(got) != 32 {
-		t.Fatalf("round-trip = %d leaves, err %v; want 32", len(got), err)
+	if err != nil || len(got) != 64 {
+		t.Fatalf("round-trip = %d leaves, err %v; want 64", len(got), err)
 	}
 }
 

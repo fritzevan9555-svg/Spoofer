@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -314,7 +315,10 @@ func (e *Engine) Apply(realReport *model.Report, p *Profile) (*ApplyResult, erro
 	// patch the live tables so WMI/firmware-table/anti-cheat readers all see
 	// the spoofed firmware identity. Backends without the driver (or hosts
 	// where it cannot load) report a warning and keep registry-only spoofing.
-	if sp, ok := e.backend.(smbiosPlanner); ok && !e.SkipSmbiosDriver {
+	// ARM64 hosts get registry-only spoofing: the driver/hypervisor shim is x64-only.
+	if runtime.GOARCH == "arm64" {
+		result.Warnings = append(result.Warnings, "ARM64: registry-only spoof (x64 driver/hypervisor shim not loaded)")
+	} else if sp, ok := e.backend.(smbiosPlanner); ok && !e.SkipSmbiosDriver {
 		smbiosChangesList, smbiosWarnings := sp.planSmbios(realReport, spoofed, st, true)
 		result.Changes = append(result.Changes, smbiosChangesList...)
 		result.Warnings = append(result.Warnings, smbiosWarnings...)

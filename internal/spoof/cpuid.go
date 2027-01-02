@@ -34,7 +34,7 @@ const (
 	// extended max-leaf + 3 brand + hypervisor + merged leaf 1 (signature /
 	// ProcessorId EDX / max-addressable-IDs EBX / feature ECX+EDX) + NC +
 	// 2 SMT + leaf 7 feature registers + 0x80000001 ECX + clocks + 8 cache.
-	cpuIdMaxEntries = 32
+	cpuIdMaxEntries = 64
 
 	cpuIdRegEax = 1 << 0
 	cpuIdRegEbx = 1 << 1
@@ -550,28 +550,53 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 	if dropAVX || drop512 {
 		xcr0, _, _, _ := cpuIDNativeLeaf(0xD, 0)
 		if xcr0 != 0 {
-		mask := uint32(0x00000003) // X87 + SSE
-		feats := spoofed.CPU.Features
-		has := func(s string) bool {
-			for _, f := range feats {
-				if strings.EqualFold(f, s) {
-					return true
+			mask := uint32(0x00000003) // X87 + SSE
+			feats := spoofed.CPU.Features
+			has := func(s string) bool {
+				for _, f := range feats {
+					if strings.EqualFold(f, s) {
+						return true
+					}
+				}
+				return false
+			}
+			if has("AVX") || has("AVX2") {
+				mask |= 0x00000004 // YMM
+			}
+			if has("AVX512F") || has("AVX512") {
+				mask |= 0x00000020 | 0x00000040 | 0x00200000 | 0x00400000 | 0x00800000
+			}
+			want := xcr0 & mask
+			if want != xcr0 {
+				leaves = append(leaves, CpuIdLeafOverride{
+					Leaf: 0xD, Subleaf: 0, RegMask: cpuIdRegEax, Eax: want,
+				})
+			}
+		}
+	}
+	// Unplanned leaves: zero every leaf the native chip reports above the
+	// planned maxima so a probe of an unplanned leaf reads zeros, not the
+	// real silicon. Vendor-change only.
+	if _, ok := cpuidVendorString(spoofed.CPU.Vendor); ok && real.CPU.Vendor != "" &&
+		!strings.EqualFold(strings.TrimSpace(real.CPU.Vendor), strings.TrimSpace(spoofed.CPU.Vendor)) {
+		zeroLeaf := func(leaf uint32) {
+			if len(leaves) < cpuIdMaxEntries {
+				leaves = append(leaves, CpuIdLeafOverride{
+					Leaf: leaf, RegMask: cpuIdRegEax | cpuIdRegEbx | cpuIdRegEcx | cpuIdRegEdx,
+				})
+			}
+		}
+		if basicMax, extMax, ok := cpuidMaxLeafForVendor(spoofed.CPU.Vendor); ok {
+			if eax, _, _, _ := cpuIDNativeLeaf(0, 0); eax > basicMax {
+				for l := basicMax + 1; l <= eax; l++ {
+					zeroLeaf(l)
 				}
 			}
-			return false
-		}
-		if has("AVX") || has("AVX2") {
-			mask |= 0x00000004 // YMM
-		}
-		if has("AVX512F") || has("AVX512") {
-			mask |= 0x00000020 | 0x00000040 | 0x00200000 | 0x00400000 | 0x00800000
-		}
-		want := xcr0 & mask
-		if want != xcr0 {
-			leaves = append(leaves, CpuIdLeafOverride{
-				Leaf: 0xD, Subleaf: 0, RegMask: cpuIdRegEax, Eax: want,
-			})
-		}
+			if eax, _, _, _ := cpuIDNativeLeaf(0x80000000, 0); eax > extMax {
+				for l := extMax + 1; l <= eax; l++ {
+					zeroLeaf(l)
+				}
+			}
 		}
 	}
 	return leaves

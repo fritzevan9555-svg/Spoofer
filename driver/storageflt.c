@@ -895,6 +895,8 @@ static NTSTATUS FilterRemoveComplete(PDEVICE_OBJECT_X64 DeviceObject, PIRP_X64 I
 }
 
 #define SPOOF_IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION 0x00220410u
+#define SPOOF_IOCTL_NDIS_QUERY_OID 0x00001504u
+#define SPOOF_IOCTL_DD_GET_EDID 0x001D0040u
 #define SPOOF_IOCTL_DISK_GET_LENGTH_INFO        0x0007405Cu
 #define SPOOF_IOCTL_DISK_GET_DRIVE_GEOMETRY_EX  0x000700A0u
 #define SPOOF_IOCTL_STORAGE_READ_CAPACITY       0x002D5140u
@@ -1015,6 +1017,38 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
 
     if (code == SPOOF_IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION) {
         RewriteUsbStringDescriptor(Sys, outLen);
+        return;
+    }
+    if (code == SPOOF_IOCTL_NDIS_QUERY_OID && outLen >= 14) {
+        /* NDIS_OID_REQUEST: Header(4) + Oid(4) + Data. Permanent/current
+         * address answered from the storage plan's spoofed serial digits
+         * (deterministic, never the burned-in MAC). */
+        ULONG oid = FltU32(Sys + 4);
+        if (oid == 0x01010104u || oid == 0x010101F2u) {
+            SPOOF_STORAGE_PLAN *Plan = g_StoragePlan;
+            if (Plan && Plan->Count > 0) {
+                const SPOOF_STORAGE_ENTRY *E = &Plan->Entries[0];
+                ULONG k;
+                for (k = 0; k < 6; k++) {
+                    char c = E->NewSerial[k];
+                    Sys[8 + k] = (c >= '0' && c <= '9') ? (UCHAR)(c - '0') : (UCHAR)(k * 7u + 2u);
+                }
+                Sys[8] |= 0x02u; /* locally administered */
+            }
+        }
+        return;
+    }
+    if (code == SPOOF_IOCTL_DD_GET_EDID && outLen >= 128) {
+        /* Live DDC EDID: re-derive manufacturer + numeric serial
+         * deterministically from the original bytes, then fix checksum. */
+        if (Sys[0] == 0 && Sys[1] == 0xFF && Sys[7] == 0) {
+            ULONG h = Sys[8] * 31u + Sys[9] * 17u + Sys[12] * 7u + Sys[13];
+            ULONG k, sum = 0;
+            Sys[8] = (UCHAR)((h >> 8) & 0xFF); Sys[9] = (UCHAR)(h & 0xFF);
+            for (k = 0; k < 4; k++) Sys[12 + k] = (UCHAR)((h >> (k * 8)) & 0xFF);
+            for (k = 0; k < 127; k++) sum += Sys[k];
+            Sys[127] = (UCHAR)(0 - sum);
+        }
         return;
     }
 

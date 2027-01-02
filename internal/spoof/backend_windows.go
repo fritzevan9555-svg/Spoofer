@@ -156,6 +156,9 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	uefiChangesList, uefiWarnings := applySecureBootVar(report, st, bitLockerSuspended)
 	changes = append(changes, uefiChangesList...)
 	warnings = append(warnings, uefiWarnings...)
+	// Post-reboot re-assert: BitLocker PCR7 re-measurement on boot
+	// otherwise re-exposes the OEM SecureBoot value.
+	warnings = append(warnings, reassertUEFIVarsPostReboot(report, st)...)
 
 	// TPM 2.0 NV indices: OEM provisioning blobs and platform strings live in
 	// the chip's NV, readable by any tool that talks TBS directly (WMI's

@@ -32,7 +32,7 @@
  * (leaf, subleaf, regMask, reserved, EAX, EBX, ECX, EDX). The cap matches
  * cpuIdMaxEntries in cpuid.go (24): vendor + brand + topology + SMT + clocks
  * + signature + the 8 cache subleaves the planner can emit at once. */
-#define SPOOF_CPUID_MAX_ENTRIES 32
+#define SPOOF_CPUID_MAX_ENTRIES 64
 #define SPOOF_CPUID_REG_EAX 0x1u
 #define SPOOF_CPUID_REG_EBX 0x2u
 #define SPOOF_CPUID_REG_ECX 0x4u

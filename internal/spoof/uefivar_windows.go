@@ -3,6 +3,7 @@
 package spoof
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -461,4 +462,40 @@ func verifyUEFIDbDbx(st *State) ([]VerifyItem, []string) {
 		items = append(items, item)
 	}
 	return items, nil
+}
+
+// reassertUEFIVarsPostReboot re-writes SecureBoot/SetupMode and extends
+// PCR7 with the spoofed SecureBoot digest after a reboot (BitLocker PCR7
+// re-measurement on boot otherwise re-exposes the OEM value). Requires
+// BitLocker suspended; skipped with a warning when protection is active.
+func reassertUEFIVarsPostReboot(r *model.Report, st *State) []string {
+	var warnings []string
+	if !isUEFIFirmware(r) {
+		return warnings
+	}
+	if bl := bitLockerProtectedVolumes(); len(bl) > 0 {
+		warnings = append(warnings, "reassert UEFI: BitLocker active on "+strings.Join(bl, ", ")+"; SecureBoot/PCR7 not re-asserted")
+		return warnings
+	}
+	want := planSecureBootVar(r)
+	if old, attrs, present, err := readUEFIVariable("SecureBoot"); err == nil && present && !equalBytes(old, want) {
+		if err := writeUEFIVariable("SecureBoot", want, attrs); err != nil {
+			warnings = append(warnings, "reassert UEFI SecureBoot: "+err.Error())
+		}
+	}
+	if old, attrs, present, err := readUEFIVariable("SetupMode"); err == nil && present {
+		if wantSM := planUEFISetupMode(r); !equalBytes(old, wantSM) {
+			if err := writeUEFIVariable("SetupMode", wantSM, attrs); err != nil {
+				warnings = append(warnings, "reassert UEFI SetupMode: "+err.Error())
+			}
+		}
+	}
+	if sess, err := openTPMSession(); err == nil {
+		defer sess.close()
+		d := sha256.Sum256(want)
+		if !sess.pcrExtend(7, d[:]) {
+			warnings = append(warnings, "reassert UEFI: PCR7 extend failed")
+		}
+	}
+	return warnings
 }

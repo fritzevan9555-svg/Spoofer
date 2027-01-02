@@ -37,13 +37,13 @@ const (
 	ccEvictControl        = 0x00000120
 	ccNVUndefineSpace     = 0x00000122
 	ccNVUndefineSpaceSpec = 0x0000011F
-	ccPolicyNV           = 0x00000149
+	ccPolicyNV            = 0x00000149
 	ccPolicyPCR           = 0x0000017F
 	ccPolicyAuthValue     = 0x0000016B
 	ccPolicyAuthorizeNV   = 0x00000192
 	ccStartAuthSession    = 0x0000015F
-	ccChangeEPS            = 0x0000012C
-	ccPlatformCreate       = 0x0000018D
+	ccChangeEPS           = 0x0000012C
+	ccPlatformCreate      = 0x0000018D
 )
 
 // Capability selectors (TPM_CAP / TPM2_CAP).
@@ -763,8 +763,9 @@ func BuildPolicyAuthValue(sessionHandle uint32) []byte {
 // seed differ from the factory EK; the EK cert at NV 0x01C00002 stays
 // factory-signed (immutable) and is documented as a residual.
 func BuildChangeEPS(sessionHandle uint32, newEPS []byte) []byte {
-	b := buildHeader(ccChangeEPS)
+	b := buildHeaderTagged(stSessions, ccChangeEPS)
 	b = binary.BigEndian.AppendUint32(b, sessionHandle)
+	b = appendAuthAreaSession(b) // auth area between handle and parameter
 	b = binary.BigEndian.AppendUint16(b, uint16(len(newEPS)))
 	b = append(b, newEPS...)
 	return finish(b)
@@ -774,9 +775,10 @@ func BuildChangeEPS(sessionHandle uint32, newEPS []byte) []byte {
 // TPM_CAP_TPM_PROPERTIES, property): the only command that re-mints the EK
 // (and its cert at NV 0x01C00002) after ChangeEPS.
 func BuildPlatformCreate(owner, shandle, property uint32) []byte {
-	b := buildHeader(ccPlatformCreate)
+	b := buildHeaderTagged(stSessions, ccPlatformCreate)
 	b = binary.BigEndian.AppendUint32(b, owner)
 	b = binary.BigEndian.AppendUint32(b, shandle)
+	b = appendAuthAreaSession(b) // auth area between handles and parameters
 	b = binary.BigEndian.AppendUint32(b, capTPMProperties)
 	b = binary.BigEndian.AppendUint32(b, property)
 	return finish(b)
@@ -810,7 +812,7 @@ func BuildStartAuthSession() []byte {
 	b = binary.BigEndian.AppendUint32(b, 0) // TPM_KAF
 	b = binary.BigEndian.AppendUint32(b, 0) // bind (null)
 	b = binary.BigEndian.AppendUint16(b, 0) // nonceCaller (empty)
-	b = append(b, 0x01) // sessionAttributes: continueSession
+	b = append(b, 0x01)                     // sessionAttributes: continueSession
 	b = binary.BigEndian.AppendUint16(b, AlgSHA256)
 	b = binary.BigEndian.AppendUint32(b, RhOwner)
 	return finish(b)

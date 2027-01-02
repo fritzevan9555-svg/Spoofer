@@ -3,6 +3,7 @@
 package spoof
 
 import (
+	"context"
 	_ "embed"
 	"encoding/binary"
 	"errors"
@@ -14,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"context"
 	"time"
 	"unsafe"
 
@@ -126,32 +126,32 @@ const (
 )
 
 var (
-	advapi32               = syscall.NewLazyDLL("advapi32.dll")
-	procOpenSCManagerW     = advapi32.NewProc("OpenSCManagerW")
-	procOpenServiceW       = advapi32.NewProc("OpenServiceW")
-	procCreateServiceW     = advapi32.NewProc("CreateServiceW")
-	procStartService       = advapi32.NewProc("StartServiceW")
-	procControlService     = advapi32.NewProc("ControlService")
-	procQueryServiceStatus = advapi32.NewProc("QueryServiceStatus")
-	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
-	procDeleteService      = advapi32.NewProc("DeleteService")
-	procNtUnloadDriver = ntdll.NewProc("ZwUnloadDriver")
-	procOpenProcessToken = advapi32.NewProc("OpenProcessToken")
-	procLookupPrivilegeValueW = advapi32.NewProc("LookupPrivilegeValueW")
-	procAdjustTokenPrivileges = advapi32.NewProc("AdjustTokenPrivileges")
-	procGetTokenInformation = advapi32.NewProc("GetTokenInformation")
-	procGetCurrentProcess = kernel32.NewProc("GetCurrentProcess")
-	procNtClose = ntdll.NewProc("NtClose")
-	procNtOpenDirectoryObject = ntdll.NewProc("NtOpenDirectoryObject")
-	procNtQueryDirectoryObject = ntdll.NewProc("ZwQueryDirectoryObject")
-	setupapi               = syscall.NewLazyDLL("setupapi.dll")
-	procSetupDiGetClassDevsW      = setupapi.NewProc("SetupDiGetClassDevsW")
-	procSetupDiEnumDeviceInfo     = setupapi.NewProc("SetupDiEnumDeviceInfo")
+	advapi32                         = syscall.NewLazyDLL("advapi32.dll")
+	procOpenSCManagerW               = advapi32.NewProc("OpenSCManagerW")
+	procOpenServiceW                 = advapi32.NewProc("OpenServiceW")
+	procCreateServiceW               = advapi32.NewProc("CreateServiceW")
+	procStartService                 = advapi32.NewProc("StartServiceW")
+	procControlService               = advapi32.NewProc("ControlService")
+	procQueryServiceStatus           = advapi32.NewProc("QueryServiceStatus")
+	procCloseServiceHandle           = advapi32.NewProc("CloseServiceHandle")
+	procDeleteService                = advapi32.NewProc("DeleteService")
+	procNtUnloadDriver               = ntdll.NewProc("ZwUnloadDriver")
+	procOpenProcessToken             = advapi32.NewProc("OpenProcessToken")
+	procLookupPrivilegeValueW        = advapi32.NewProc("LookupPrivilegeValueW")
+	procAdjustTokenPrivileges        = advapi32.NewProc("AdjustTokenPrivileges")
+	procGetTokenInformation          = advapi32.NewProc("GetTokenInformation")
+	procGetCurrentProcess            = kernel32.NewProc("GetCurrentProcess")
+	procNtClose                      = ntdll.NewProc("NtClose")
+	procNtOpenDirectoryObject        = ntdll.NewProc("NtOpenDirectoryObject")
+	procNtQueryDirectoryObject       = ntdll.NewProc("ZwQueryDirectoryObject")
+	setupapi                         = syscall.NewLazyDLL("setupapi.dll")
+	procSetupDiGetClassDevsW         = setupapi.NewProc("SetupDiGetClassDevsW")
+	procSetupDiEnumDeviceInfo        = setupapi.NewProc("SetupDiEnumDeviceInfo")
 	procSetupDiDestroyDeviceInfoList = setupapi.NewProc("SetupDiDestroyDeviceInfoList")
 	procSetupDiGetDeviceInstanceIdW  = setupapi.NewProc("SetupDiGetDeviceInstanceIdW")
-	cfgmgr32              = syscall.NewLazyDLL("cfgmgr32.dll")
-	procCMLocateDevNodeW  = cfgmgr32.NewProc("CM_Locate_DevNodeW")
-	procCMCreateDevNodeW  = cfgmgr32.NewProc("CM_Create_DevNodeW")
+	cfgmgr32                         = syscall.NewLazyDLL("cfgmgr32.dll")
+	procCMLocateDevNodeW             = cfgmgr32.NewProc("CM_Locate_DevNodeW")
+	procCMCreateDevNodeW             = cfgmgr32.NewProc("CM_Create_DevNodeW")
 	// kernel32 is the same lazy DLL backend_windows.go uses for CreateFileW.
 	procDeviceIoControl = kernel32.NewProc("DeviceIoControl")
 	procGetLastError    = kernel32.NewProc("GetLastError")
@@ -830,10 +830,10 @@ func callClassInstaller(h uintptr, info uintptr) {
 	// PROPERTYCHANGE_PARAMS: cbSize, StateChange=DICS_PROPCHANGE, Scope,
 	// OnlyInstalled. Stop at the first combination that returns TRUE.
 	for _, combo := range []struct {
-		sevenArg   bool
-		scope      uint32
-		onlyInst   byte
-		label      string
+		sevenArg bool
+		scope    uint32
+		onlyInst byte
+		label    string
 	}{
 		{true, 0x00000001, 1, "7arg CONFIGSPECIFIC onlyInst=T"},
 		{true, 0x00000002, 0, "7arg GLOBAL onlyInst=F"},
@@ -883,7 +883,7 @@ func restartDeviceStacks(classKeys []string) {
 	}
 	var devs []devEnt
 	for idx := uint32(0); ; idx++ {
-		var info [32]byte // sizeof(SP_DEVINFO_DATA)
+		var info [32]byte                            // sizeof(SP_DEVINFO_DATA)
 		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
 		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
 		if r1 == 0 {
@@ -930,7 +930,7 @@ func removeAllDevices() {
 	}
 	n := 0
 	for idx := uint32(0); ; idx++ {
-		var info [32]byte // sizeof(SP_DEVINFO_DATA)
+		var info [32]byte                            // sizeof(SP_DEVINFO_DATA)
 		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
 		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
 		if r1 == 0 {
@@ -1374,7 +1374,7 @@ func propertyChangeAllDevices() {
 	}
 	n := 0
 	for idx := uint32(0); ; idx++ {
-		var info [32]byte // sizeof(SP_DEVINFO_DATA)
+		var info [32]byte                            // sizeof(SP_DEVINFO_DATA)
 		binary.LittleEndian.PutUint32(info[0:4], 32) // cbSize
 		r1, _, _ := procSetupDiEnumDeviceInfo.Call(h, uintptr(idx), uintptr(unsafe.Pointer(&info[0])))
 		if r1 == 0 {
@@ -1566,15 +1566,15 @@ func dumpDriverObjects() {
 		Buffer        *uint16
 	}{uint16((len(nameUS) - 1) * 2), uint16(len(nameUS) * 2), &nameUS[0]}
 	attrs := struct {
-		Length              uint32
-		RootDirectory       uintptr
-		ObjectName          *struct {
+		Length        uint32
+		RootDirectory uintptr
+		ObjectName    *struct {
 			Length        uint16
 			MaximumLength uint16
 			Buffer        *uint16
 		}
-		Attributes          uint32
-		SecurityDescriptor  uintptr
+		Attributes               uint32
+		SecurityDescriptor       uintptr
 		SecurityQualityOfService uintptr
 	}{Length: 48, ObjectName: &nameHdr}
 	r1, _, _ := procNtOpenDirectoryObject.Call(uintptr(unsafe.Pointer(&handle)), 0x3, uintptr(unsafe.Pointer(&attrs)))
@@ -1891,6 +1891,14 @@ var extraFilterClasses = []string{
 	// TPM class: filter attach only; GetCapability still reads the real
 	// chip via TBS (only a TPM IOCTL filter can spoof it).
 	`SYSTEM\CurrentControlSet\Control\Class\{5c4c3330-7b5a-4fbd-f21d-29f160d30afd}`, // TPM
+	`SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}`, // Keyboard (placeholder fixed below)
+	`SYSTEM\CurrentControlSet\Control\Class\{4d36e96f-e325-11ce-bfc1-08002be10318}`, // Mouse
+	`SYSTEM\CurrentControlSet\Control\Class\{4d36e97b-e325-11ce-bfc1-08002be10318}`, // PnPDevice
+	`SYSTEM\CurrentControlSet\Control\Class\{4d36e978-e325-11ce-bfc1-08002be10318}`, // USBDevice
+	`SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}`, // Bluetooth
+	`SYSTEM\CurrentControlSet\Control\Class\{50dd5230-ba16-1067-bdab-00dd01000502}`, // SmartCard
+	`SYSTEM\CurrentControlSet\Control\Class\{eec5d02e-ddec-11d2-9c5c-00c04fb94f10}`, // WPD
+	`SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}`, // Net (NIC OID filter)
 }
 
 // installUpperFilter adds driverSvcName to one class key's UpperFilters
