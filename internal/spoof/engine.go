@@ -209,7 +209,10 @@ func unobfuscateState(data []byte) []byte {
 	if len(data) > 0 && data[0] == '{' {
 		return data // legacy plain JSON
 	}
-	return obfuscateState(data) // XOR is its own inverse
+	if len(data) > 0 && data[0]^byte(0x5A) == '{' {
+		return obfuscateState(data) // XOR is its own inverse
+	}
+	return data
 }
 
 // ApplyResult reports what an apply/restore did. Non-fatal problems (a key
