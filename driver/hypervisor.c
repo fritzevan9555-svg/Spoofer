@@ -1329,7 +1329,7 @@ static VOID HvHandleDr(PHV_REGS Regs) {
 static VOID HvHandleMsr(PHV_REGS Regs, int isWrite) {
     ULONG msr = (ULONG)Regs->Rcx;
     if (isWrite) {
-        if (msr == MSR_IA32_FEATURE_CONTROL || (msr >= 0x480u && msr <= 0x48Bu)) return;
+        if (msr == MSR_IA32_FEATURE_CONTROL || (msr >= 0x480u && msr <= 0x48Bu) || msr == 0x1A0u || msr == 0x19Cu) return;
         __asm__ volatile("wrmsr" : : "c"(msr), "a"((ULONG)Regs->Rax), "d"((ULONG)(Regs->Rdx >> 32)));
         return;
     }
@@ -1338,6 +1338,8 @@ static VOID HvHandleMsr(PHV_REGS Regs, int isWrite) {
         if (msr == MSR_IA32_FEATURE_CONTROL) v &= ~0x4ULL; /* VMX enable off */
         else if (msr >= 0x480u && msr <= 0x48Bu) v = 0;
         else if (msr == 0x10Au) v = 0; /* ARCH_CAPABILITIES: hide RDCL_NO / IA32_XSS hints */
+        else if (msr == 0x1A0u) v = 0; /* IA32_XSS: hide XSAVE state-component presence */
+        else if (msr == 0x19Cu) v = 0; /* IA32_MTRRCAP: hide MTRR count */
         else if (msr == 0x800u) v = (v & 0x00FFFFFFULL) | ((ULONG64)HvSpoofApicId(HvLapicId()) << 24);
         Regs->Rax = v & 0xFFFFFFFFULL;
         Regs->Rdx = (v >> 32) & 0xFFFFFFFFULL;
@@ -2772,6 +2774,8 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
         ULONG m;
         for (m = 0x480u; m <= 0x48Bu; m++) { HvSetMsrBit(Slot->Msr, m, 1); HvSetMsrBit(Slot->Msr, m, 0); }
         HvSetMsrBit(Slot->Msr, 0x10Au, 1); HvSetMsrBit(Slot->Msr, 0x10Au, 0);
+        HvSetMsrBit(Slot->Msr, 0x1A0u, 1); HvSetMsrBit(Slot->Msr, 0x1A0u, 0);
+        HvSetMsrBit(Slot->Msr, 0x19Cu, 1); HvSetMsrBit(Slot->Msr, 0x19Cu, 0);
         for (m = 0x800u; m <= 0x8FFu; m++) { HvSetMsrBit(Slot->Msr, m, 1); HvSetMsrBit(Slot->Msr, m, 0); }
         HvSetMsrBit(Slot->Msr, MSR_IA32_FEATURE_CONTROL, 1);
         HvSetMsrBit(Slot->Msr, MSR_IA32_FEATURE_CONTROL, 0);
