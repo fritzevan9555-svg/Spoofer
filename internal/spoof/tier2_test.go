@@ -198,6 +198,35 @@ func TestPlanCPUIDFeaturesSuperset(t *testing.T) {
 	}
 }
 
+func TestPlanCPUIDFeaturesExtendedBits(t *testing.T) {
+	fake := func(leaf, sub uint32) (uint32, uint32, uint32, uint32) {
+		switch leaf {
+		case 1:
+			return 0, 0, 0, (1 << 6) | (1 << 9) | (1 << 23) | (1 << 30) // 30 native-only
+		case 0x80000001:
+			return 0, 0, 0, (1 << 11) | (1 << 20) | (1 << 24) | (1 << 29)
+		case 0x80000007:
+			return 0, 0, 0, (1 << 8) | (1 << 31) | (1 << 0)
+		case 0x80000008:
+			return 0, 0, 0, (1 << 3) | (1 << 12) | (1 << 15) | (1 << 9)
+		}
+		return 0, 0, 0, 0
+	}
+	out := planCPUIDFeatures([]string{"PAE", "APIC", "DS-CPL", "SYSCALL", "NX", "FXSR", "INVARIANT-TSC", "3DNOW", "RDPRU", "IBPB", "STIBP"}, "AuthenticAMD", fake)
+	if l := out[1][0]; l.RegMask != cpuIdRegEdx || l.Edx != (1<<6)|(1<<9)|(1<<23) {
+		t.Errorf("leaf 1 EDX = %+v", l)
+	}
+	if l := out[0x80000001][0]; l.RegMask != cpuIdRegEdx || l.Edx != (1<<11)|(1<<20)|(1<<24) {
+		t.Errorf("leaf 0x80000001 EDX = %+v", l)
+	}
+	if l := out[0x80000007][0]; l.RegMask != cpuIdRegEdx || l.Edx != (1<<8)|(1<<31) {
+		t.Errorf("leaf 0x80000007 EDX = %+v", l)
+	}
+	if l := out[0x80000008][0]; l.RegMask != cpuIdRegEdx || l.Edx != (1<<3)|(1<<12)|(1<<15) {
+		t.Errorf("leaf 0x80000008 EDX = %+v", l)
+	}
+}
+
 func TestPlanCPUIDFeaturesAMDBMI(t *testing.T) {
 	withNativeLeaf(t, func(leaf, sub uint32) (uint32, uint32, uint32, uint32) {
 		if leaf == 0x80000001 {
