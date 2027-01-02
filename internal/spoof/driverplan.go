@@ -225,15 +225,22 @@ func CPUPlanFor(cpu model.CPU) []byte {
 // the CPU and BIOS boot plans (same magic/version; the driver picks the
 // target key path per section).
 func encodeSCPU(entries []CPUPlanEntry) []byte {
+	// Filter first: the header count must match the entries actually written,
+	// or the driver over-reads into the next section.
+	kept := entries[:0]
+	for _, e := range entries {
+		if sanitizeStorageStr(e.Name, 255) == "" || len(e.Data) > 0xFFFF {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	entries = kept
 	out := make([]byte, 12)
 	copy(out[0:4], cpuPlanMagic)
 	binary.LittleEndian.PutUint32(out[4:8], cpuPlanVersion)
 	binary.LittleEndian.PutUint32(out[8:12], uint32(len(entries)))
 	for _, e := range entries {
 		name := sanitizeStorageStr(e.Name, 255)
-		if name == "" || len(e.Data) > 0xFFFF {
-			continue
-		}
 		hdr := make([]byte, 4)
 		hdr[0] = byte(len(name))
 		hrow := e.Type

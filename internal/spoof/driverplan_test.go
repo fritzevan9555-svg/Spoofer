@@ -7,6 +7,22 @@ import (
 	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 )
 
+func TestEncodeSCPUCountMatchesWrittenEntries(t *testing.T) {
+	entries := []CPUPlanEntry{
+		{Name: "Good", Type: cpuRegSZ, Data: []byte{1, 0}},
+		{Name: "", Type: cpuRegSZ, Data: []byte{2, 0}},              // skipped: empty name
+		{Name: "Huge", Type: cpuRegSZ, Data: make([]byte, 0x10000)}, // skipped: >0xFFFF
+		{Name: "AlsoGood", Type: cpuRegDword, Data: []byte{3, 0, 0, 0}},
+	}
+	got, err := ParseCPUPlan(encodeSCPU(entries))
+	if err != nil {
+		t.Fatalf("ParseCPUPlan: %v", err)
+	}
+	if len(got) != 2 || got[0].Name != "Good" || got[1].Name != "AlsoGood" {
+		t.Fatalf("entries = %+v, want [Good AlsoGood]", got)
+	}
+}
+
 func TestDriverDataEnvelopeRoundTrip(t *testing.T) {
 	smbiosPlan := []byte("SPPT-fake-plan")
 	storagePlan := []byte("SPST-fake-storage")
