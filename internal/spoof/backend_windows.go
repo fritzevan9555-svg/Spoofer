@@ -231,6 +231,7 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	warnings = append(warnings, purgeUserAssist()...)
 	warnings = append(warnings, purgeSRUDB()...)
 	warnings = append(warnings, purgeSetupAPILogs()...)
+	warnings = append(warnings, purgeJumpLists()...)
 	broadcastEnvChange()
 	return changes, warnings, nil
 }
