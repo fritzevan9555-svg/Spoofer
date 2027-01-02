@@ -613,6 +613,12 @@ func RegistryChanges(r *model.Report) []Change {
 	if r.GPU.PCIeLinkWidth > 0 {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\PCIeLinkWidth`, "", fmt.Sprint(r.GPU.PCIeLinkWidth))
 	}
+	if r.GPU.Resolution != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\Resolution`, "", r.GPU.Resolution)
+	}
+	if r.GPU.MonitorsConnected > 0 {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\MonitorsConnected`, "", fmt.Sprint(r.GPU.MonitorsConnected))
+	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
 	for i, d := range r.Displays {
