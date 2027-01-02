@@ -660,6 +660,14 @@ func startDriverService() error {
 	defer procCloseServiceHandle.Call(uintptr(svc))
 
 	r1, _, err1 := procStartService.Call(uintptr(svc), 0, 0)
+	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\`+driverSvcName, registry.QUERY_VALUE); err == nil {
+		if stage, _, err := k.GetIntegerValue("DriverEntryStage"); err == nil {
+			if status, _, err := k.GetIntegerValue("DriverEntryStatus"); err == nil {
+				fmt.Fprintf(os.Stderr, "uninstall: DriverEntry stage=%d status=0x%X\n", stage, status)
+			}
+		}
+		k.Close()
+	}
 	if r1 == 0 {
 		var errno syscall.Errno
 		if errors.As(err1, &errno) && errno == errServiceAlreadyRun {

@@ -286,6 +286,7 @@ static NTSTATUS ScanSmbios(PSPOOF_SMBIOS_EXTENSION Ext) {
     Ext->TableLength = TableLength;
     Ext->EntryVersion = EntryVersion;
     Ext->Is64BitEP = (UCHAR)(Found64 ? 1 : 0);
+    WriteDriverEntryStatus(RegistryPath, 4, STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
 
@@ -907,6 +908,27 @@ Fallback:
 }
 
 __declspec(dllexport)
+static VOID WriteDriverEntryStatus(PUNICODE_STRING RegistryPath, ULONG Stage, NTSTATUS Status) {
+    OBJECT_ATTRIBUTES_X64 oa;
+    PVOID KeyHandle = 0;
+    UNICODE_STRING ValueName;
+    ULONG Data;
+    oa.Length = sizeof(OBJECT_ATTRIBUTES_X64);
+    oa.RootDirectory = 0;
+    oa.ObjectName = RegistryPath;
+    oa.Attributes = OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE;
+    oa.SecurityDescriptor = 0;
+    oa.SecurityQualityOfService = 0;
+    if (ZwOpenKey(&KeyHandle, KEY_WRITE, &oa) != STATUS_SUCCESS) return;
+    RtlInitUnicodeString(&ValueName, L"DriverEntryStage");
+    Data = Stage;
+    ZwSetValueKey(KeyHandle, &ValueName, 0, REG_DWORD, &Data, sizeof(Data));
+    RtlInitUnicodeString(&ValueName, L"DriverEntryStatus");
+    Data = (ULONG)Status;
+    ZwSetValueKey(KeyHandle, &ValueName, 0, REG_DWORD, &Data, sizeof(Data));
+    ZwClose(KeyHandle);
+}
+
 NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPath) {
     NTSTATUS Status;
     PDEVICE_OBJECT_X64 DeviceObject = 0;
@@ -926,6 +948,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     Status = IoCreateDevice(DriverObject, sizeof(SPOOF_SMBIOS_EXTENSION),
         &g_DeviceName, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN,
         FALSE, &DeviceObject);
+    WriteDriverEntryStatus(RegistryPath, 1, Status);
     DbgPrintEx(78, 0, "drv: IoCreateDevice -> 0x%08X DeviceObject=%p DriverUnload=%p\n", (unsigned int)Status, (void *)DeviceObject, (void *)DriverObject->DriverUnload);
     if (Status != STATUS_SUCCESS) return Status;
 
@@ -946,12 +969,14 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     DriverObject->MajorFunction[IRP_MJ_PNP] = SmbiosPnp;
     DriverObject->MajorFunction[IRP_MJ_POWER] = SmbiosPower;
     DriverObject->DriverUnload = SmbiosUnload;
+    WriteDriverEntryStatus(RegistryPath, 2, STATUS_SUCCESS);
     DbgPrintEx(78, 0, "drv: DriverUnload set -> %p DeviceObject=%p\n", (void *)DriverObject->DriverUnload, (void *)DeviceObject);
 
     DrvExt = (PDRIVER_EXTENSION_X64)DriverObject->DriverExtension;
     if (DrvExt) DrvExt->AddDevice = SpoofFilterAddDevice;
 
     Status = IoCreateSymbolicLink(&g_LinkName, &g_DeviceName);
+    WriteDriverEntryStatus(RegistryPath, 3, Status);
     DbgPrintEx(78, 0, "drv: IoCreateSymbolicLink -> 0x%08X\n", (unsigned int)Status);
     if (Status != STATUS_SUCCESS) {
         Status = STATUS_SUCCESS;
