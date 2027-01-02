@@ -785,6 +785,7 @@ func RegistryChanges(r *model.Report) []Change {
 		if p.BatteryLevel > 0 {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\BatteryLevel`, "", fmt.Sprint(p.BatteryLevel))
 		}
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\Name`, "", p.Name)
 	}
 
 	// Webcams / imaging devices
@@ -815,6 +816,7 @@ func RegistryChanges(r *model.Report) []Change {
 		if c.IR {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\IR`, "", "true")
 		}
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\Name`, "", c.Name)
 	}
 
 	// Storage controllers (SCSI adapter class keys are positional).
