@@ -585,6 +585,7 @@ func RegistryChanges(r *model.Report) []Change {
 		if a.GUID != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\InterfaceGUID`, "", a.GUID)
 		}
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\Name`, "", a.Name)
 	}
 	// Bluetooth class: separate instance keys from the NDIS network class.
 	btIdx := 0
@@ -838,6 +839,7 @@ func RegistryChanges(r *model.Report) []Change {
 		if c.Driver != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(i)+`\ProviderName`, "", c.Driver)
 		}
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(i)+`\Name`, "", c.Name)
 	}
 
 	// Disk drives — every physical disk, not only disk 0
