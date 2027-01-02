@@ -526,6 +526,12 @@ func RegistryChanges(r *model.Report) []Change {
 			// NetworkAddress so current and burned-in MACs agree.
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\PermanentAddress`, "", strings.ReplaceAll(a.PermanentMAC, "-", ""))
 		}
+		if a.Manufacturer != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\ProviderName`, "", a.Manufacturer)
+		}
+		if a.DriverVersion != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\DriverVersion`, "", a.DriverVersion)
+		}
 	}
 	// Bluetooth class: separate instance keys from the NDIS network class.
 	btIdx := 0
