@@ -558,6 +558,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if a.Serial != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\SerialNumber`, "", a.Serial)
 		}
+		if a.FirmwareVersion != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\FirmwareVersion`, "", a.FirmwareVersion)
+		}
 	}
 	// Bluetooth class: separate instance keys from the NDIS network class.
 	btIdx := 0
@@ -659,6 +662,9 @@ func RegistryChanges(r *model.Report) []Change {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\FriendlyName`, "", d.Model)
 		if d.Serial != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\SerialNumber`, "", d.Serial)
+		}
+		if d.Firmware != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\FirmwareVersion`, "", d.Firmware)
 		}
 	}
 
