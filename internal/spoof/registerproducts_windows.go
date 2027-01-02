@@ -3,6 +3,7 @@
 package spoof
 
 import (
+	"fmt"
 	"strings"
 
 	"golang.org/x/sys/windows/registry"
@@ -45,8 +46,77 @@ func applyRegisterProducts(r *model.Report, st *State) ([]Change, []string) {
 		}
 		st.RegisterProductsSpoofed = append(st.RegisterProductsSpoofed, RegisterProductRecord{OldName: name, NewName: newName})
 		changes = append(changes, Change{Target: "registerproducts", Key: registerProductsPath + `\` + name, New: newName})
+		// Value data: rewrite any REG_SZ value that embeds a GUID-shaped
+		// string to the spoofed MachineGUID (layout unpinned, so only
+		// GUID-shaped values are touched — never binary blobs).
+		if vch, vw := rewriteRegisterProductValues(registerProductsPath+`\`+newName, r.Identifiers.MachineGUID); len(vch) > 0 {
+			changes = append(changes, vch...)
+			warnings = append(warnings, vw...)
+		}
 	}
 	return changes, warnings
+}
+
+// rewriteRegisterProductValues replaces every GUID-shaped substring in
+// REG_SZ values under one RegisterProducts subkey with the spoofed GUID.
+func rewriteRegisterProductValues(keyPath, spoofedGUID string) ([]Change, []string) {
+	var changes []Change
+	var warnings []string
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, keyPath, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return changes, warnings
+	}
+	defer k.Close()
+	names, _ := k.ReadValueNames(-1)
+	for _, vn := range names {
+		v, _, verr := k.GetStringValue(vn)
+		if verr != nil {
+			continue
+		}
+		nv := rewriteGUIDStrings(v, spoofedGUID)
+		if nv == v {
+			continue
+		}
+		if err := k.SetStringValue(vn, nv); err != nil {
+			warnings = append(warnings, fmt.Sprintf("registerproducts value %s: %v", vn, err))
+			continue
+		}
+		changes = append(changes, Change{Target: "registerproducts", Key: keyPath + `\` + vn, Old: v, New: nv})
+	}
+	return changes, warnings
+}
+
+// rewriteGUIDStrings replaces every 8-4-4-4-12 hex GUID-shaped substring
+// in s with the spoofed GUID.
+func rewriteGUIDStrings(s, spoofed string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if i+36 <= len(s) && isGUIDAt(s, i) {
+			b.WriteString(spoofed)
+			i += 36
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func isGUIDAt(s string, i int) bool {
+	for j := 0; j < 36; j++ {
+		c := s[i+j]
+		switch j {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func restoreRegisterProducts(st *State) ([]Change, []string) {

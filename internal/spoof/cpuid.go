@@ -531,12 +531,25 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 		}
 	}
 
-	// Leaf 0xD sub-leaf 0: XCR0 (xsave state components). Gate AVX/AVX-512
-	// components on the spoofed feature set so a target without AVX does
-	// not claim XMM/YMM/OpMask/ZMM state; X87/SSE stay when natively present.
-	// Superset rule: only clear bits the target lacks, never set new ones.
-	xcr0, _, _, _ := cpuIDNativeLeaf(0xD, 0)
-	if xcr0 != 0 {
+	// Leaf 0xD sub-leaf 0: XCR0 (xsave state components). Only when the
+	// spoof drops AVX/AVX-512 relative to the real chip: clear YMM/ZMM
+	// bits the target lacks; X87/SSE stay. Superset rule: never set
+	// bits the chip lacks. Auto (identical features) emits nothing.
+	hasFeat := func(fs []string, s string) bool {
+		for _, f := range fs {
+			if strings.EqualFold(f, s) {
+				return true
+			}
+		}
+		return false
+	}
+	dropAVX := (hasFeat(real.CPU.Features, "AVX") || hasFeat(real.CPU.Features, "AVX2")) &&
+		!hasFeat(spoofed.CPU.Features, "AVX") && !hasFeat(spoofed.CPU.Features, "AVX2")
+	drop512 := (hasFeat(real.CPU.Features, "AVX512F") || hasFeat(real.CPU.Features, "AVX512")) &&
+		!hasFeat(spoofed.CPU.Features, "AVX512F") && !hasFeat(spoofed.CPU.Features, "AVX512")
+	if dropAVX || drop512 {
+		xcr0, _, _, _ := cpuIDNativeLeaf(0xD, 0)
+		if xcr0 != 0 {
 		mask := uint32(0x00000003) // X87 + SSE
 		feats := spoofed.CPU.Features
 		has := func(s string) bool {
@@ -558,6 +571,7 @@ func planCPUIDSpoof(real, spoofed *model.Report) []CpuIdLeafOverride {
 			leaves = append(leaves, CpuIdLeafOverride{
 				Leaf: 0xD, Subleaf: 0, RegMask: cpuIdRegEax, Eax: want,
 			})
+		}
 		}
 	}
 	return leaves

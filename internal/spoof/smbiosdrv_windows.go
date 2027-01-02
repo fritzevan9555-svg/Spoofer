@@ -2385,6 +2385,11 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 		changes = append(changes, enumChanges...)
 		warnings = append(warnings, enumWarnings...)
 	}
+	if patched {
+		scsiChanges, scsiWarnings := applyEnumSCSIRenames(st)
+		changes = append(changes, scsiChanges...)
+		warnings = append(warnings, scsiWarnings...)
+	}
 
 	// Record whatever happened: even a failed APPLY must be recorded so
 	// restore deletes a boot plan that made it into the registry (and verify
