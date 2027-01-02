@@ -690,6 +690,12 @@ func RegistryChanges(r *model.Report) []Change {
 	if r.GPU.Name != "" {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\Name`, "", r.GPU.Name)
 	}
+	if r.GPU.Architecture != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\Architecture`, "", r.GPU.Architecture)
+	}
+	if r.GPU.ShaderUnits > 0 {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\ShaderUnits`, "", fmt.Sprint(r.GPU.ShaderUnits))
+	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
 	for i, d := range r.Displays {
