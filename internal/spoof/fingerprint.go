@@ -146,6 +146,7 @@ func FingerprintRegistryChanges(r *model.Report) []Change {
 		}
 		if a.Name != "" {
 			add(regNetworkClass+`\`+a.GUID+`\Connection\Name`, "SZ", a.Name)
+			add(regNetworkClass+`\`+a.GUID+`\Description`, "SZ", a.Name)
 		}
 		if name := strings.TrimSpace(r.Identifiers.ComputerName); name != "" {
 			// NetBT NetbiosName mirrors the computer name per interface.
