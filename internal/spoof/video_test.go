@@ -42,13 +42,23 @@ func TestPlanVideoSpoofWritesReportIdentity(t *testing.T) {
 func TestPlanVideoSpoofSkipsBadInstances(t *testing.T) {
 	in := []VideoInstanceInput{
 		{GUID: "", Instances: []string{"0000"}},        // no GUID
-		{GUID: "{stale}", Instances: []string{"0001"}}, // no active 0000 instance
+		{GUID: "{stale}", Instances: []string{"0001"}}, // secondary instance, still rewritten
 		{GUID: "{empty}", Instances: nil},              // no instances at all
-		{GUID: "{ok}", Instances: []string{"0000"}},    // the one real target
+		{GUID: "{ok}", Instances: []string{"0000", "0001"}}, // both instances
 	}
 	recs := planVideoSpoof(in, videoReport())
-	if len(recs) != 1 || recs[0].KeyPath != videoRoot+`\{ok}\0000` {
-		t.Fatalf("plan = %+v, want only {ok}\\0000", recs)
+	want := []string{
+		videoRoot + `\{ok}\0000`,
+		videoRoot + `\{ok}\0001`,
+		videoRoot + `\{stale}\0001`,
+	}
+	if len(recs) != len(want) {
+		t.Fatalf("plan = %+v, want %d records", recs, len(want))
+	}
+	for i, w := range want {
+		if recs[i].KeyPath != w {
+			t.Errorf("recs[%d].KeyPath = %q, want %q", i, recs[i].KeyPath, w)
+		}
 	}
 }
 
