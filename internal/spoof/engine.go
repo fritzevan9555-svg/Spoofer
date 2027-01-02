@@ -528,6 +528,11 @@ func RegistryChanges(r *model.Report) []Change {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName\Domain`, "", r.Identifiers.Workgroup)
 	}
 	add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName\ComputerName`, "", r.Identifiers.ComputerName)
+	if r.Identifiers.Domain != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName\Domain`, "", r.Identifiers.Domain)
+	} else if r.Identifiers.Workgroup != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName\Domain`, "", r.Identifiers.Workgroup)
+	}
 	add("registry", `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProductName`, "", productName(r))
 
 	// Network adapters (matched by real name at apply time; keys are templates)

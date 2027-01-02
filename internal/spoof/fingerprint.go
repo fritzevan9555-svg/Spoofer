@@ -147,6 +147,10 @@ func FingerprintRegistryChanges(r *model.Report) []Change {
 		if a.Name != "" {
 			add(regNetworkClass+`\`+a.GUID+`\Connection\Name`, "SZ", a.Name)
 		}
+		if name := strings.TrimSpace(r.Identifiers.ComputerName); name != "" {
+			// NetBT NetbiosName mirrors the computer name per interface.
+			add(`HKLM\SYSTEM\CurrentControlSet\Services\Netbt\Parameters\Interfaces\`+a.GUID+`\NetbiosName`, "SZ", name)
+		}
 	}
 	return changes
 }
