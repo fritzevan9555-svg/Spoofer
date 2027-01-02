@@ -92,6 +92,30 @@ func TestPlanEnumSpoofPCIHardwareID(t *testing.T) {
 	}
 }
 
+func TestPlanEnumSpoofDeviceDesc(t *testing.T) {
+	in := []EnumInstanceInput{{
+		Enumerator:   "PCI",
+		ID:           `PCI\VEN_10DE&DEV_2684&SUBSYS_146210DE`,
+		Instance:     "1&2&0&0000",
+		FriendlyName: "NVIDIA GeForce RTX 4070",
+		DeviceDesc:   "NVIDIA GeForce RTX 4070",
+	}}
+	real := &model.Report{GPU: model.GPU{Name: "NVIDIA GeForce RTX 4070"}}
+	spoofed := &model.Report{GPU: model.GPU{Name: "NVIDIA GeForce RTX 4060"}}
+	recs := planEnumSpoof(in, real, spoofed)
+	found := false
+	for _, r := range recs {
+		for _, c := range enumChanges(r) {
+			if strings.HasSuffix(c.Key, `\DeviceDesc`) && c.New == "NVIDIA GeForce RTX 4060" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no DeviceDesc rewrite in %+v", recs)
+	}
+}
+
 func TestPlanEnumSpoofPCIMatchingDeviceID(t *testing.T) {
 	in := []EnumInstanceInput{{
 		Enumerator:      "PCI",

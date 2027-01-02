@@ -28,6 +28,7 @@ type EnumInstanceInput struct {
 	ID           string // device-ID subkey (VID_046D&PID_C543, Disk&Ven_...)
 	Instance     string // instance subkey name
 	FriendlyName string // current FriendlyName value ("" when absent)
+	DeviceDesc      string // current DeviceDesc value ("" when absent)
 	HardwareID      string // current HardwareID value, newline-joined ("" when absent)
 	MatchingDeviceID string // current MatchingDeviceId value ("" when absent)
 }
@@ -37,6 +38,7 @@ type EnumInstanceInput struct {
 type EnumRecord struct {
 	KeyPath      string `json:"keyPath"` // ...\Enum\<enumerator>\<id>\<instance>\FriendlyName
 	FriendlyName string `json:"friendlyName"`
+	DeviceDesc   string `json:"deviceDesc,omitempty"` // new DeviceDesc value
 	HardwareID   string `json:"hardwareID,omitempty"` // new HardwareID value, newline-joined
 	MatchingDeviceID string `json:"matchingDeviceId,omitempty"` // new MatchingDeviceId value
 }
@@ -148,6 +150,14 @@ func planEnumSpoof(instances []EnumInstanceInput, real, spoofed *model.Report) [
 			KeyPath:      enumRoot + `\` + in.Enumerator + `\` + in.ID + `\` + in.Instance + `\FriendlyName`,
 			FriendlyName: want,
 		})
+		// DeviceDesc (the INF description) leaks the real name on the same
+		// instance key even when FriendlyName is renamed.
+		if dd := strings.TrimSpace(in.DeviceDesc); dd != "" && !strings.EqualFold(dd, want) {
+			recs = append(recs, EnumRecord{
+				KeyPath:    enumRoot + `\` + in.Enumerator + `\` + in.ID + `\` + in.Instance + `\FriendlyName`,
+				DeviceDesc: want,
+			})
+		}
 	}
 	sort.Slice(recs, func(i, j int) bool { return recs[i].KeyPath < recs[j].KeyPath })
 	return recs
@@ -180,6 +190,14 @@ func enumChanges(rec EnumRecord) []Change {
 			Key:    strings.TrimSuffix(rec.KeyPath, `\FriendlyName`) + `\MatchingDeviceId`,
 			Type:   "SZ",
 			New:    rec.MatchingDeviceID,
+		})
+	}
+	if rec.DeviceDesc != "" {
+		out = append(out, Change{
+			Target: "registry",
+			Key:    strings.TrimSuffix(rec.KeyPath, `\FriendlyName`) + `\DeviceDesc`,
+			Type:   "SZ",
+			New:    rec.DeviceDesc,
 		})
 	}
 	return out
