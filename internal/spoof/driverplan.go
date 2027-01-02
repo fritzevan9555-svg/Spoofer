@@ -47,6 +47,7 @@ const (
 	sectionACPI    = 8
 	sectionMSDM    = 9
 	sectionMonitor = 10
+	sectionBIOS     = 11
 
 	cpuPlanMagic   = "SCPU"
 	cpuPlanVersion = 1
@@ -56,7 +57,7 @@ const (
 
 // BuildDriverData assembles the SPD2 envelope from the section payloads.
 // Empty sections are skipped so a registry-only/SMBIOS-only plan stays small.
-func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan, monPlan []byte) []byte {
+func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan, monPlan, biosPlan []byte) []byte {
 	sections := []struct {
 		typ  uint32
 		data []byte
@@ -71,6 +72,7 @@ func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPl
 		{sectionACPI, acpiPlan},
 		{sectionMSDM, msdmPlan},
 		{sectionMonitor, monPlan},
+		{sectionBIOS, biosPlan},
 	}
 	count := 0
 	for _, s := range sections {
@@ -78,7 +80,7 @@ func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPl
 			count++
 		}
 	}
-	total := len(smbiosPlan) + len(storagePlan) + len(cpuPlan) + len(cpuIDPlan) + len(pciPlan) + len(usbPlan) + len(gpuPlan) + len(acpiPlan) + len(msdmPlan) + len(monPlan)
+	total := len(smbiosPlan) + len(storagePlan) + len(cpuPlan) + len(cpuIDPlan) + len(pciPlan) + len(usbPlan) + len(gpuPlan) + len(acpiPlan) + len(msdmPlan) + len(monPlan) + len(biosPlan)
 	out := make([]byte, 0, driverDataHeaderSize+count*driverSectionHeader+total)
 	hdr := make([]byte, driverDataHeaderSize)
 	copy(hdr[0:4], driverDataMagic)
@@ -110,6 +112,7 @@ type DriverDataSections struct {
 	ACPI    []byte
 	MSDM    []byte
 	Mon     []byte
+	BIOS    []byte
 }
 
 // ParseDriverData decodes an SPD2 envelope.
@@ -159,6 +162,8 @@ func ParseDriverData(data []byte) (DriverDataSections, error) {
 			out.MSDM = payload
 		case sectionMonitor:
 			out.Mon = payload
+		case sectionBIOS:
+			out.BIOS = payload
 		}
 	}
 	return out, nil
@@ -213,6 +218,13 @@ func CPUPlanFor(cpu model.CPU) []byte {
 	if cpu.BaseClockMHz > 0 {
 		addDword("~MHz", uint32(cpu.BaseClockMHz))
 	}
+	return encodeSCPU(entries)
+}
+
+// encodeSCPU serializes registry entries in the SCPU wire format shared by
+// the CPU and BIOS boot plans (same magic/version; the driver picks the
+// target key path per section).
+func encodeSCPU(entries []CPUPlanEntry) []byte {
 	out := make([]byte, 12)
 	copy(out[0:4], cpuPlanMagic)
 	binary.LittleEndian.PutUint32(out[4:8], cpuPlanVersion)
@@ -224,13 +236,39 @@ func CPUPlanFor(cpu model.CPU) []byte {
 		}
 		hdr := make([]byte, 4)
 		hdr[0] = byte(len(name))
-		hdr[1] = byte(e.Type)
+		hrow := e.Type
+		hdr[1] = byte(hrow)
 		binary.LittleEndian.PutUint16(hdr[2:4], uint16(len(e.Data)))
 		out = append(out, hdr...)
 		out = append(out, name...)
 		out = append(out, e.Data...)
 	}
 	return out
+}
+
+// BIOSPlanFor builds the BIOS registry boot plan (section 11). The kernel
+// rebuilds HKLM\HARDWARE\DESCRIPTION\System\BIOS from SMBIOS at every
+// boot, so a userland write is reverted; the boot-start driver re-applies
+// it from the same SCPU wire format, targeting the BIOS key instead.
+func BIOSPlanFor(bios model.BIOS) []byte {
+	var entries []CPUPlanEntry
+	addSZ := func(name, val string) {
+		if val == "" {
+			return
+		}
+		u := utf16.Encode([]rune(val))
+		b := make([]byte, 2*len(u)+2)
+		for i, c := range u {
+			binary.LittleEndian.PutUint16(b[i*2:], c)
+		}
+		entries = append(entries, CPUPlanEntry{Name: name, Type: cpuRegSZ, Data: b})
+	}
+	addSZ("Manufacturer", bios.Vendor)
+	addSZ("Name", bios.Name)
+	addSZ("Version", bios.Version)
+	addSZ("ReleaseDate", bios.Date)
+	addSZ("SerialNumber", bios.Serial)
+	return encodeSCPU(entries)
 }
 
 // ParseCPUPlan decodes the SCPU section (used by tests and verify).

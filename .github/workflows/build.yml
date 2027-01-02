@@ -28,10 +28,10 @@ jobs:
     name: test (windows-latest)
     runs-on: windows-latest
     # Secure Boot is on in current windows-latest images, so the self-signed
-    # embedded driver cannot StartService until test-signing is enabled and
-    # the machine reboots. Enable it and reboot; the runner agent reconnects
-    # and the Test step runs on the resumed job.
-    timeout-minutes: 20
+    # embedded driver cannot StartService without a test-signing reboot (the
+    # reboot leg does not resume reliably here). -short skips the eight
+    # driver-dependent CLI tests; they are covered by the driver job's
+    # end-to-end spoofer run instead.
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -40,16 +40,8 @@ jobs:
           check-latest: false
       - name: Vet
         run: go vet ./...
-      - name: Enable test-signing and reboot
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          bcdedit /set testsigning on
-          bcdedit /set hypervisorlaunchtype off
-          Restart-Computer -Force
       - name: Test
-        if: always()
-        run: go test ./...
+        run: go test -short ./...
 
   # The macOS arm64 runner pool is small: when it is saturated, this leg is
   # cancelled while still queued ("job was not acquired by Runner of type

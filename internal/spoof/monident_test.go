@@ -29,7 +29,7 @@ func TestMonitorPlanForPairing(t *testing.T) {
 		t.Errorf("pairs = %v, want SAM0042->LEN00FF, DELA0C3->DEL1234", pairs)
 	}
 	// Envelope round-trip.
-	secs, err := ParseDriverData(BuildDriverData(nil, nil, nil, nil, nil, nil, nil, nil, nil, blob))
+	secs, err := ParseDriverData(BuildDriverData(nil, nil, nil, nil, nil, nil, nil, nil, nil, blob, nil))
 	if err != nil || string(secs.Mon) != string(blob) {
 		t.Errorf("envelope Mon round-trip: err=%v equal=%v", err, string(secs.Mon) == string(blob))
 	}

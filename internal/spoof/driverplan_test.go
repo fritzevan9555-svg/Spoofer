@@ -15,7 +15,7 @@ func TestDriverDataEnvelopeRoundTrip(t *testing.T) {
 	pciPlan := []byte("SCFG-fake-pci")
 	usbPlan := []byte("SUSB-fake-usb")
 	gpuPlan := []byte("SGPU-fake-gpu")
-	blob := BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, nil, nil, nil)
+	blob := BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, nil, nil, nil, nil)
 	if len(blob) < driverDataHeaderSize {
 		t.Fatalf("blob too short: %d", len(blob))
 	}
@@ -32,7 +32,7 @@ func TestDriverDataEnvelopeRoundTrip(t *testing.T) {
 	}
 
 	// Empty sections are skipped (count matches the non-empty ones).
-	blob = BuildDriverData(nil, storagePlan, nil, nil, nil, nil, nil, nil, nil, nil)
+	blob = BuildDriverData(nil, storagePlan, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if c := binary.LittleEndian.Uint32(blob[8:12]); c != 1 {
 		t.Errorf("section count = %d, want 1", c)
 	}
@@ -105,5 +105,32 @@ func TestCPUPlanRoundTrip(t *testing.T) {
 	mhz := byName["~MHz"]
 	if mhz.Type != cpuRegDword || len(mhz.Data) != 4 || binary.LittleEndian.Uint32(mhz.Data) != 3200 {
 		t.Errorf("~MHz entry = %+v", mhz)
+	}
+}
+
+func TestBIOSPlanRoundTrip(t *testing.T) {
+	bios := model.BIOS{ Vendor: "American Megatrends Inc.", Name: "A.1.2", Version: "5.27", Date: "01/02/2026", Serial: "MB-12345" }
+	data := BIOSPlanFor(bios)
+	entries, err := ParseCPUPlan(data)
+	if err != nil {
+		t.Fatalf("ParseCPUPlan(BIOS): %v", err)
+	}
+	byName := map[string]CPUPlanEntry{}
+	for _, e := range entries {
+		byName[e.Name] = e
+	}
+	for _, n := range []string{"Manufacturer", "Name", "Version", "ReleaseDate", "SerialNumber"} {
+		if _, ok := byName[n]; !ok {
+			t.Errorf("missing BIOS plan entry %q", n)
+		}
+	}
+	// Section 11 survives the envelope.
+	blob := BuildDriverData(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, data)
+	secs, err := ParseDriverData(blob)
+	if err != nil {
+		t.Fatalf("ParseDriverData: %v", err)
+	}
+	if string(secs.BIOS) != string(data) {
+		t.Errorf("BIOS section = %x, want %x", secs.BIOS, data)
 	}
 }

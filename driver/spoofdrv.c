@@ -72,6 +72,7 @@
 #define SPOOF_SECTION_ACPI    8u
 #define SPOOF_SECTION_MSDM    9u
 #define SPOOF_SECTION_MONITOR 10u
+#define SPOOF_SECTION_BIOS    11u
 
 #define SPOOF_CPU_PLAN_MAGIC0 'S'
 #define SPOOF_CPU_PLAN_MAGIC1 'C'
@@ -157,6 +158,10 @@ static PSPOOF_LDR_ENTRY g_LdrEntry = 0;
 static UCHAR *g_CpuPlan = 0;
 static ULONG g_CpuPlanLen = 0;
 static BOOLEAN g_CpuApplied = FALSE;
+/* BIOS registry boot plan (SBIO, same SCPU wire format). */
+static UCHAR *g_BiosPlan = 0;
+static ULONG g_BiosPlanLen = 0;
+static BOOLEAN g_BiosApplied = FALSE;
 
 /* ---- small endian-safe readers (buffers are byte-addressed, may be unaligned) ---- */
 static ULONG ReadU32LE(const UCHAR *P) {
@@ -493,23 +498,22 @@ static NTSTATUS ReadRegistryBinary(PUNICODE_STRING RegistryPath, PCWSTR ValueNam
 
 /* ---- CPU registry boot plan (SCPU) ---- */
 
-static NTSTATUS ApplyCpuPlanNow(VOID) {
+static NTSTATUS ApplyRegPlanNow(const UCHAR *Plan, ULONG Len, const WCHAR *KeyPath) {
     OBJECT_ATTRIBUTES_X64 oa;
     UNICODE_STRING Path;
     PVOID KeyHandle = 0;
     NTSTATUS Status;
     ULONG off, count, i;
 
-    if (g_CpuPlan == 0 || g_CpuPlanLen < 12) return STATUS_OBJECT_NAME_NOT_FOUND;
-    if (g_CpuPlan[0] != SPOOF_CPU_PLAN_MAGIC0 || g_CpuPlan[1] != SPOOF_CPU_PLAN_MAGIC1 ||
-        g_CpuPlan[2] != SPOOF_CPU_PLAN_MAGIC2 || g_CpuPlan[3] != SPOOF_CPU_PLAN_MAGIC3) {
+    if (Plan == 0 || Len < 12) return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (Plan[0] != SPOOF_CPU_PLAN_MAGIC0 || Plan[1] != SPOOF_CPU_PLAN_MAGIC1 ||
+        Plan[2] != SPOOF_CPU_PLAN_MAGIC2 || Plan[3] != SPOOF_CPU_PLAN_MAGIC3) {
         return STATUS_INVALID_PARAMETER;
     }
-    if (ReadU32LE(g_CpuPlan + 4) != SPOOF_CPU_PLAN_VERSION) return STATUS_INVALID_PARAMETER;
-    count = ReadU32LE(g_CpuPlan + 8);
+    if (ReadU32LE(Plan + 4) != SPOOF_CPU_PLAN_VERSION) return STATUS_INVALID_PARAMETER;
+    count = ReadU32LE(Plan + 8);
 
-    RtlInitUnicodeString(&Path,
-        L"\\Registry\\Machine\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0");
+    RtlInitUnicodeString(&Path, KeyPath);
     oa.Length = sizeof(OBJECT_ATTRIBUTES_X64);
     oa.RootDirectory = 0;
     oa.ObjectName = &Path;
@@ -527,16 +531,16 @@ static NTSTATUS ApplyCpuPlanNow(VOID) {
         const UCHAR *name, *data;
         WCHAR wname[80];
         UNICODE_STRING vname;
-        if (off + 4 > g_CpuPlanLen) { Status = STATUS_INVALID_PARAMETER; break; }
+        if (off + 4 > Len) { Status = STATUS_INVALID_PARAMETER; break; }
         nameLen = g_CpuPlan[off];
         type = g_CpuPlan[off + 1];
         dataLen = ReadU16LE(g_CpuPlan + off + 2);
         off += 4;
-        if (nameLen == 0 || nameLen >= 80 || off + nameLen + dataLen > g_CpuPlanLen) {
+        if (nameLen == 0 || nameLen >= 80 || off + nameLen + dataLen > Len) {
             Status = STATUS_INVALID_PARAMETER;
             break;
         }
-        name = g_CpuPlan + off;
+        name = Plan + off;
         data = name + nameLen;
         off += nameLen + dataLen;
         for (n = 0; n < nameLen; n++) wname[n] = (WCHAR)name[n];
@@ -553,9 +557,20 @@ static NTSTATUS ApplyCpuPlanNow(VOID) {
     return Status;
 }
 
+static NTSTATUS ApplyCpuPlanNow(VOID) {
+    return ApplyRegPlanNow(g_CpuPlan, g_CpuPlanLen,
+        L"\\Registry\\Machine\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0");
+}
+static NTSTATUS ApplyBiosPlanNow(VOID) {
+    return ApplyRegPlanNow(g_BiosPlan, g_BiosPlanLen,
+        L"\\Registry\\Machine\\HARDWARE\\DESCRIPTION\\System\\BIOS");
+}
 VOID SpoofTryApplyDeferredCpu(VOID) {
     if (g_CpuPlan != 0 && !g_CpuApplied) {
         if (ApplyCpuPlanNow() == STATUS_SUCCESS) g_CpuApplied = TRUE;
+    }
+    if (g_BiosPlan != 0 && !g_BiosApplied) {
+        if (ApplyBiosPlanNow() == STATUS_SUCCESS) g_BiosApplied = TRUE;
     }
 }
 
@@ -570,6 +585,19 @@ static VOID SetCpuPlan(const UCHAR *Data, ULONG Len) {
     g_CpuPlanLen = Len;
     g_CpuApplied = FALSE;
     if (Copy != 0 && ApplyCpuPlanNow() == STATUS_SUCCESS) g_CpuApplied = TRUE;
+}
+
+static VOID SetBiosPlan(const UCHAR *Data, ULONG Len) {
+    UCHAR *Copy = 0;
+    if (Len > 0) {
+        Copy = (UCHAR *)ExAllocatePoolWithTag(NonPagedPool, Len, SPOOF_DRIVER_TAG);
+        if (Copy == 0) return;
+        CopyMem(Copy, Data, Len);
+    }
+    g_BiosPlan = Copy;
+    g_BiosPlanLen = Len;
+    g_BiosApplied = FALSE;
+    if (Copy != 0 && ApplyBiosPlanNow() == STATUS_SUCCESS) g_BiosApplied = TRUE;
 }
 
 /* ---- unified SPD2 plan parsing ---- */
@@ -599,6 +627,9 @@ static NTSTATUS ApplyUnifiedPlan(PSPOOF_SMBIOS_EXTENSION Ext, UCHAR *Data, ULONG
     g_CpuPlan = 0;
     g_CpuPlanLen = 0;
     g_CpuApplied = FALSE;
+    g_BiosPlan = 0;
+    g_BiosPlanLen = 0;
+    g_BiosApplied = FALSE;
 
     off = 12;
     for (i = 0; i < count; i++) {
@@ -651,6 +682,9 @@ static NTSTATUS ApplyUnifiedPlan(PSPOOF_SMBIOS_EXTENSION Ext, UCHAR *Data, ULONG
             break;
         case SPOOF_SECTION_MONITOR:
             if (slen > 0) SpoofLoadMonitorPlan(sec, slen);
+            break;
+        case SPOOF_SECTION_BIOS:
+            SetBiosPlan(sec, slen);
             break;
         default:
             break;

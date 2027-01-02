@@ -53,6 +53,45 @@ func TestPlanEnumSpoofUSBNoOpAndConflict(t *testing.T) {
 	}
 }
 
+func TestPlanEnumSpoofPCIHardwareID(t *testing.T) {
+	in := []EnumInstanceInput{{
+		Enumerator:   "PCI",
+		ID:          `PCI\VEN_10DE&DEV_2684&SUBSYS_146210DE`,
+		Instance:    "1&2&0&0000",
+		FriendlyName: "NVIDIA GeForce RTX 4070",
+		HardwareID:  "PCI\\VEN_10DE&DEV_2684&SUBSYS_146210DE&REV_A1\nPCI\\VEN_10DE&DEV_2684&CC_030000",
+	}}
+	real := &model.Report{GPU: model.GPU{Name: "NVIDIA GeForce RTX 4070"}}
+	spoofed := &model.Report{GPU: model.GPU{Name: "NVIDIA GeForce RTX 4060", VendorID: "10DE", DeviceID: "2882", SubSysVendorID: "1462", SubSysDeviceID: "878C"}}
+	recs := planEnumSpoof(in, real, spoofed)
+	var hw string
+	for _, r := range recs {
+		if r.HardwareID != "" {
+			hw = r.HardwareID
+		}
+	}
+	if hw == "" {
+		t.Fatalf("no HardwareID rewrite in %+v", recs)
+	}
+	if !strings.Contains(hw, "PCI\\VEN_10DE&DEV_2882&SUBSYS_878C1462") {
+		t.Errorf("HardwareID = %q", hw)
+	}
+	if strings.Contains(hw, "DEV_2684") {
+		t.Errorf("real DEV_ left in %q", hw)
+	}
+	found := false
+	for _, r := range recs {
+		for _, c := range enumChanges(r) {
+			if c.Type == "MULTI" && strings.HasSuffix(c.Key, `\HardwareID`) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("enumChanges missing HardwareID change: %+v", recs)
+	}
+}
+
 func TestPlanEnumSpoofDiskVerifiedJoin(t *testing.T) {
 	in := []EnumInstanceInput{{
 		Enumerator:   "SCSI",

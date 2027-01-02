@@ -174,6 +174,7 @@ func TestVerifyWithNoSpoof(t *testing.T) {
 }
 
 func TestVerifyAfterApply(t *testing.T) {
+	if testing.Short() { t.Skip("driver-dependent: needs test-signing + reboot") }
 	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	if code := Run([]string{"msfirmware", "spoof", "--random", "--seed", "7", "--apply"}, &out, &errBuf); code != 0 {
@@ -199,6 +200,7 @@ func TestVerifyAfterApply(t *testing.T) {
 }
 
 func TestReapplyOverwritesPreviousSpoof(t *testing.T) {
+	if testing.Short() { t.Skip("driver-dependent: needs test-signing + reboot") }
 	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	// First spoof.
@@ -224,6 +226,7 @@ func TestReapplyOverwritesPreviousSpoof(t *testing.T) {
 }
 
 func TestAutoCommand(t *testing.T) {
+	if testing.Short() { t.Skip("driver-dependent: needs test-signing + reboot") }
 	code, out, errOut := runCLI(t, "auto", "--seed", "9", "--style", "gaming")
 	if code != 0 {
 		t.Fatalf("auto failed: %s", errOut)
@@ -240,6 +243,7 @@ func TestAutoCommand(t *testing.T) {
 }
 
 func TestAutoAfterApplyRestoresPrevious(t *testing.T) {
+	if testing.Short() { t.Skip("driver-dependent: needs test-signing + reboot") }
 	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	if code := Run([]string{"msfirmware", "auto", "--seed", "1"}, &out, &errBuf); code != 0 {
@@ -261,6 +265,7 @@ func TestAutoAfterApplyRestoresPrevious(t *testing.T) {
 // go test gives them /dev/null as stdin). The drained reader makes the
 // keep-the-window-open pause a no-op.
 func TestOneShotFirstRunSpoofs(t *testing.T) {
+	if testing.Short() { t.Skip("driver-dependent: needs test-signing + reboot") }
 	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	code := runOneShot(strings.NewReader(""), &out, &errBuf)
@@ -282,6 +287,7 @@ func TestOneShotFirstRunSpoofs(t *testing.T) {
 // TestOneShotSecondRunIsNoOp pins the "one time" semantics: once a spoof is
 // applied, re-running reports it and changes nothing.
 func TestOneShotSecondRunIsNoOp(t *testing.T) {
+	if testing.Short() { t.Skip("driver-dependent: needs test-signing + reboot") }
 	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	if code := runOneShot(strings.NewReader(""), &out, &errBuf); code != 0 {
@@ -307,6 +313,7 @@ func TestOneShotSecondRunIsNoOp(t *testing.T) {
 // TestOneShotPauseEOF verifies the keep-the-window-open pause exits quietly
 // when stdin is drained or redirected (scripts, pipes, CI).
 func TestOneShotPauseEOF(t *testing.T) {
+	if testing.Short() { t.Skip("driver-dependent: needs test-signing + reboot") }
 	t.Setenv("MSFIRMWARE_STATE_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
 	code := runOneShot(strings.NewReader(""), &out, &errBuf)
@@ -322,6 +329,7 @@ func TestOneShotPauseEOF(t *testing.T) {
 // state file) still renders the pause prompt, so a double-clicked window never
 // closes before the user can read the error.
 func TestOneShotPausesOnFailure(t *testing.T) {
+	if testing.Short() { t.Skip("driver-dependent: needs test-signing + reboot") }
 	dir := t.TempDir()
 	t.Setenv("MSFIRMWARE_STATE_DIR", dir)
 	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte("{not json"), 0o644); err != nil {

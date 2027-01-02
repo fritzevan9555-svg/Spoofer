@@ -28,6 +28,7 @@ type EnumInstanceInput struct {
 	ID           string // device-ID subkey (VID_046D&PID_C543, Disk&Ven_...)
 	Instance     string // instance subkey name
 	FriendlyName string // current FriendlyName value ("" when absent)
+	HardwareID   string // current HardwareID value, newline-joined ("" when absent)
 }
 
 // EnumRecord is the planned FriendlyName rewrite for one instance key. It is
@@ -35,6 +36,7 @@ type EnumInstanceInput struct {
 type EnumRecord struct {
 	KeyPath      string `json:"keyPath"` // ...\Enum\<enumerator>\<id>\<instance>\FriendlyName
 	FriendlyName string `json:"friendlyName"`
+	HardwareID   string `json:"hardwareID,omitempty"` // new HardwareID value, newline-joined
 }
 
 // enumPlanner is an optional Backend extension (same idiom as Verifier):
@@ -108,6 +110,13 @@ func planEnumSpoof(instances []EnumInstanceInput, real, spoofed *model.Report) [
 			want = diskSpoofedModel(in.FriendlyName, real, spoofed)
 		case "PCI":
 			want = gpuSpoofedName(in.FriendlyName, real, spoofed)
+			if hw := pciHardwareIDRewrite(in, real, spoofed); hw != "" {
+				// HardwareID rewrite is independent of the name rewrite.
+				recs = append(recs, EnumRecord{
+					KeyPath:    enumRoot + `\` + in.Enumerator + `\` + in.ID + `\` + in.Instance + `\FriendlyName`,
+					HardwareID: hw,
+				})
+			}
 		default:
 			continue
 		}
@@ -128,12 +137,79 @@ func planEnumSpoof(instances []EnumInstanceInput, real, spoofed *model.Report) [
 // write. Apply, dry-run and Verify all build their expectations from this
 // function, so expected == written by construction.
 func enumChanges(rec EnumRecord) []Change {
-	return []Change{{
-		Target: "registry",
-		Key:    rec.KeyPath,
-		Type:   "SZ",
-		New:    rec.FriendlyName,
-	}}
+	var out []Change
+	if rec.FriendlyName != "" {
+		out = append(out, Change{
+			Target: "registry",
+			Key:    rec.KeyPath,
+			Type:   "SZ",
+			New:    rec.FriendlyName,
+		})
+	}
+	if rec.HardwareID != "" {
+		out = append(out, Change{
+			Target: "registry",
+			Key:    strings.TrimSuffix(rec.KeyPath, `\FriendlyName`) + `\HardwareID`,
+			Type:   "MULTI",
+			New:    rec.HardwareID,
+		})
+	}
+	return out
+}
+
+// pciHardwareIDRewrite rewrites the VEN_/DEV_/SUBSYS_ tokens of a PCI
+// instance's HardwareID list to the spoofed GPU's IDs. Only the GPU instance
+// (FriendlyName verifies against the real report) is touched, and only when
+// the spoofed report carries the IDs. Returns "" when nothing changes.
+func pciHardwareIDRewrite(in EnumInstanceInput, real, spoofed *model.Report) string {
+	if real == nil || spoofed == nil || in.HardwareID == "" {
+		return ""
+	}
+	if !strings.EqualFold(strings.TrimSpace(in.FriendlyName), strings.TrimSpace(real.GPU.Name)) {
+		return ""
+	}
+	vid, pid := strings.TrimSpace(spoofed.GPU.VendorID), strings.TrimSpace(spoofed.GPU.DeviceID)
+	if vid == "" || pid == "" {
+		return ""
+	}
+	vid = strings.ToUpper(strings.TrimPrefix(vid, "0x"))
+	pid = strings.ToUpper(strings.TrimPrefix(pid, "0x"))
+	var subsys string
+	if sv, sd := strings.TrimSpace(spoofed.GPU.SubSysVendorID), strings.TrimSpace(spoofed.GPU.SubSysDeviceID); sv != "" && sd != "" {
+		subsys = strings.ToUpper(strings.TrimPrefix(sd, "0x")) + strings.ToUpper(strings.TrimPrefix(sv, "0x"))
+	}
+	lines := strings.Split(in.HardwareID, "\n")
+	changed := false
+	for i, line := range lines {
+		if !strings.HasPrefix(strings.ToUpper(line), "PCI\\") {
+			continue
+		}
+		fields := strings.Split(line, "&")
+		for j, f := range fields {
+			switch {
+			case strings.HasPrefix(strings.ToUpper(f), "VEN_"):
+				if fields[j] != "VEN_"+vid {
+					fields[j] = "VEN_" + vid
+					changed = true
+				}
+			case strings.HasPrefix(strings.ToUpper(f), "DEV_"):
+				if fields[j] != "DEV_"+pid {
+					fields[j] = "DEV_" + pid
+					changed = true
+				}
+			case strings.HasPrefix(strings.ToUpper(f), "SUBSYS_") && subsys != "":
+				if fields[j] != "SUBSYS_"+subsys {
+					fields[j] = "SUBSYS_" + subsys
+					changed = true
+				}
+			}
+		}
+		lines[i] = strings.Join(fields, "&")
+	}
+	if !changed {
+		return ""
+	}
+	return strings.Join(lines, "\n")
 }
 
 // diskSpoofedModel resolves one Enum disk instance's current FriendlyName to

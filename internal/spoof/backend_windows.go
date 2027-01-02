@@ -1499,6 +1499,9 @@ func enumerateEnumInstances() []EnumInstanceInput {
 				in := EnumInstanceInput{Enumerator: enc, ID: id, Instance: inst}
 				if k, err := registry.OpenKey(registry.LOCAL_MACHINE, encRoot+`\`+id+`\`+inst, registry.QUERY_VALUE); err == nil {
 					in.FriendlyName, _, _ = readRegistryValue(k, "FriendlyName")
+					if v, _, err := k.GetStringsValue("HardwareID"); err == nil {
+						in.HardwareID = strings.Join(v, "\n")
+					}
 					k.Close()
 				}
 				out = append(out, in)

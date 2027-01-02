@@ -54,7 +54,19 @@
 #define CPU_BASED_USE_IO_BITMAPS   0x02000000u
 #define CPU_BASED_USE_MSR_BITMAPS  0x10000000u
 #define CPU_BASED_CR_ACCESS        0x00020000u
-#define CPU_BASED_RDTSC_EXIT      0x00000800u
+#define CPU_BASED_RDPMC_EXITING     0x00000800u
+#define CPU_BASED_RDTSC_EXIT      0x00001000u
+#define CPU_BASED_HLT_EXITING      0x00000080u
+#define CPU_BASED_MWAIT_EXITING    0x00000400u
+#define CPU_BASED_MONITOR_EXITING  0x20000000u
+#define CPU_BASED_MOV_DR_EXITING   0x00800000u
+#define CPU_BASED_CR8_LOAD_EXITING 0x00080000u
+#define CPU_BASED_CR8_STORE_EXITING 0x00100000u
+#define SECONDARY_WBINVD_EXITING    0x00000040u
+#define SECONDARY_PAUSE_LOOP_EXITING 0x00000400u
+#define SECONDARY_RDRAND_EXITING   0x00000800u
+#define SECONDARY_RDSEED_EXITING    0x00010000u
+#define SECONDARY_VIRTUALIZE_X2APIC 0x00000010u
 #define CPU_BASED_ACTIVATE_2ND     0x80000000u
 #define SECONDARY_ENABLE_RDTSCP    0x00000008u
 #define SECONDARY_ENABLE_INVPCID   0x00001000u
@@ -144,6 +156,12 @@
 #define VMCS_GUEST_SYSENTER_ESP 0x6824u
 #define VMCS_GUEST_SYSENTER_EIP 0x6826u
 #define VMCS_GUEST_DEBUGCTL     0x2802u
+#define VMCS_GUEST_DR0           0x6800u
+#define VMCS_GUEST_DR1           0x6802u
+#define VMCS_GUEST_DR2           0x6804u
+#define VMCS_GUEST_DR3           0x6806u
+#define VMCS_GUEST_DR6           0x680Au
+#define VMCS_GUEST_CR8           0x6828u
 #define VMCS_GUEST_EFER         0x2806u
 #define VMCS_HOST_EFER          0x2C02u
 #define VMCS_XSS_EXIT_BITMAP    0x202Cu
@@ -184,18 +202,39 @@
 #define VMCS_HOST_RIP           0x6C16u
 
 #define EXIT_CPUID      10u
+#define EXIT_HLT        12u
 #define EXIT_INVD       13u
-#define EXIT_VMXON      15u
-#define EXIT_VMXOFF     16u
+#define EXIT_RDPMC      15u
+#define EXIT_RDTSC      16u
 #define EXIT_VMCALL     18u
+#define EXIT_VMCLEAR    19u
+#define EXIT_VMLAUNCH    20u
+#define EXIT_VMPTRLD    21u
+#define EXIT_VMPTRST    22u
+#define EXIT_VMREAD     23u
+#define EXIT_VMRESUME   24u
+#define EXIT_VMWRITE    25u
+#define EXIT_VMXOFF     26u
+#define EXIT_VMXON      27u
 #define EXIT_CR_ACCESS  28u
+#define EXIT_DR_ACCESS  29u
 #define EXIT_IO         30u
 #define EXIT_MSR_READ   31u
 #define EXIT_MSR_WRITE  32u
-#define EXIT_XSETBV     55u
+#define EXIT_MWAIT      36u
+#define EXIT_MONITOR    39u
+#define EXIT_PAUSE      40u
 #define EXIT_EPT_VIOLATION 48u
-#define EXIT_RDTSC        49u
-#define EXIT_RDTSCP       50u
+#define EXIT_INVEPT     50u
+#define EXIT_RDTSCP     51u
+#define EXIT_EPT_MISCONFIG 52u
+#define EXIT_WBINVD     54u
+#define EXIT_XSETBV     55u
+#define EXIT_RDRAND     57u
+#define EXIT_INVPCID    58u
+#define EXIT_VMFUNC     59u
+#define EXIT_ENCLS      60u
+#define EXIT_RDSEED     61u
 
 #define HYPERVISOR_MAGIC_CPUID 0x53504656u /* 'SPFV' */
 
@@ -263,6 +302,27 @@ static FORCE_INLINE VOID HvWriteCr4(ULONG64 v) {
 static FORCE_INLINE ULONG64 HvReadDr7(VOID) {
     ULONG64 v; __asm__ volatile("mov %%dr7, %0" : "=r"(v)); return v;
 }
+static FORCE_INLINE ULONG64 HvReadDr(ULONG n) {
+    ULONG64 v = 0;
+    switch (n) {
+    case 0: __asm__ volatile("mov %%dr0, %0" : "=r"(v)); break;
+    case 1: __asm__ volatile("mov %%dr1, %0" : "=r"(v)); break;
+    case 2: __asm__ volatile("mov %%dr2, %0" : "=r"(v)); break;
+    case 3: __asm__ volatile("mov %%dr3, %0" : "=r"(v)); break;
+    case 6: __asm__ volatile("mov %%dr6, %0" : "=r"(v)); break;
+    case 7: __asm__ volatile("mov %%dr7, %0" : "=r"(v)); break;
+    }
+    return v;
+}
+static FORCE_INLINE ULONG64 HvReadCr8(VOID) {
+    ULONG64 v; __asm__ volatile("mov %%cr8, %0" : "=r"(v)); return v;
+}
+static FORCE_INLINE VOID HvWriteCr8(ULONG64 v) {
+    __asm__ volatile("mov %0, %%cr8" : : "r"(v) : "memory");
+}
+/* Guest-visible APIC ID: odd multiplier + offset is a bijection mod 256,
+ * so every CPU still has a unique ID but it is not the physical one. */
+static FORCE_INLINE ULONG HvSpoofApicId(ULONG id) { return ((id * 37u + 11u) & 0xFFu); }
 static FORCE_INLINE USHORT HvReadSeg(ULONG Which) {
     USHORT v = 0;
     switch (Which) {
@@ -520,6 +580,7 @@ typedef struct _HV_EPT_WINDOW {
     ULONG IsDead; /* xHCI/SMBus BAR: reads 0xFF, writes swallowed (dead controller) */
     ULONG IsNvme; /* NVMe BAR0: serial at 0x500 answered with spoofed digits */
     ULONG IsAhci; /* AHCI BAR5: CAP 64-bit-ABAR bit masked (IDENTIFY via FIS stays real) */
+    ULONG IsApic; /* local APIC MMIO page: ID register (0x10) permuted */
 } HV_EPT_WINDOW, *PHV_EPT_WINDOW;
 static HV_EPT_WINDOW g_HvEptWindows[HV_EPT_MAX_WINDOWS];
 static ULONG g_HvEptWindowCount = 0;
@@ -781,6 +842,13 @@ static int HvEptBuild(VOID) {
     HvEptFindMmio(0x0Cu, 5u, 0x10u, 2u); /* SMBus host */
     HvEptFindMmio(6u, 0u, 0x20u, 1u);   /* BIOS ROM / SPI flash BAR4 */
     HvEptFindMmio(1u, 6u, 0x24u, 4u);   /* AHCI BAR5 */
+    if (g_HvEptWindowCount < HV_EPT_MAX_WINDOWS) { /* local APIC page */
+        g_HvEptWindows[g_HvEptWindowCount].Base = 0xFEE00000ULL;
+        g_HvEptWindows[g_HvEptWindowCount].Len = 0x1000;
+        g_HvEptWindows[g_HvEptWindowCount].Va = 0;
+        g_HvEptWindows[g_HvEptWindowCount].IsApic = 1;
+        g_HvEptWindowCount++;
+    }
     /* Count PTs: one per 2MB chunk intersecting a window. */
     for (w = 0; w < g_HvEptWindowCount; w++) {
         ULONG64 first = g_HvEptWindows[w].Base >> 21, last = (g_HvEptWindows[w].Base + g_HvEptWindows[w].Len - 1) >> 21;
@@ -1224,14 +1292,36 @@ static VOID HvHandleCrAccess(PHV_REGS Regs) {
             HvWriteCr3(val);
             HvVmWrite(VMCS_GUEST_CR3, val);
         } else if (cr == 8u) {
-            HvVmWrite(VMCS_GUEST_CR0, HvVmRead(VMCS_GUEST_CR0)); /* no-op */
+            HvWriteCr8(val);
+            HvVmWrite(VMCS_GUEST_CR8, val);
         }
     } else { /* MOV CR -> reg: answer from the shadow/guest view */
         if (cr == 4u) *HvRegPtr(Regs, reg) = HvVmRead(VMCS_CR4_READ_SHADOW);
         else if (cr == 0u) *HvRegPtr(Regs, reg) = HvVmRead(VMCS_CR0_READ_SHADOW);
         else if (cr == 3u) *HvRegPtr(Regs, reg) = HvVmRead(VMCS_GUEST_CR3);
-        else if (cr == 8u) *HvRegPtr(Regs, reg) = 0;
+        else if (cr == 8u) *HvRegPtr(Regs, reg) = HvVmRead(VMCS_GUEST_CR8);
     }
+}
+
+/* DR handler (MOV-DR exiting): qual bits 2:0 = DR number, bit 4 = read
+ * (1) vs write (0), bits 11:8 = GPR. VMCS guest DR fields hold the value. */
+static VOID HvHandleDr(PHV_REGS Regs) {
+    ULONG64 qual = HvVmRead(VMCS_EXIT_QUAL);
+    ULONG dr = (ULONG)(qual & 7u);
+    ULONG isRead = (ULONG)((qual >> 4) & 1u);
+    ULONG gpr = (ULONG)((qual >> 8) & 15u);
+    ULONG field;
+    switch (dr) {
+    case 0: field = VMCS_GUEST_DR0; break;
+    case 1: field = VMCS_GUEST_DR1; break;
+    case 2: field = VMCS_GUEST_DR2; break;
+    case 3: field = VMCS_GUEST_DR3; break;
+    case 6: field = VMCS_GUEST_DR6; break;
+    case 7: field = VMCS_GUEST_DR7; break;
+    default: return; /* DR4/DR5 unusable: 0 */
+    }
+    if (isRead) *HvRegPtr(Regs, gpr) = HvVmRead(field);
+    else HvVmWrite(field, *HvRegPtr(Regs, gpr));
 }
 
 /* MSR bitmap handler: FEATURE_CONTROL and the VMX MSRs (0x480-0x48B) exit.
@@ -1247,6 +1337,7 @@ static VOID HvHandleMsr(PHV_REGS Regs, int isWrite) {
         ULONG64 v = HvReadMsr(msr);
         if (msr == MSR_IA32_FEATURE_CONTROL) v &= ~0x4ULL; /* VMX enable off */
         else if (msr >= 0x480u && msr <= 0x48Bu) v = 0;
+        else if (msr == 0x800u) v = (v & 0x00FFFFFFULL) | ((ULONG64)HvSpoofApicId(HvLapicId()) << 24);
         Regs->Rax = v & 0xFFFFFFFFULL;
         Regs->Rdx = (v >> 32) & 0xFFFFFFFFULL;
     }
@@ -2336,6 +2427,7 @@ static int HvHandleEptViolation(VOID) {
         for (i = 0; i < (isZx || isSx ? srcSize : size); i++) v |= (ULONG64)M[i] << (8 * i);
         if (Win->IsAhci && off == 0u && !isStore) v &= 0x7FFFFFFFULL; /* CAP bit31 (64-bit ABAR) off */
         if (Win->IsTpm && off == 0x0Cu) v = (v & 0xFFFF0000ULL) | 0xFFFFULL; /* vendor masked */
+        if (Win->IsApic && off == 0x10u && !isStore) v = (v & 0x00FFFFFFULL) | ((ULONG64)HvSpoofApicId(HvLapicId()) << 24);
         if (Win->IsNvme && off >= 0x500u && off < 0x514u && !isStore) { /* spoofed serial */
             ULONG k; v = 0;
             for (k = 0; k < size; k++) {
@@ -2398,12 +2490,37 @@ ULONG SpoofHvExitHandlerC(PHV_REGS Regs) {
         HvHandleMsr(Regs, 0);
     } else if (reason == EXIT_MSR_WRITE) {
         HvHandleMsr(Regs, 1);
-    } else if (reason == EXIT_VMXON || reason == EXIT_VMXOFF) {
-        /* Guest VMXON/VMXOFF fails: CF=1, no state change. */
-        HvVmWrite(VMCS_GUEST_RFLAGS, HvVmRead(VMCS_GUEST_RFLAGS) | 1u);
-    } else if (reason == EXIT_VMCALL || (reason >= 18u && reason <= 27u)) {
-        ULONG64 rf = HvVmRead(VMCS_GUEST_RFLAGS) | 1u;
+    } else if (reason == EXIT_HLT) {
+        __asm__ volatile("hlt" ::: "memory");
+    } else if (reason == EXIT_RDPMC) {
+        ULONG lo = 0, hi = 0;
+        __asm__ volatile("rdpmc" : "=a"(lo), "=d"(hi) : "c"((ULONG)Regs->Rcx));
+        Regs->Rax = lo; Regs->Rdx = hi;
+    } else if (reason == EXIT_MWAIT || reason == EXIT_MONITOR) {
+        /* No monitor set: MWAIT/MONITOR return immediately. */
+    } else if (reason == EXIT_PAUSE) {
+        __asm__ volatile("pause" ::: "memory");
+    } else if (reason == EXIT_DR_ACCESS) {
+        HvHandleDr(Regs);
+    } else if (reason == EXIT_WBINVD) {
+        __asm__ volatile("wbinvd" : : : "memory");
+    } else if (reason == EXIT_RDRAND || reason == EXIT_RDSEED) {
+        ULONG lo = 0; ULONG64 rf;
+        if (reason == EXIT_RDRAND) __asm__ volatile("rdrand %0" : "=r"(lo) : : "cc");
+        else __asm__ volatile("rdseed %0" : "=r"(lo) : : "cc");
+        Regs->Rax = lo;
+        rf = HvVmRead(VMCS_GUEST_RFLAGS) | 1u; /* CF=1: loaded */
         HvVmWrite(VMCS_GUEST_RFLAGS, rf);
+    } else if (reason == EXIT_EPT_MISCONFIG) {
+        HvEptDegrade();
+        return 0; /* re-execute natively */
+    } else if (reason == EXIT_INVEPT || reason == EXIT_INVPCID) {
+        /* Flushes are a no-op for the guest: advance RIP only. */
+    } else if (reason == EXIT_VMXON || reason == EXIT_VMXOFF ||
+               reason == EXIT_VMCALL || (reason >= 18u && reason <= 27u) ||
+               reason == EXIT_VMFUNC || reason == EXIT_ENCLS) {
+        /* Guest VMX/VMCALL/ENCLS fails: CF=1, no state change. */
+        HvVmWrite(VMCS_GUEST_RFLAGS, HvVmRead(VMCS_GUEST_RFLAGS) | 1u);
     } else if (reason == EXIT_RDTSC || reason == EXIT_RDTSCP) {
         /* Timing tell: every exit costs ~1000+ cycles; add deterministic
          * jitter (200-2000 cycles) so repeated rdtsc reads look noisy, not
@@ -2414,6 +2531,7 @@ ULONG SpoofHvExitHandlerC(PHV_REGS Regs) {
         t += 200u + (((seq++ * 2654435761u) >> 8) % 1800u);
         Regs->Rax = t & 0xFFFFFFFFULL;
         Regs->Rdx = (t >> 32) & 0xFFFFFFFFULL;
+        if (reason == EXIT_RDTSCP) Regs->Rcx = (ULONG)Regs->Rcx; /* TSC_AUX unchanged */
     } else if (reason == EXIT_EPT_VIOLATION) {
         if (!HvHandleEptViolation()) return 0; /* degraded: re-execute natively */
     }
@@ -2639,16 +2757,24 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     /* MSR + CR-access exits hide FEATURE_CONTROL/VMX MSRs and CR4.VMXE
      * from guest reads (see HvHandleMsr/HvHandleCrAccess). */
     procDesired = CPU_BASED_USE_IO_BITMAPS | CPU_BASED_USE_MSR_BITMAPS |
-                  CPU_BASED_CR_ACCESS | CPU_BASED_RDTSC_EXIT | CPU_BASED_ACTIVATE_2ND;
+                  CPU_BASED_CR_ACCESS | CPU_BASED_RDTSC_EXIT | CPU_BASED_RDPMC_EXITING |
+                  CPU_BASED_HLT_EXITING | CPU_BASED_MWAIT_EXITING |
+                  CPU_BASED_MONITOR_EXITING | CPU_BASED_MOV_DR_EXITING |
+                  CPU_BASED_CR8_LOAD_EXITING | CPU_BASED_CR8_STORE_EXITING |
+                  CPU_BASED_ACTIVATE_2ND;
     {
         ULONG m;
         for (m = 0x480u; m <= 0x48Bu; m++) { HvSetMsrBit(Slot->Msr, m, 1); HvSetMsrBit(Slot->Msr, m, 0); }
+        for (m = 0x800u; m <= 0x8FFu; m++) { HvSetMsrBit(Slot->Msr, m, 1); HvSetMsrBit(Slot->Msr, m, 0); }
         HvSetMsrBit(Slot->Msr, MSR_IA32_FEATURE_CONTROL, 1);
         HvSetMsrBit(Slot->Msr, MSR_IA32_FEATURE_CONTROL, 0);
     }
     if ((procCap >> 32) & CPU_BASED_ACTIVATE_2ND) {
         secCap = HvReadMsr(MSR_IA32_VMX_PROCBASED2);
-        secDesired = SECONDARY_ENABLE_RDTSCP | SECONDARY_ENABLE_INVPCID | SECONDARY_ENABLE_XSAVES;
+        secDesired = SECONDARY_ENABLE_RDTSCP | SECONDARY_ENABLE_INVPCID | SECONDARY_ENABLE_XSAVES |
+                     SECONDARY_WBINVD_EXITING | SECONDARY_PAUSE_LOOP_EXITING |
+                     SECONDARY_RDRAND_EXITING | SECONDARY_RDSEED_EXITING |
+                     SECONDARY_VIRTUALIZE_X2APIC;
         if (g_HvEptPhys) { procDesired |= CPU_BASED_ENABLE_EPT; secDesired |= SECONDARY_EPT_VIOLATION; }
         secDesired = HvAdjustControls(secCap, secDesired);
     } else {
@@ -2750,7 +2876,13 @@ static NTSTATUS HvSetupCpu(ULONG SlotIndex) {
     HvVmWrite(VMCS_GUEST_GDTR_LIMIT, gdtr.Limit);
     HvVmWrite(VMCS_GUEST_IDTR_BASE, idtr.Base);
     HvVmWrite(VMCS_GUEST_IDTR_LIMIT, idtr.Limit);
+    HvVmWrite(VMCS_GUEST_DR0, HvReadDr(0));
+    HvVmWrite(VMCS_GUEST_DR1, HvReadDr(1));
+    HvVmWrite(VMCS_GUEST_DR2, HvReadDr(2));
+    HvVmWrite(VMCS_GUEST_DR3, HvReadDr(3));
+    HvVmWrite(VMCS_GUEST_DR6, HvReadDr(6));
     HvVmWrite(VMCS_GUEST_DR7, dr7);
+    HvVmWrite(VMCS_GUEST_CR8, HvReadCr8());
     HvVmWrite(VMCS_GUEST_DEBUGCTL, debugCtl);
     HvVmWrite(VMCS_GUEST_CR0, cr0);
     HvVmWrite(VMCS_GUEST_CR3, cr3);
