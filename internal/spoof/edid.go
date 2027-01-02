@@ -191,6 +191,35 @@ func planEDIDSpoof(inputs []EDIDInput, displays []model.Display) []EDIDRecord {
 // and their 0xFF/0xFC descriptor strings are patched the same way, with
 // per-block checksums fixed. Returns the patched copy and whether anything
 // actually changed.
+// spoofDTD perturbs a detailed timing descriptor's sub-quantum fields:
+// pixel clock and blanking are nudged by a hash-derived delta in [-2,2]
+// quanta, border/backlight bytes are hash-filled. HActive/VActive
+// (the resolution) are preserved so the display still works.
+func spoofDTD(d []byte, seed uint32) {
+	if len(d) != edidDescriptorLn || (d[0] == 0 && d[1] == 0) {
+		return // text descriptor or empty slot
+	}
+	delta := int(seed%5) - 2
+	clk := int(d[0])<<8 | int(d[1])
+	if clk+delta > 0 && clk+delta < 65535 {
+		d[0] = byte((clk + delta) >> 8)
+		d[1] = byte(clk + delta)
+	}
+	hb := int(d[4])<<8 | int(d[5])
+	if hb+delta > 0 && hb+delta < 65535 {
+		d[4] = byte((hb + delta) >> 8)
+		d[5] = byte(hb + delta)
+	}
+	vb := int(d[8])<<8 | int(d[9])
+	if vb+delta > 0 && vb+delta < 65535 {
+		d[8] = byte((vb + delta) >> 8)
+		d[9] = byte(vb + delta)
+	}
+	d[12] = byte(seed >> 8)
+	d[13] = byte(seed >> 16)
+	d[16] = byte(seed >> 24)
+}
+
 func patchEDID(src []byte, d model.Display) ([]byte, bool) {
 	if len(src) < edidBaseLen || !validEDIDHeader(src) {
 		return nil, false
@@ -233,6 +262,9 @@ func patchEDID(src []byte, d model.Display) ([]byte, bool) {
 		binary.LittleEndian.PutUint32(out[edidSerialOff:edidSerialOff+4], serial)
 		changed = true
 	}
+	for off := 54; off+edidDescriptorLn <= edidBaseLen; off += edidDescriptorLn {
+		spoofDTD(out[off:off+edidDescriptorLn], edidDeterministicHash("edid-dtd:"+source+":"+string(rune(off))))
+	}
 	if patchEDIDDescriptorText(out, 0xFF, sanitizeStorageStr(source, 13)) {
 		changed = true
 	}
@@ -260,6 +292,8 @@ func patchEDID(src []byte, d model.Display) ([]byte, bool) {
 			}
 			d := ext[off : off+edidDescriptorLn]
 			if d[0] != 0 || d[1] != 0 {
+				spoofDTD(d, edidDeterministicHash("edid-dtd-ext:"+source+":"+string(rune(blk+off))))
+				extChanged = true
 				continue
 			}
 			var text string

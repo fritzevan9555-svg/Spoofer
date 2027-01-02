@@ -408,16 +408,38 @@ func buildEKCertDER(ekUnique []byte, seed uint64) []byte {
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}
-	// Embed the EK unique in the subject CN extension via ExtraNames? Keep
-	// deterministic: fold ekUnique into the serial's low bytes.
-	if len(ekUnique) >= 8 {
-		serial.SetBytes(ekUnique[:8])
-	}
-	der, err := x509.CreateCertificate(crand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	// Chain: fresh intermediate CA issues the EK leaf; NV blob holds
+	// leaf||intermediate so verifiers can walk the chain. Still self-signed
+	// (no OEM key), but issuer != subject.
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
 	if err != nil {
 		return nil
 	}
-	return der
+	caTmpl := &x509.Certificate{
+		SerialNumber:          new(big.Int).SetUint64(seed ^ 0x1A2B3C4D5E6F7788),
+		Subject:               pkix.Name{CommonName: "EK Intermediate", Organization: []string{"Spoofer"}},
+		NotBefore:             time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:              time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(crand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		return nil
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return nil
+	}
+	if len(ekUnique) >= 8 {
+		serial.SetBytes(ekUnique[:8])
+	}
+	leafDER, err := x509.CreateCertificate(crand.Reader, tmpl, caCert, &key.PublicKey, caKey)
+	if err != nil {
+		return nil
+	}
+	return append(leafDER, caDER...)
 }
 
 func (s *tpmSession) writeWithSession(sh, handle uint32, data []byte) (bool, error) {

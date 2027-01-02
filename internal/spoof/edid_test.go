@@ -166,10 +166,10 @@ func TestPatchEDIDCEADataBlocks(t *testing.T) {
 	ext := make([]byte, edidBaseLen)
 	ext[0] = 0x02 // CEA-861
 	ext[2] = 4    // DTD offset 8 (data blocks 4..7)
-	ext[4] = 0x03  // vendor-specific
+	ext[4] = 0x03 // vendor-specific
 	ext[5] = 4
 	copy(ext[6:10], []byte{0x0C, 0x0F, 0x01, 0x99}) // OUI + payload
-	ext[8] = 0x42 // DTD pixel clock (must be preserved)
+	ext[8] = 0x42                                   // DTD pixel clock (must be preserved)
 	var sum byte
 	for i := 0; i < edidChecksumOff; i++ {
 		sum += ext[i]
