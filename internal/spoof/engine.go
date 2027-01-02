@@ -546,7 +546,7 @@ func spoofEnv(r *model.Report, st *State) []Change {
 		set(prefix+"_BLUETOOTH_VERSION", a.BluetoothVersion)
 		set(prefix+"_SERIAL", a.Serial)
 	}
-	for i, u := range r.USB.Devices {
+	for i, u := range r.USB {
 		prefix := fmt.Sprintf("SPOOF_USB_%d_", i)
 		set(prefix+"NAME", u.Name)
 		set(prefix+"VENDOR_ID", u.VendorID)
@@ -559,7 +559,8 @@ func spoofEnv(r *model.Report, st *State) []Change {
 		set(prefix+"IS_HUB", fmt.Sprint(u.IsHub))
 		set(prefix+"POWER_DRAWM_A", fmt.Sprint(u.PowerDrawmA))
 	}
-	for i, p := range r.Peripherals {
+	peripherals := append(append(append([]model.Peripheral{}, r.Peripherals.Keyboards...), r.Peripherals.Mice...), r.Peripherals.Other...)
+	for i, p := range peripherals {
 		prefix := fmt.Sprintf("SPOOF_PERIPHERAL_%d_", i)
 		set(prefix+"NAME", p.Name)
 		set(prefix+"MANUFACTURER", p.Manufacturer)
