@@ -570,6 +570,30 @@ func spoofEnv(r *model.Report, st *State) []Change {
 		set(prefix+"WIRELESS", fmt.Sprint(p.Wireless))
 		set(prefix+"BATTERY_LEVEL", fmt.Sprint(p.BatteryLevel))
 	}
+	for i, w := range r.Webcams {
+		prefix := fmt.Sprintf("SPOOF_WEBCAM_%d_", i)
+		set(prefix+"NAME", w.Name)
+		set(prefix+"MANUFACTURER", w.Manufacturer)
+		set(prefix+"RESOLUTION", w.Resolution)
+		set(prefix+"MAX_FPS", fmt.Sprint(w.MaxFPS))
+		set(prefix+"MICROPHONE", fmt.Sprint(w.Microphone))
+		set(prefix+"IR", fmt.Sprint(w.IR))
+		set(prefix+"DRIVER_VERSION", w.DriverVersion)
+		set(prefix+"SERIAL", w.Serial)
+	}
+	for i, d := range r.Displays {
+		prefix := fmt.Sprintf("SPOOF_DISPLAY_%d_", i)
+		set(prefix+"NAME", d.Name)
+		set(prefix+"MANUFACTURER", d.Manufacturer)
+		set(prefix+"PRODUCT_CODE", d.ProductCode)
+		set(prefix+"SERIAL", d.Serial)
+		set(prefix+"RESOLUTION", d.Resolution)
+		set(prefix+"REFRESH_HZ", fmt.Sprint(d.RefreshHz))
+		set(prefix+"DIAGONAL_INCHES", fmt.Sprint(d.DiagonalInches))
+		set(prefix+"PANEL_TYPE", d.PanelType)
+		set(prefix+"CONNECTED_TO", d.ConnectedTo)
+		set(prefix+"HDR", fmt.Sprint(d.HDR))
+	}
 	return changes
 }
 
