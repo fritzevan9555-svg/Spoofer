@@ -161,6 +161,37 @@ func TestPatchEDIDExtensionBlock(t *testing.T) {
 	}
 }
 
+func TestPatchEDIDCEADataBlocks(t *testing.T) {
+	src := testEDID("DEL", 1, 2, "OLD", "MON")
+	ext := make([]byte, edidBaseLen)
+	ext[0] = 0x02 // CEA-861
+	ext[2] = 4    // DTD offset 8 (data blocks 4..7)
+	ext[4] = 0x03  // vendor-specific
+	ext[5] = 4
+	copy(ext[6:10], []byte{0x0C, 0x0F, 0x01, 0x99}) // OUI + payload
+	ext[8] = 0x42 // DTD pixel clock (must be preserved)
+	var sum byte
+	for i := 0; i < edidChecksumOff; i++ {
+		sum += ext[i]
+	}
+	ext[edidChecksumOff] = byte(0 - sum)
+	full := append(append([]byte(nil), src...), ext...)
+	out, changed := patchEDID(full, model.Display{Name: "N", Manufacturer: "SAM", Serial: "NEWSER123"})
+	if !changed || len(out) != 256 {
+		t.Fatalf("changed=%v len=%d", changed, len(out))
+	}
+	got := out[128:]
+	if got[8] != 0x42 {
+		t.Errorf("DTD byte clobbered: %q", got[8])
+	}
+	if got[6] == 0x0C && got[7] == 0x0F {
+		t.Error("CEA vendor OUI not rewritten")
+	}
+	if !edidChecksumValid(got) {
+		t.Error("CEA checksum invalid after patch")
+	}
+}
+
 func TestEDIDManufacturerPNPIDs(t *testing.T) {
 	cases := map[string]string{
 		"ASUS":    "AUS",

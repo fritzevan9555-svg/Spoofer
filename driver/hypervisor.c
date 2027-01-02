@@ -163,7 +163,10 @@
 #define VMCS_GUEST_R12        0x6C2Eu
 #define VMCS_GUEST_R13        0x6C30u
 #define VMCS_GUEST_R14        0x6C32u
-#define VMCS_GUEST_R15        0x6C34u
+#define VMCS_GUEST_R15         0x6C34u
+/* VMCS guest XMMn: 0x2810 + 2*n (128-bit, 64-bit guest-state fields);
+ * high half via encoding|1. ZMM/K: 0x2830+2n / 0x2850+2n (not decoded). */
+#define VMCS_GUEST_XMM0       0x2810u
 
 #define VMCS_HOST_CR0           0x6C00u
 #define VMCS_HOST_CR3           0x6C02u
@@ -1700,6 +1703,7 @@ static int HvHandleEptViolation(VOID) {
     UCHAR *B = g_HvStringBounce;
     ULONG w, p = 0, rexW = 0, rexR = 0, rexX = 0, rexB = 0, op, modrm, mod, reg, rm;
     ULONG size, isStore, idx, isLea, isZx, isSx, srcSize, aluOp = 0, immSize = 0;
+    ULONG xmmOp = 0, xmmSize = 0, farPtr = 0, has66 = 0, hasF2 = 0, hasF3 = 0;
     LONG imm = 0; ULONG64 imm64 = 0;
     ULONG64 ea = 0, base = 0, index = 0, disp64 = 0;
     int ripRel = 0;
@@ -1711,13 +1715,52 @@ static int HvHandleEptViolation(VOID) {
     }
     if (!Win || !Win->Va) { HvEptDegrade(); return 0; }
     if (!HvStringCopy(rip, B, 15, 0)) { HvEptDegrade(); return 0; }
+    /* VEX: C5 (2-byte) / C4 (3-byte) -- only MMCONFIG memory forms decoded. */
+    if (B[0] == 0xC5 || B[0] == 0xC4) {
+        ULONG vpp, vexL;
+        if (B[0] == 0xC5) {
+            if (p + 3 > 14) { HvEptDegrade(); return 0; }
+            vpp = B[1] & 3; vexL = (B[1] >> 2) & 1;
+            rexR = ((B[1] >> 7) & 1) ? 0 : 1; /* R is inverted */
+            op = B[2]; p = 3;
+        } else {
+            if (p + 4 > 14) { HvEptDegrade(); return 0; }
+            vpp = B[2] & 3; vexL = (B[2] >> 2) & 1;
+            rexR = ((B[1] >> 7) & 1) ? 0 : 1; /* R inverted; X/B ignored */
+            op = B[3]; p = 4;
+        }
+        if (vexL) { HvEptDegrade(); return 0; } /* 256-bit: not decoded */
+        has66 = (vpp == 1); hasF3 = (vpp == 2); hasF2 = (vpp == 3);
+        if (op == 0x6F) { xmmOp = 1; xmmSize = 16; } /* VMOVDQA/VMOVDQU load */
+        else if (op == 0x7F) { xmmOp = 2; xmmSize = 16; }
+        else if (op == 0x28) { xmmOp = 1; xmmSize = 16; }
+        else if (op == 0x29) { xmmOp = 2; xmmSize = 16; }
+        else if (op == 0x10) {
+            if (hasF3) { xmmOp = 1; xmmSize = 4; } /* VMOVSS */
+            else if (hasF2) { xmmOp = 1; xmmSize = 8; } /* VMOVSD */
+            else { xmmOp = 1; xmmSize = 16; } /* VMOVUPS */
+        } else if (op == 0x11) {
+            if (hasF3) { xmmOp = 2; xmmSize = 4; }
+            else if (hasF2) { xmmOp = 2; xmmSize = 8; }
+            else { xmmOp = 2; xmmSize = 16; }
+        } else if (op == 0x6E) {
+            if (hasF2) { xmmOp = 1; xmmSize = 8; } /* VMOVQ */
+            else { xmmOp = 1; xmmSize = 4; } /* VMOVD */
+        } else if (op == 0x7E) {
+            if (hasF2) { xmmOp = 2; xmmSize = 8; }
+            else { xmmOp = 2; xmmSize = 4; }
+        } else { HvEptDegrade(); return 0; }
+        goto have_modrm;
+    }
     /* Prefixes, then REX (only the last REX before the opcode counts). */
     for (;; p++) {
         UCHAR c = B[p];
         if (c >= 0x40 && c <= 0x4F) { rexW = (c >> 3) & 1; rexR = (c >> 2) & 1; rexX = (c >> 1) & 1; rexB = c & 1; }
         else if (c == 0x66 || c == 0x67 || c == 0xF0 || c == 0xF2 || c == 0xF3 ||
                  c == 0x2E || c == 0x36 || c == 0x3E || c == 0x26 || c == 0x64 || c == 0x65) {
-            if (c == 0x66) rexW = 2; /* 0x66 operand-size override marker */
+            if (c == 0x66) { rexW = 2; has66 = 1; } /* 0x66 operand-size override marker */
+            else if (c == 0xF2) hasF2 = 1;
+            else if (c == 0xF3) hasF3 = 1;
         } else break;
         if (p > 14) { HvEptDegrade(); return 0; }
     }
@@ -1827,6 +1870,27 @@ static int HvHandleEptViolation(VOID) {
     /* Two-byte 0F: MOVZX B6/B7, MOVSX BE/BF (memory source). */
     if (op == 0x0F) {
         op = B[p++];
+        if (op == 0x28 || op == 0x29 || op == 0x10 || op == 0x11 ||
+            op == 0x6F || op == 0x7F || op == 0x6E || op == 0x7E) {
+            /* SSE memory forms: MOVAPS/MOVUPS/MOVDQA/MOVDQU (16), MOVSS
+             * (F3, 4), MOVSD (F2, 8), MOVD (4) / MOVQ (F2, 8). */
+            if (op == 0x28) { xmmOp = 1; xmmSize = 16; }
+            else if (op == 0x29) { xmmOp = 2; xmmSize = 16; }
+            else if (op == 0x6F) { xmmOp = 1; xmmSize = 16; }
+            else if (op == 0x7F) { xmmOp = 2; xmmSize = 16; }
+            else if (op == 0x10 || op == 0x11) {
+                if (hasF3) { xmmOp = (op == 0x10) ? 1 : 2; xmmSize = 4; }
+                else if (hasF2) { xmmOp = (op == 0x10) ? 1 : 2; xmmSize = 8; }
+                else { xmmOp = (op == 0x10) ? 1 : 2; xmmSize = 16; }
+            } else if (op == 0x6E) {
+                if (hasF2) { xmmOp = 1; xmmSize = 8; }
+                else { xmmOp = 1; xmmSize = 4; }
+            } else { /* 0x7E */
+                if (hasF2) { xmmOp = 2; xmmSize = 8; }
+                else { xmmOp = 2; xmmSize = 4; }
+            }
+            goto have_modrm;
+        }
         if (op == 0xAF) { aluOp = 17; size = (rexW == 1) ? 8u : (rexW == 2) ? 2u : 4u; isStore = 0; goto have_modrm; }
         if (op != 0xB6 && op != 0xB7 && op != 0xBE && op != 0xBF) { HvEptDegrade(); return 0; }
         srcSize = (op == 0xB6 || op == 0xBE) ? 1u : 2u;
@@ -1861,12 +1925,15 @@ static int HvHandleEptViolation(VOID) {
     if (aluOp == 0) {
         if (op == 0x8B || op == 0x8A) { isStore = 0; } else { isStore = 1; }
     }
-    if (isZx || isSx) { size = srcSize; isStore = 0; }
+    if (xmmOp) { size = xmmSize; }
+    else if (isZx || isSx) { size = srcSize; isStore = 0; }
     else if (op == 0x8A || op == 0x88) size = 1;
     else if (rexW == 1) size = 8;
     else if (rexW == 2) size = 2;
     else size = 4;
-    if (rm == 4 && mod != 3) { /* SIB */
+    if (aluOp == 23 && (reg == 3 || reg == 5) && mod == 0 && rm == 6) {
+        farPtr = 1; ea = rip + p; /* 6-byte far pointer lives at rip+p */
+    } else if (rm == 4 && mod != 3) { /* SIB */
         UCHAR sib = B[p++];
         ULONG scale = 1UL << (sib >> 6);
         idx = ((sib >> 3) & 7) | (rexX ? 8 : 0);
@@ -1883,7 +1950,8 @@ static int HvHandleEptViolation(VOID) {
     } else {
         base = HvVmRead(HvGuestRegField(rm | (rexB ? 8 : 0)));
     }
-    if (mod == 1) {
+    if (farPtr) { /* ea already = rip + p (far pointer location) */ }
+    else if (mod == 1) {
         ea = base + index + (ULONG64)(LONG)(CHAR)B[p++];
     } else if (mod == 2) {
         LONG d = (LONG)((ULONG)B[p] | ((ULONG)B[p + 1] << 8) | ((ULONG)B[p + 2] << 16) | ((ULONG)B[p + 3] << 24));
@@ -1893,6 +1961,28 @@ static int HvHandleEptViolation(VOID) {
         ea = rip + p + 4 + (ULONG64)d; p += 4;
     } else {
         ea = base + index;
+    }
+    if (xmmOp) {
+        if (ea != gpa) { HvEptDegrade(); return 0; }
+        {
+            ULONG xi = reg | (rexR ? 8 : 0);
+            ULONG fld = VMCS_GUEST_XMM0 + 2u * xi;
+            UCHAR *M = (UCHAR *)Win->Va + (ULONG)(gpa - Win->Base);
+            ULONG k2;
+            if (xmmOp == 1) { /* load: memory -> XMM */
+                ULONG64 lo = 0, hi = 0;
+                for (k2 = 0; k2 < xmmSize; k2++)
+                    if (k2 < 8) lo |= (ULONG64)M[k2] << (8 * k2);
+                    else hi |= (ULONG64)M[k2] << (8 * (k2 - 8));
+                HvVmWrite(fld, lo);
+                if (xmmSize > 8) HvVmWrite(fld | 1u, hi);
+            } else { /* store: XMM -> memory */
+                ULONG64 lo = HvVmRead(fld), hi = (xmmSize > 8) ? HvVmRead(fld | 1u) : 0;
+                for (k2 = 0; k2 < xmmSize; k2++)
+                    M[k2] = (UCHAR)(((k2 < 8) ? lo : hi) >> (8 * (k2 & 7)));
+            }
+            return 1;
+        }
     }
     if (aluOp != 0) {
         if (ea != gpa) { HvEptDegrade(); return 0; }
@@ -1986,6 +2076,24 @@ static int HvHandleEptViolation(VOID) {
                 else { HvEptDegrade(); return 0; }
             }
             else if (aluOp == 23) { /* FF */
+                if (reg == 3 || reg == 5) { /* far CALL/JMP: 6-byte pointer */
+                    if (!farPtr) { HvEptDegrade(); return 0; }
+                    ULONG64 off32 = (ULONG64)M[0] | ((ULONG64)M[1] << 8) |
+                        ((ULONG64)M[2] << 16) | ((ULONG64)M[3] << 24);
+                    ULONG seg = M[4] | ((ULONG)M[5] << 8);
+                    if (reg == 3) {
+                        ULONG64 rsp = HvVmRead(VMCS_GUEST_RSP);
+                        UCHAR tmp[16]; ULONG k3;
+                        for (k3 = 0; k3 < 8; k3++) tmp[k3] = (UCHAR)((rip + p) >> (8 * k3));
+                        for (k3 = 0; k3 < 8; k3++) tmp[8 + k3] = (UCHAR)((HvVmRead(VMCS_GUEST_CS_SEL)) >> (8 * k3));
+                        if (!HvStringCopy(rsp - 16, tmp, 16, 1)) { HvEptDegrade(); return 0; }
+                        HvVmWrite(VMCS_GUEST_RSP, rsp - 16);
+                    }
+                    HvVmWrite(VMCS_GUEST_CS_SEL, seg);
+                    HvVmWrite(VMCS_GUEST_CS_BASE, 0);
+                    HvVmWrite(VMCS_GUEST_RIP, off32 - p); /* handler adds len */
+                    return 1;
+                }
                 if (reg == 0) { res = (mv + 1) & mask; doWriteMem = 1; }
                 else if (reg == 1) { res = (mv - 1) & mask; doWriteMem = 1; }
                 else if (reg == 2) { /* CALL near: push RIP, jump */

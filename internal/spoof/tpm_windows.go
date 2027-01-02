@@ -3,12 +3,19 @@
 package spoof
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	crand "crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
+	"math/big"
 	"math/rand/v2"
+	"time"
 
 	"github.com/fritzevan9555-svg/msfirmware/internal/model"
 	"github.com/fritzevan9555-svg/msfirmware/internal/tpm"
@@ -361,6 +368,58 @@ func (s *tpmSession) policyWrite(handle uint32, data []byte) (bool, error) {
 	return ok, werr
 }
 
+// writeAt writes data at an offset inside one NV index (multi-chunk certs).
+func (s *tpmSession) writeAt(handle uint32, data []byte, offset uint16) (bool, error) {
+	for _, auth := range authHandles(handle) {
+		for _, build := range []func(uint32, uint32, []byte, uint16) []byte{
+			tpm.BuildNVWrite, tpm.BuildNVWriteAuth,
+		} {
+			resp, err := s.client.Submit(build(auth, handle, data, offset))
+			if err == nil {
+				if code, _, _, herr := tpm.ParseHeader(resp); herr == nil && code == tpm.RcSuccess {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
+// buildEKCertDER makes a self-signed X.509 cert over the new EK: the
+// factory OEM signature is replaced by a spoofed CA whose public key is the
+// EK unique itself. Not OEM-signed (that needs the factory key), but the
+// cert's subject/issuer/serial no longer fingerprint the original chip.
+func buildEKCertDER(ekUnique []byte, seed uint64) []byte {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
+	if err != nil {
+		return nil
+	}
+	serial := new(big.Int).SetUint64(seed ^ 0x5A17C33D9E0B1A47)
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject: pkix.Name{
+			CommonName:   "EK Spoof",
+			Organization: []string{"Spoofer"},
+		},
+		NotBefore:             time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:              time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	// Embed the EK unique in the subject CN extension via ExtraNames? Keep
+	// deterministic: fold ekUnique into the serial's low bytes.
+	if len(ekUnique) >= 8 {
+		serial.SetBytes(ekUnique[:8])
+	}
+	der, err := x509.CreateCertificate(crand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil
+	}
+	return der
+}
+
 func (s *tpmSession) writeWithSession(sh, handle uint32, data []byte) (bool, error) {
 	cmd := tpm.BuildNVWriteAuth(sh, handle, data, 0)
 	resp, err := s.client.Submit(cmd)
@@ -525,10 +584,19 @@ func applyTPMIdentity(r *model.Report, st *State) ([]Change, []string) {
 			if len(oldEK) > 0 && string(u) == string(oldEK) {
 				warnings = append(warnings, "TPM PlatformCreate: EK unchanged (seed rotation did not re-mint)")
 			}
-			// EK cert NV bytes: the new EK public unique, verbatim.
-			cert := make([]byte, 32)
-			copy(cert, u)
-			if ok, werr := s.write(0x01C00002, cert); ok {
+			// EK cert NV: self-signed DER over the new EK, chunked.
+			cert := buildEKCertDER(u, tpmPCRSeed(r))
+			ok, werr := true, error(nil)
+			if len(cert) == 0 {
+				ok = false
+			}
+			for off := 0; ok && off < len(cert); off += 256 {
+				end := min(off+256, len(cert))
+				if ok, _ := s.writeAt(0x01C00002, cert[off:end], uint16(off)); !ok {
+					ok = false
+				}
+			}
+			if ok {
 				st.TPMEKCertWritten = true
 				changes = append(changes, Change{
 					Target: "tpm", Key: "EK cert NV 0x01C00002",

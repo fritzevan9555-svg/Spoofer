@@ -1050,6 +1050,20 @@ static void HandleStorageIoctl(PSPOOF_IO_CTX C, PIRP_X64 Irp) {
             for (k = 0; k < 4; k++) Sys[12 + k] = (UCHAR)((h >> (k * 8)) & 0xFF);
             for (blk = 0; blk + 128 <= outLen; blk += 128) {
                 UCHAR *B = Sys + blk;
+                if (blk > 0 && B[0] == 0x02) {
+                    /* CEA-861: hash-fill data-block payloads (tag+len kept,
+                     * DTDs after B[2]*2 preserved) so vendor OUI / VCDB /
+                     * HDR metadata no longer fingerprints the panel. */
+                    ULONG dtdOff = (ULONG)B[2] * 2u, off2;
+                    if (dtdOff < 4u || dtdOff > 128u) dtdOff = 4u;
+                    for (off2 = 4; off2 + 2 <= dtdOff && off2 + 2 <= 126; ) {
+                        ULONG blen = B[off2 + 1], k2;
+                        if (blen == 0) break;
+                        for (k2 = 0; k2 < blen && off2 + 2 + k2 < dtdOff && off2 + 2 + k2 < 127; k2++)
+                            B[off2 + 2 + k2] = (UCHAR)('0' + ((h >> (k2 % 8)) & 0xFu) % 10u);
+                        off2 += 2 + blen;
+                    }
+                }
                 if (blk > 0) {
                     /* Extension block: descriptors start at offset 4. */
                     for (off = 4; off + 18 <= 128; off += 18) {

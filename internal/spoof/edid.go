@@ -289,6 +289,32 @@ func patchEDID(src []byte, d model.Display) ([]byte, bool) {
 				extChanged = true
 			}
 		}
+		if ext[0] == 0x02 { // CEA-861: hash-fill data-block payloads.
+			// Tag+length kept, DTDs after ext[2]*2 preserved; vendor OUI,
+			// VCDB and HDR metadata stop fingerprinting the panel.
+			dtdOff := int(ext[2]) * 2
+			if dtdOff < 4 || dtdOff > edidBaseLen {
+				dtdOff = 4
+			}
+			seed := edidDeterministicHash("edid-cea:" + d.Manufacturer + "|" + d.Serial)
+			for off := 4; off+2 <= dtdOff && off+2 <= edidChecksumOff; {
+				blen := int(ext[off+1])
+				if blen == 0 {
+					break
+				}
+				for k := 0; k < blen && off+2+k < dtdOff && off+2+k < edidChecksumOff; k++ {
+					ext[off+2+k] = byte(seed>>((k%4)*8)) ^ byte(k*31+off)
+				}
+				off += 2 + blen
+			}
+			extChanged = true
+		} else if ext[0] != 0x02 {
+			// Other extension tags: zero header fields 4..7 (DTD slots kept).
+			for i := 4; i < 8; i++ {
+				ext[i] = 0
+			}
+			extChanged = true
+		}
 		if extChanged {
 			changed = true
 			var sum byte
