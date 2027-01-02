@@ -20,7 +20,7 @@ const enumRoot = `HKLM\SYSTEM\CurrentControlSet\Enum`
 // values are generic driver descriptions ("HID Keyboard Device") rather than
 // hardware identity. PCI is included for the GPU entry (FriendlyName matches
 // the real adapter name); its hardware-ID keys themselves are left alone.
-var enumEnumerators = []string{"USB", "USBSTOR", "SCSI", "PCI", "HID"}
+var enumEnumerators = []string{"USB", "USBSTOR", "SCSI", "PCI", "HID", "DISPLAY"}
 
 // EnumInstanceInput is one device-instance key enumerated from the Enum tree.
 type EnumInstanceInput struct {
@@ -126,6 +126,8 @@ func planEnumSpoof(instances []EnumInstanceInput, real, spoofed *model.Report) [
 					MatchingDeviceID: md,
 				})
 			}
+		case "DISPLAY":
+			want = displaySpoofedName(in.ID, real, spoofed)
 		case "PCI":
 			want = gpuSpoofedName(in.FriendlyName, real, spoofed)
 			if hw := pciHardwareIDRewrite(in, real, spoofed); hw != "" {
@@ -444,6 +446,41 @@ func diskHardwareIDRewrite(in EnumInstanceInput, real, spoofed *model.Report) st
 		return ""
 	}
 	return strings.Join(lines, "\n")
+}
+
+// displaySpoofedName joins a DISPLAY instance ID ("DISPLAY\<MFR####>") to
+// the spoofed display at the same verified position: the real report's
+// display whose EDID code matches the instance ID. Counts must match, else
+// positions are meaningless.
+func displaySpoofedName(id string, real, spoofed *model.Report) string {
+	if real == nil || spoofed == nil {
+		return ""
+	}
+	code := strings.ToUpper(strings.TrimSpace(id))
+	if i := strings.LastIndexByte(code, '\\'); i >= 0 {
+		code = code[i+1:]
+	}
+	if len(code) != monCodeLen {
+		return ""
+	}
+	if len(real.Displays) == 0 || len(real.Displays) != len(spoofed.Displays) {
+		return ""
+	}
+	match := -1
+	for i, d := range real.Displays {
+		c, err := monCode(d.Manufacturer, monProductFor(d))
+		if err != nil || !strings.EqualFold(c, code) {
+			continue
+		}
+		if match >= 0 {
+			return "" // ambiguous
+		}
+		match = i
+	}
+	if match < 0 {
+		return ""
+	}
+	return strings.TrimSpace(spoofed.Displays[match].Name)
 }
 
 // splitUSBVIDPID normalizes a report USB device's VID/PID into the bare

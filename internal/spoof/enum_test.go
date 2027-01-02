@@ -34,6 +34,26 @@ func TestPlanEnumSpoofUSBJoin(t *testing.T) {
 	}
 }
 
+func TestPlanEnumSpoofDISPLAYJoin(t *testing.T) {
+	// Compute the real code the same way the driver does, then join on it.
+	code, err := monCode("Samsung", monProductFor(model.Display{Manufacturer: "Samsung", ProductCode: "1234"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []EnumInstanceInput{{
+		Enumerator:   "DISPLAY",
+		ID:           `DISPLAY\` + code,
+		Instance:     "1&2&0&0000",
+		FriendlyName: "Samsung 24\" Curved",
+	}}
+	real := &model.Report{Displays: []model.Display{{Name: "Samsung 24\" Curved", Manufacturer: "Samsung", ProductCode: "1234"}}}
+	spoofed := &model.Report{Displays: []model.Display{{Name: "LG UltraGear 27GP850", Manufacturer: "LG Display", ProductCode: "5678"}}}
+	recs := planEnumSpoof(in, real, spoofed)
+	if len(recs) != 1 || recs[0].FriendlyName != "LG UltraGear 27GP850" {
+		t.Fatalf("recs = %+v", recs)
+	}
+}
+
 func TestPlanEnumSpoofHIDJoin(t *testing.T) {
 	in := []EnumInstanceInput{{
 		Enumerator:   "HID",
