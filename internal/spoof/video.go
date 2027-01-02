@@ -31,6 +31,7 @@ type VideoRecord struct {
 	DriverDesc    string `json:"driverDesc,omitempty"`
 	DriverVersion string `json:"driverVersion,omitempty"`
 	DriverDate    string `json:"driverDate,omitempty"`
+	ProviderName  string `json:"providerName,omitempty"`
 	VideoBIOS     string `json:"videoBios,omitempty"`
 	// Luid is the dxgkrnl adapter LUID (8-byte little-endian, hex) persisted
 	// under the instance key; read directly by fingerprinters.
@@ -78,6 +79,7 @@ func planVideoSpoof(instances []VideoInstanceInput, r *model.Report) []VideoReco
 			DriverDesc:    strings.TrimSpace(r.GPU.Name),
 			DriverVersion: strings.TrimSpace(r.GPU.DriverVersion),
 			DriverDate:    strings.TrimSpace(r.GPU.DriverDate),
+			ProviderName:  strings.TrimSpace(r.GPU.Vendor),
 			VideoBIOS:     strings.TrimSpace(r.GPU.BIOSVersion),
 			Luid:          spoofedVideoLuid(r),
 		}
@@ -104,6 +106,7 @@ func videoChanges(rec VideoRecord) []Change {
 	add("DriverDesc", rec.DriverDesc)
 	add("DriverVersion", rec.DriverVersion)
 	add("DriverDate", rec.DriverDate)
+	add("ProviderName", rec.ProviderName)
 	add("VideoBIOS", rec.VideoBIOS)
 	if rec.Luid != "" {
 		changes = append(changes, Change{Target: "registry", Key: rec.KeyPath + `\Luid`, Type: "BINARY", New: rec.Luid})
