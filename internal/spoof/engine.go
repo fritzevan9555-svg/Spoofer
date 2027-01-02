@@ -529,6 +529,17 @@ func RegistryChanges(r *model.Report) []Change {
 	}
 	// Display adapters
 	add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\DriverDesc`, "", r.GPU.Name)
+	// ProviderName / DriverVersion / DriverDate leak the real driver vendor
+	// and version even when DriverDesc is renamed.
+	if r.GPU.Vendor != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\ProviderName`, "", r.GPU.Vendor)
+	}
+	if r.GPU.DriverVersion != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\DriverVersion`, "", r.GPU.DriverVersion)
+	}
+	if r.GPU.DriverDate != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\DriverDate`, "", r.GPU.DriverDate)
+	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
 	for i, d := range r.Displays {
