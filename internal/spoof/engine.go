@@ -600,6 +600,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if d.Serial != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\SerialNumber`, "", d.Serial)
 		}
+		if d.Manufacturer != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\ProviderName`, "", d.Manufacturer)
+		}
 	}
 
 	// USB devices and HID peripherals
