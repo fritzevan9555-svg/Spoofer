@@ -34,6 +34,20 @@ func TestPlanEnumSpoofUSBJoin(t *testing.T) {
 	}
 }
 
+func TestPlanEnumSpoofHIDJoin(t *testing.T) {
+	in := []EnumInstanceInput{{
+		Enumerator:   "HID",
+		ID:           `HID\VID_046D&PID_C543&MI_01&COL03`,
+		Instance:     "7&33132638&0&0003",
+		FriendlyName: "Logitech USB Receiver",
+	}}
+	spoofed := enumUSBReport("USB Composite Device", "046D", "C543")
+	recs := planEnumSpoof(in, nil, spoofed)
+	if len(recs) != 1 || recs[0].FriendlyName != "USB Composite Device" {
+		t.Fatalf("recs = %+v", recs)
+	}
+}
+
 func TestPlanEnumSpoofUSBNoOpAndConflict(t *testing.T) {
 	in := []EnumInstanceInput{
 		// Already consistent (case-insensitive) → skipped.
