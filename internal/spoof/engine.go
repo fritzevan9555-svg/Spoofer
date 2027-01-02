@@ -604,6 +604,15 @@ func RegistryChanges(r *model.Report) []Change {
 	if r.GPU.MemoryType != "" {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\MemoryType`, "", r.GPU.MemoryType)
 	}
+	if r.GPU.MemoryMB > 0 {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\MemoryMB`, "", fmt.Sprint(r.GPU.MemoryMB))
+	}
+	if r.GPU.PCIeGen != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\PCIeGen`, "", r.GPU.PCIeGen)
+	}
+	if r.GPU.PCIeLinkWidth > 0 {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\PCIeLinkWidth`, "", fmt.Sprint(r.GPU.PCIeLinkWidth))
+	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
 	for i, d := range r.Displays {
