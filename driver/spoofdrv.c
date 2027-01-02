@@ -971,8 +971,9 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     WriteDriverEntryStatus(RegistryPath, 2, STATUS_SUCCESS);
     DbgPrintEx(78, 0, "drv: DriverUnload set -> %p DeviceObject=%p\n", (void *)DriverObject->DriverUnload, (void *)DeviceObject);
 
-    DrvExt = (PDRIVER_EXTENSION_X64)DriverObject->DriverExtension;
-    if (DrvExt) DrvExt->AddDevice = SpoofFilterAddDevice;
+    /* AddDevice intentionally NOT set: setting it makes Windows treat the
+     * driver as a PNP driver, clearing DRVO_LEGACY_DRIVER, which makes
+     * NtUnloadDriver (UnloadPnpDrivers=FALSE) return 0xC0000010. */
 
     Status = IoCreateSymbolicLink(&g_LinkName, &g_DeviceName);
     WriteDriverEntryStatus(RegistryPath, 3, Status);
