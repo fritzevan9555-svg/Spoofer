@@ -561,6 +561,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if a.FirmwareVersion != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\FirmwareVersion`, "", a.FirmwareVersion)
 		}
+		if a.WiFiStandard != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\WiFiStandard`, "", a.WiFiStandard)
+		}
 	}
 	// Bluetooth class: separate instance keys from the NDIS network class.
 	btIdx := 0
@@ -591,6 +594,9 @@ func RegistryChanges(r *model.Report) []Change {
 	}
 	if r.GPU.BIOSVersion != "" {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\BIOSVersion`, "", r.GPU.BIOSVersion)
+	}
+	if r.GPU.MemoryType != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\MemoryType`, "", r.GPU.MemoryType)
 	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
@@ -692,6 +698,9 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if d.Firmware != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\FirmwareVersion`, "", d.Firmware)
+		}
+		if d.FirmwareDate != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\FirmwareDate`, "", d.FirmwareDate)
 		}
 	}
 
