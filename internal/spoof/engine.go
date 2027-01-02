@@ -624,6 +624,12 @@ func RegistryChanges(r *model.Report) []Change {
 		if d.PanelType != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\PanelType`, "", d.PanelType)
 		}
+		if d.RefreshHz > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\RefreshHz`, "", fmt.Sprint(d.RefreshHz))
+		}
+		if d.DiagonalInches > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\DiagonalInches`, "", fmt.Sprint(d.DiagonalInches))
+		}
 	}
 
 	// USB devices and HID peripherals
@@ -665,6 +671,9 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if p.FirmwareVersion != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\FirmwareVersion`, "", p.FirmwareVersion)
+		}
+		if p.Wireless {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\Wireless`, "", "true")
 		}
 	}
 
@@ -719,6 +728,12 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if d.FirmwareDate != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\FirmwareDate`, "", d.FirmwareDate)
+		}
+		if d.MediaType != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\MediaType`, "", d.MediaType)
+		}
+		if d.Interface != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\Interface`, "", d.Interface)
 		}
 	}
 
