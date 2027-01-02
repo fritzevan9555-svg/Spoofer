@@ -6,8 +6,10 @@ Windows runtime is proven only via GitHub Actions (`driver` job).
 
 ## Released state
 
-- **v1.42.0** published (parallel agent; tag + 6 assets). v1.41.0 also out.
-  Embed-refresh commits after each tag are on `main`.
+- **v1.44.0** pending (Wave 12: ATA multi-sector + string-I/O ECX remainder,
+  CPUID leaf 0xD XCR0, TPM PIN/policy/platform-create, EDID extension blocks,
+  SCSI Enum renames, RegisterProducts GUID values; CI `53294957907` 7/7 green).
+  v1.43.0 and v1.42.0 published. Embed-refresh commits after each tag are on `main`.
 - Waves 1–9 released as v1.36.0–v1.40.0. Wave 10 core shipped in v1.41.0:
   `DriverStatusLine()` live STATUS proof, TPM class upper filter,
   phantom ntoskrnl import fixes (`InterlockedIncrement`, `MmGetSystemAddressForMdlSafe`,
