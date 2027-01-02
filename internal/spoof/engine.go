@@ -533,6 +533,18 @@ func spoofEnv(r *model.Report, st *State) []Change {
 		set(prefix+"_NAME", a.Name)
 		set(prefix+"_MAC", a.MAC)
 		set(prefix+"_TYPE", a.AdapterType)
+		set(prefix+"_MANUFACTURER", a.Manufacturer)
+		set(prefix+"_GUID", a.GUID)
+		set(prefix+"_PERMANENT_MAC", a.PermanentMAC)
+		set(prefix+"_LINK_SPEED_MBPS", fmt.Sprint(a.LinkSpeedMbps))
+		set(prefix+"_STATUS", a.Status)
+		set(prefix+"_FIRMWARE_VERSION", a.FirmwareVersion)
+		set(prefix+"_DRIVER_VERSION", a.DriverVersion)
+		set(prefix+"_WIFI_STANDARD", a.WiFiStandard)
+		set(prefix+"_FREQUENCY_BANDS", strings.Join(a.FrequencyBands, ","))
+		set(prefix+"_CHANNELS", fmt.Sprint(a.Channels))
+		set(prefix+"_BLUETOOTH_VERSION", a.BluetoothVersion)
+		set(prefix+"_SERIAL", a.Serial)
 	}
 	return changes
 }
