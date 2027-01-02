@@ -440,7 +440,7 @@ func spoofEnv(r *model.Report, st *State) []Change {
 	set("SPOOF_GPU_SUBSYS_VENDOR_ID", r.GPU.SubSysVendorID)
 	set("SPOOF_GPU_SUBSYS_DEVICE_ID", r.GPU.SubSysDeviceID)
 	set("SPOOF_GPU_REVISION", r.GPU.Revision)
-	set("SPOOF_PROFILE_NAME", r.ProfileName)
+	set("SPOOF_PROFILE_NAME", r.Host.ProfileName)
 	set("SPOOF_RAM_GB", fmt.Sprint(r.RAM.TotalGB))
 	set("SPOOF_RAM_TYPE", r.RAM.Type)
 	set("SPOOF_RAM_SPEED_MHZ", fmt.Sprint(r.RAM.SpeedMHz))
