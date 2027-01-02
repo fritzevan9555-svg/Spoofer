@@ -1,6 +1,7 @@
 package spoof
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"strings"
@@ -258,28 +259,26 @@ func encodeSCPU(entries []CPUPlanEntry) []byte {
 	return out
 }
 
-// GPUUUIDPlanFor builds the Control\Video AdapterUUID boot plan (section
-// 12, magic "SGPZ"). Unlike the CPU/BIOS plans the key path varies per
-// adapter instance, so each entry carries its own key path. The driver
-// applies it on every AddDevice until all instance keys exist.
-func GPUUUIDPlanFor(uuid string, instances []VideoInstanceInput) []byte {
-	type entry struct {
-		keyPath string
-		name    string
-		data    []byte
-	}
-	var entries []entry
-	u := utf16.Encode([]rune(uuid))
-	data := make([]byte, 2*len(u)+2)
+// SGPZ entry: one registry SZ value at its own key path, for boot-plan
+// section 12 (magic "SGPZ"). Unlike the CPU/BIOS plans the key path varies
+// per entry, so each entry carries it. The driver applies the section on
+// every AddDevice until all instance keys exist.
+type sgpzEntry struct {
+	keyPath string
+	name    string
+	data    []byte
+}
+
+func utf16SZ(val string) []byte {
+	u := utf16.Encode([]rune(val))
+	b := make([]byte, 2*len(u)+2)
 	for i, c := range u {
-		binary.LittleEndian.PutUint16(data[i*2:], c)
+		binary.LittleEndian.PutUint16(b[i*2:], c)
 	}
-	for _, inst := range instances {
-		for _, sub := range inst.Instances {
-			keyPath := `\Registry\Machine\SYSTEM\CurrentControlSet\Control\Video\` + inst.GUID + `\` + sub
-			entries = append(entries, entry{keyPath: keyPath, name: "AdapterUUID", data: data})
-		}
-	}
+	return b
+}
+
+func encodeSGPZ(entries []sgpzEntry) []byte {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -306,6 +305,66 @@ func GPUUUIDPlanFor(uuid string, instances []VideoInstanceInput) []byte {
 		out = append(out, e.data...)
 	}
 	return out
+}
+
+// planGPUUUID derives the deterministic per-machine GPU UUID (from the
+// profile seed) recorded in each Control\Video instance key.
+func planGPUUUID(r *model.Report) string {
+	h := sha256.Sum256([]byte("gpu-uuid\x00" + r.Identifiers.MachineGUID))
+	b := h[:16]
+	b[6] = (b[6] & 0x0f) | 0x40 // version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // variant
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// GPUUUIDPlanFor builds the Control\Video AdapterUUID boot plan (section 12).
+func GPUUUIDPlanFor(uuid string, instances []VideoInstanceInput) []byte {
+	var entries []sgpzEntry
+	data := utf16SZ(uuid)
+	for _, inst := range instances {
+		for _, sub := range inst.Instances {
+			keyPath := `\Registry\Machine\SYSTEM\CurrentControlSet\Control\Video\` + inst.GUID + `\` + sub
+			entries = append(entries, sgpzEntry{keyPath: keyPath, name: "AdapterUUID", data: data})
+		}
+	}
+	return encodeSGPZ(entries)
+}
+
+// BootRegPlanFor builds the combined section-12 plan: GPU AdapterUUID plus
+// the positional class-key identities (network DriverDesc/NetworkAddress/
+// PermanentAddress, display DriverDesc) the userland engine writes. The
+// driver stack rewrites class keys when devices start, so these need the
+// same boot-time re-apply as the GPU UUID.
+func BootRegPlanFor(r *model.Report, instances []VideoInstanceInput) []byte {
+	var entries []sgpzEntry
+	if uuid := planGPUUUID(r); uuid != "" {
+		data := utf16SZ(uuid)
+		for _, inst := range instances {
+			for _, sub := range inst.Instances {
+				keyPath := `\Registry\Machine\SYSTEM\CurrentControlSet\Control\Video\` + inst.GUID + `\` + sub
+				entries = append(entries, sgpzEntry{keyPath: keyPath, name: "AdapterUUID", data: data})
+			}
+		}
+	}
+	classRoot := `\Registry\Machine\SYSTEM\CurrentControlSet\Control\Class\`
+	for i, a := range r.Network.Adapters {
+		keyPath := classRoot + `{4d36e972-e325-11ce-bfc1-08002be10318}` + `\` + fmt.Sprint(i)
+		if a.Name != "" {
+			entries = append(entries, sgpzEntry{keyPath: keyPath, name: "DriverDesc", data: utf16SZ(a.Name)})
+		}
+		if a.MAC != "" {
+			entries = append(entries, sgpzEntry{keyPath: keyPath, name: "NetworkAddress", data: utf16SZ(strings.ReplaceAll(a.MAC, "-", ""))})
+		}
+		if a.PermanentMAC != "" {
+			entries = append(entries, sgpzEntry{keyPath: keyPath, name: "PermanentAddress", data: utf16SZ(strings.ReplaceAll(a.PermanentMAC, "-", ""))})
+		}
+	}
+	if r.GPU.Name != "" {
+		entries = append(entries, sgpzEntry{
+			keyPath: classRoot + `{4d36e968-e325-11ce-bfc1-08002be10318}` + `\0`,
+			name:     "DriverDesc", data: utf16SZ(r.GPU.Name)})
+	}
+	return encodeSGPZ(entries)
 }
 
 // BIOSPlanFor builds the BIOS registry boot plan (section 11). The kernel

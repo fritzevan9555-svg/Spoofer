@@ -2132,9 +2132,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	if spoofed != nil {
 		cpuPlan = CPUPlanFor(spoofed.CPU)
 		biosPlan = BIOSPlanFor(spoofed.BIOS)
-		if insts := enumerateVideoInstances(); len(insts) > 0 {
-			gpuUUIDPlan = GPUUUIDPlanFor(planGPUUUID(spoofed), insts)
-		}
+		gpuUUIDPlan = BootRegPlanFor(spoofed, enumerateVideoInstances())
 	}
 	// Tier 2 sections: CPUID leaves, PCI config overrides, USB serials, and
 	// GPU identity (subsystem IDs + cable EDID). All pure planners; the GPU
