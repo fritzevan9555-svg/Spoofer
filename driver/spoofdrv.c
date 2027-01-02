@@ -921,6 +921,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
 
     DriverBaseName(DriverObject);
 
+    DriverObject->DriverUnload = SmbiosUnload;
+
     Status = IoCreateDevice(DriverObject, sizeof(SPOOF_SMBIOS_EXTENSION),
         &g_DeviceName, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN,
         FALSE, &DeviceObject);
