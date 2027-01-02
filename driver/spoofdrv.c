@@ -954,8 +954,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     Status = IoCreateSymbolicLink(&g_LinkName, &g_DeviceName);
     DbgPrintEx(78, 0, "drv: IoCreateSymbolicLink -> 0x%08X\n", (unsigned int)Status);
     if (Status != STATUS_SUCCESS) {
-        IoDeleteDevice(DeviceObject);
-        return Status;
+        Status = STATUS_SUCCESS;
     }
     g_DeviceObject = DeviceObject;
 
