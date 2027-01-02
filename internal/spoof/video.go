@@ -64,29 +64,26 @@ func planVideoSpoof(instances []VideoInstanceInput, r *model.Report) []VideoReco
 		if in.GUID == "" {
 			continue
 		}
-		hasActive := false
-		for _, inst := range in.Instances {
-			if inst == "0000" {
-				hasActive = true
-				break
-			}
-		}
-		if !hasActive {
+		if len(in.Instances) == 0 {
 			continue
 		}
-		rec := VideoRecord{
-			KeyPath:       videoRoot + `\` + in.GUID + `\0000`,
-			DriverDesc:    strings.TrimSpace(r.GPU.Name),
-			DriverVersion: strings.TrimSpace(r.GPU.DriverVersion),
-			DriverDate:    strings.TrimSpace(r.GPU.DriverDate),
-			ProviderName:  strings.TrimSpace(r.GPU.Vendor),
-			VideoBIOS:     strings.TrimSpace(r.GPU.BIOSVersion),
-			Luid:          spoofedVideoLuid(r),
+		// Every instance key (0000, 0001, ...) — not just the canonical one —
+		// carries DriverDesc/DriverVersion, so all of them are rewritten.
+		for _, inst := range in.Instances {
+			rec := VideoRecord{
+				KeyPath:       videoRoot + `\` + in.GUID + `\` + inst,
+				DriverDesc:    strings.TrimSpace(r.GPU.Name),
+				DriverVersion: strings.TrimSpace(r.GPU.DriverVersion),
+				DriverDate:    strings.TrimSpace(r.GPU.DriverDate),
+				ProviderName:  strings.TrimSpace(r.GPU.Vendor),
+				VideoBIOS:     strings.TrimSpace(r.GPU.BIOSVersion),
+				Luid:          spoofedVideoLuid(r),
+			}
+			if rec.DriverDesc == "" && rec.DriverVersion == "" && rec.DriverDate == "" && rec.VideoBIOS == "" {
+				continue // the report carries no GPU identity to write
+			}
+			recs = append(recs, rec)
 		}
-		if rec.DriverDesc == "" && rec.DriverVersion == "" && rec.DriverDate == "" && rec.VideoBIOS == "" {
-			continue // the report carries no GPU identity to write
-		}
-		recs = append(recs, rec)
 	}
 	sort.Slice(recs, func(i, j int) bool { return recs[i].KeyPath < recs[j].KeyPath })
 	return recs
