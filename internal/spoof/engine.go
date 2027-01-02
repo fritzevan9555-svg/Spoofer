@@ -681,6 +681,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if u.Port != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\Port`, "", u.Port)
 		}
+		if u.IsHub {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\IsHub`, "", "true")
+		}
 	}
 	peripherals := append(append([]model.Peripheral{}, r.Peripherals.Keyboards...), r.Peripherals.Mice...)
 	peripherals = append(peripherals, r.Peripherals.Other...)
@@ -701,6 +704,9 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if p.Wireless {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\Wireless`, "", "true")
+		}
+		if p.DeviceID != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\DeviceID`, "", p.DeviceID)
 		}
 	}
 
@@ -764,6 +770,12 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if d.Interface != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\Interface`, "", d.Interface)
+		}
+		if d.RPM > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\RPM`, "", fmt.Sprint(d.RPM))
+		}
+		if d.CapacityGB > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\CapacityGB`, "", fmt.Sprint(d.CapacityGB))
 		}
 	}
 
