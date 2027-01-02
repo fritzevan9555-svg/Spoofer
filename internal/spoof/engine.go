@@ -412,6 +412,8 @@ func spoofEnv(r *model.Report, st *State) []Change {
 	set("SPOOF_CPU_LOT", r.CPU.Lot)
 	set("SPOOF_CPU_MICROCODE", r.CPU.MicrocodeUpdate)
 	set("SPOOF_CPU_VIRTUALIZATION", fmt.Sprint(r.CPU.Virtualization))
+	set("SPOOF_CPU_FLAGS", strings.Join(r.CPU.Flags, ","))
+	set("SPOOF_CPU_FEATURES", strings.Join(r.CPU.Features, ","))
 	set("SPOOF_GPU_MODEL", r.GPU.Name)
 	set("SPOOF_GPU_VENDOR", r.GPU.Vendor)
 	set("SPOOF_GPU_MEMORY_MB", fmt.Sprint(r.GPU.MemoryMB))
