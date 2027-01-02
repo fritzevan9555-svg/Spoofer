@@ -1735,6 +1735,14 @@ func uninstallDriverService(classKeys []string) error {
 		unloadDriverByName(driverSvcName)
 		fmt.Fprintf(os.Stderr, "uninstall: unload done running=%v\n", driverServiceRunning(driverSvcName))
 	}
+	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\\CurrentControlSet\\Services\\`+driverSvcName, registry.QUERY_VALUE); err == nil {
+		stage, _, e1 := k.GetIntegerValue("DriverEntryStage")
+		status, _, e2 := k.GetIntegerValue("DriverEntryStatus")
+		fmt.Fprintf(os.Stderr, "uninstall: DriverEntry stage=%d status=0x%X e1=%v e2=%v name=%s\n", stage, status, e1, e2, driverSvcName)
+		k.Close()
+	} else {
+		fmt.Fprintf(os.Stderr, "uninstall: DriverEntry readback OpenKey err=%v name=%s\n", err, driverSvcName)
+	}
 	deleteDriverPlanValue()
 	_ = deleteServiceNamed(driverSvcName)
 
