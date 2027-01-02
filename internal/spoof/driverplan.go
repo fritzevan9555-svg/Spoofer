@@ -356,6 +356,20 @@ func BootRegPlanFor(r *model.Report, instances []VideoInstanceInput) []byte {
 			}
 		}
 	}
+	// MachineGuid / ComputerName: fixed paths, same SGPZ format.
+	if r.Identifiers.MachineGUID != "" {
+		entries = append(entries, sgpzEntry{
+			keyPath: `\Registry\Machine\SOFTWARE\Microsoft\Cryptography`,
+			name:     "MachineGuid", data: utf16SZ(r.Identifiers.MachineGUID)})
+	}
+	if r.Identifiers.ComputerName != "" {
+		for _, p := range []string{
+			`\Registry\Machine\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName`,
+			`\Registry\Machine\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName`,
+		} {
+			entries = append(entries, sgpzEntry{keyPath: p, name: "ComputerName", data: utf16SZ(r.Identifiers.ComputerName)})
+		}
+	}
 	classRoot := `\Registry\Machine\SYSTEM\CurrentControlSet\Control\Class\`
 	for i, a := range r.Network.Adapters {
 		keyPath := classRoot + `{4d36e972-e325-11ce-bfc1-08002be10318}` + `\` + fmt.Sprint(i)
