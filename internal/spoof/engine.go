@@ -610,6 +610,7 @@ func RegistryChanges(r *model.Report) []Change {
 		if a.BluetoothVersion != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\BluetoothVersion`, "", a.BluetoothVersion)
 		}
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\Name`, "", a.Name)
 		btIdx++
 	}
 	// Display adapters
@@ -685,6 +686,9 @@ func RegistryChanges(r *model.Report) []Change {
 	}
 	if r.GPU.Revision != "" {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\Revision`, "", r.GPU.Revision)
+	}
+	if r.GPU.Name != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\Name`, "", r.GPU.Name)
 	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
