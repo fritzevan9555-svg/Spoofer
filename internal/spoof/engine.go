@@ -592,6 +592,7 @@ func RegistryChanges(r *model.Report) []Change {
 			continue
 		}
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", u.Name)
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\FriendlyName`, "", u.Name)
 	}
 	peripherals := append(append([]model.Peripheral{}, r.Peripherals.Keyboards...), r.Peripherals.Mice...)
 	peripherals = append(peripherals, r.Peripherals.Other...)
@@ -600,6 +601,7 @@ func RegistryChanges(r *model.Report) []Change {
 			continue
 		}
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", p.Name)
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\FriendlyName`, "", p.Name)
 		if p.Manufacturer != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classHIDGUID+`\`+fmt.Sprint(i)+`\ProviderName`, "", p.Manufacturer)
 		}
@@ -611,6 +613,7 @@ func RegistryChanges(r *model.Report) []Change {
 			continue
 		}
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", c.Name)
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\FriendlyName`, "", c.Name)
 	}
 
 	// Storage controllers (SCSI adapter class keys are positional).
