@@ -470,6 +470,15 @@ func spoofEnv(r *model.Report, st *State) []Change {
 		set(prefix+"DRIVER", dev.Driver)
 		set(prefix+"IRQ", fmt.Sprint(dev.IRQ))
 	}
+	for i, v := range r.Storage.Volumes {
+		prefix := fmt.Sprintf("SPOOF_VOLUME_%d_", i)
+		set(prefix+"DRIVE", v.Drive)
+		set(prefix+"FILE_SYSTEM", v.FileSystem)
+		set(prefix+"CAPACITY_GB", fmt.Sprint(v.CapacityGB))
+		set(prefix+"FREE_GB", fmt.Sprint(v.FreeGB))
+		set(prefix+"LABEL", v.Label)
+		set(prefix+"SERIAL", v.Serial)
+	}
 	set("SPOOF_RAM_GB", fmt.Sprint(r.RAM.TotalGB))
 	set("SPOOF_RAM_TYPE", r.RAM.Type)
 	set("SPOOF_RAM_SPEED_MHZ", fmt.Sprint(r.RAM.SpeedMHz))
