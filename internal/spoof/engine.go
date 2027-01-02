@@ -631,6 +631,12 @@ func RegistryChanges(r *model.Report) []Change {
 	if r.GPU.TDPW > 0 {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\TDPW`, "", fmt.Sprint(r.GPU.TDPW))
 	}
+	if r.GPU.TempC > 0 {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\TempC`, "", fmt.Sprint(r.GPU.TempC))
+	}
+	if r.GPU.FanPercent > 0 {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\FanPercent`, "", fmt.Sprint(r.GPU.FanPercent))
+	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
 	for i, d := range r.Displays {
@@ -797,6 +803,12 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if d.WearPercent > 0 {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\WearPercent`, "", fmt.Sprint(d.WearPercent))
+		}
+		if d.TempC > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\TempC`, "", fmt.Sprint(d.TempC))
+		}
+		if d.PowerOnHours > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\PowerOnHours`, "", fmt.Sprint(d.PowerOnHours))
 		}
 	}
 
