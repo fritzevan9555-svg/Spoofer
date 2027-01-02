@@ -603,6 +603,12 @@ func RegistryChanges(r *model.Report) []Change {
 		if a.Manufacturer != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\ProviderName`, "", a.Manufacturer)
 		}
+		if a.FirmwareVersion != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\FirmwareVersion`, "", a.FirmwareVersion)
+		}
+		if a.BluetoothVersion != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\BluetoothVersion`, "", a.BluetoothVersion)
+		}
 		btIdx++
 	}
 	// Display adapters
