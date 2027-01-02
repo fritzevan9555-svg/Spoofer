@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -488,6 +489,17 @@ func RegistryChanges(r *model.Report) []Change {
 	add("registry", `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\VendorIdentifier`, "", r.CPU.Vendor)
 	add("registry", `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\Identifier`, "", r.CPU.Processor)
 	add("registry", `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\UpdateProcessorNameString`, "", r.CPU.Model)
+	if r.CPU.Serial != "" {
+		add("registry", `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorId`, "", r.CPU.Serial)
+	}
+	if rev, err := strconv.ParseUint(strings.TrimSpace(r.CPU.Revision), 16, 32); err == nil && r.CPU.Revision != "" {
+		changes = append(changes, Change{Target: "registry", Key: `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\Revision`, Type: "DWORD", New: fmt.Sprint(rev)})
+	}
+	var family, modelNum, stepping int
+	if _, err := fmt.Sscanf(strings.TrimSpace(r.CPU.Processor), "%*s Family %d Model %d Stepping %d", &family, &modelNum, &stepping); err == nil {
+		changes = append(changes, Change{Target: "registry", Key: `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorLevel`, Type: "DWORD", New: fmt.Sprint(family)})
+		changes = append(changes, Change{Target: "registry", Key: `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\SteppingID`, Type: "DWORD", New: fmt.Sprint(stepping)})
+	}
 	if r.CPU.BaseClockMHz > 0 {
 		// Declared DWORD explicitly: the write heuristic also produces a DWORD
 		// for ~MHz, but verify compares types, so the builder must state it.

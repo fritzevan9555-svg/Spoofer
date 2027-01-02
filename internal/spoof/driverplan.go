@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 
@@ -223,6 +224,15 @@ func CPUPlanFor(cpu model.CPU) []byte {
 	}
 	if cpu.BaseClockMHz > 0 {
 		addDword("~MHz", uint32(cpu.BaseClockMHz))
+	}
+	addSZ("ProcessorId", cpu.Serial)
+	if rev, err := strconv.ParseUint(strings.TrimSpace(cpu.Revision), 16, 32); err == nil && cpu.Revision != "" {
+		addDword("Revision", uint32(rev))
+	}
+	var family, modelNum, stepping int
+	if _, err := fmt.Sscanf(strings.TrimSpace(cpu.Processor), "%*s Family %d Model %d Stepping %d", &family, &modelNum, &stepping); err == nil {
+		addDword("ProcessorLevel", uint32(family))
+		addDword("SteppingID", uint32(stepping))
 	}
 	return encodeSCPU(entries)
 }
