@@ -614,6 +614,36 @@ func spoofEnv(r *model.Report, st *State) []Change {
 		set(prefix+"TYPE", c.Type)
 		set(prefix+"FIRMWARE", c.Firmware)
 	}
+	sensorGroups := []struct {
+		key  string
+		list []model.Reading
+	}{
+		{"TEMP", r.Sensors.Temperatures},
+		{"VOLT", r.Sensors.Voltages},
+		{"POWER", r.Sensors.PowerDraws},
+		{"CLOCK", r.Sensors.ClockSpeeds},
+		{"FAN", r.Sensors.FanSpeeds},
+	}
+	for _, g := range sensorGroups {
+		for i, rd := range g.list {
+			prefix := fmt.Sprintf("SPOOF_SENSOR_%s_%d_", g.key, i)
+			set(prefix+"NAME", rd.Name)
+			set(prefix+"VALUE", fmt.Sprint(rd.Value))
+			set(prefix+"UNIT", rd.Unit)
+			set(prefix+"HIGH", fmt.Sprint(rd.High))
+			set(prefix+"CRITICAL", fmt.Sprint(rd.Critical))
+		}
+	}
+	for i, h := range r.Health.Components {
+		prefix := fmt.Sprintf("SPOOF_HEALTH_COMPONENT_%d_", i)
+		set(prefix+"COMPONENT", h.Component)
+		set(prefix+"STATUS", h.Status)
+		set(prefix+"HEALTH_PERCENT", fmt.Sprint(h.HealthPercent))
+		set(prefix+"EST_LIFESPAN_DAYS", fmt.Sprint(h.EstLifespanDays))
+		set(prefix+"POWER_ON_HOURS", fmt.Sprint(h.PowerOnHours))
+		set(prefix+"ERROR_COUNT", fmt.Sprint(h.ErrorCount))
+		set(prefix+"NOTES", h.Notes)
+	}
 	return changes
 }
 
