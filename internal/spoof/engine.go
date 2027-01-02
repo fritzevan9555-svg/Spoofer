@@ -732,6 +732,12 @@ func RegistryChanges(r *model.Report) []Change {
 		if u.PowerDrawmA > 0 {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\PowerDrawmA`, "", fmt.Sprint(u.PowerDrawmA))
 		}
+		if u.VendorID != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\VendorID`, "", u.VendorID)
+		}
+		if u.ProductID != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\ProductID`, "", u.ProductID)
+		}
 	}
 	peripherals := append(append([]model.Peripheral{}, r.Peripherals.Keyboards...), r.Peripherals.Mice...)
 	peripherals = append(peripherals, r.Peripherals.Other...)
