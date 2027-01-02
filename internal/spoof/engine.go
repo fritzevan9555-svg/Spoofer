@@ -615,6 +615,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if d.Resolution != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\Resolution`, "", d.Resolution)
 		}
+		if d.PanelType != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\PanelType`, "", d.PanelType)
+		}
 	}
 
 	// USB devices and HID peripherals
@@ -632,6 +635,12 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if u.Speed != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\Speed`, "", u.Speed)
+		}
+		if u.Class != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\Class`, "", u.Class)
+		}
+		if u.Port != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\Port`, "", u.Port)
 		}
 	}
 	peripherals := append(append([]model.Peripheral{}, r.Peripherals.Keyboards...), r.Peripherals.Mice...)
