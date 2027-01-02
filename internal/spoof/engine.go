@@ -603,6 +603,14 @@ func RegistryChanges(r *model.Report) []Change {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classImageGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", c.Name)
 	}
 
+	// Storage controllers (SCSI adapter class keys are positional).
+	for i, c := range r.Storage.Controllers {
+		if c.Name == "" {
+			continue
+		}
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(i)+`\DriverDesc`, "", c.Name)
+	}
+
 	// Disk drives — every physical disk, not only disk 0
 	for i, d := range r.Storage.Drives {
 		if d.Model == "" {
