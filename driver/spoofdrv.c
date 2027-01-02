@@ -924,6 +924,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     Status = IoCreateDevice(DriverObject, sizeof(SPOOF_SMBIOS_EXTENSION),
         &g_DeviceName, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN,
         FALSE, &DeviceObject);
+    DbgPrintEx(78, 0, "drv: IoCreateDevice -> 0x%08X DeviceObject=%p DriverUnload=%p\n", (unsigned int)Status, (void *)DeviceObject, (void *)DriverObject->DriverUnload);
     if (Status != STATUS_SUCCESS) return Status;
 
     Ext = (PSPOOF_SMBIOS_EXTENSION)DeviceObject->DeviceExtension;
@@ -943,11 +944,13 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPa
     DriverObject->MajorFunction[IRP_MJ_PNP] = SmbiosPnp;
     DriverObject->MajorFunction[IRP_MJ_POWER] = SmbiosPower;
     DriverObject->DriverUnload = SmbiosUnload;
+    DbgPrintEx(78, 0, "drv: DriverUnload set -> %p DeviceObject=%p\n", (void *)DriverObject->DriverUnload, (void *)DeviceObject);
 
     DrvExt = (PDRIVER_EXTENSION_X64)DriverObject->DriverExtension;
     if (DrvExt) DrvExt->AddDevice = SpoofFilterAddDevice;
 
     Status = IoCreateSymbolicLink(&g_LinkName, &g_DeviceName);
+    DbgPrintEx(78, 0, "drv: IoCreateSymbolicLink -> 0x%08X\n", (unsigned int)Status);
     if (Status != STATUS_SUCCESS) {
         IoDeleteDevice(DeviceObject);
         return Status;
