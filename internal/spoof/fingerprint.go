@@ -131,6 +131,8 @@ func FingerprintRegistryChanges(r *model.Report) []Change {
 		}
 		if b, err := macBytes(a.MAC); err == nil {
 			add(regTcpipIfaces+`\`+a.GUID+`\NodeId`, "BINARY", hex.EncodeToString(b))
+			// The Parameters\Interfaces sibling key carries the same NodeId.
+			add(regTcpipParams+`\Interfaces\`+a.GUID+`\NodeId`, "BINARY", hex.EncodeToString(b))
 			// Per-adapter DHCPv6 DUID (same DUID-LLT derivation as the
 			// global Parameters\Duid) so lease readers agree.
 			add(regTcpip6Params+`\Interfaces\`+a.GUID+`\Duid`, "BINARY", hex.EncodeToString(duidLLT(b, installDateUnix(r))))
