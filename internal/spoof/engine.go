@@ -594,6 +594,12 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\DriverDesc`, "", a.Name)
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\FriendlyName`, "", a.Name)
+		if a.Serial != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\SerialNumber`, "", a.Serial)
+		}
+		if a.DriverVersion != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\DriverVersion`, "", a.DriverVersion)
+		}
 		btIdx++
 	}
 	// Display adapters
