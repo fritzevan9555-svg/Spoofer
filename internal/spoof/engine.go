@@ -582,6 +582,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if a.FrequencyBands != nil {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\FrequencyBands`, "", strings.Join(a.FrequencyBands, ","))
 		}
+		if a.GUID != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\InterfaceGUID`, "", a.GUID)
+		}
 	}
 	// Bluetooth class: separate instance keys from the NDIS network class.
 	btIdx := 0
