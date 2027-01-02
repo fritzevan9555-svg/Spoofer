@@ -606,6 +606,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if d.Manufacturer != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\ProviderName`, "", d.Manufacturer)
 		}
+		if d.Resolution != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\Resolution`, "", d.Resolution)
+		}
 	}
 
 	// USB devices and HID peripherals
@@ -671,6 +674,9 @@ func RegistryChanges(r *model.Report) []Change {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(i)+`\FriendlyName`, "", c.Name)
 		if c.Firmware != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(i)+`\FirmwareVersion`, "", c.Firmware)
+		}
+		if c.Driver != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(i)+`\DriverVersion`, "", c.Driver)
 		}
 	}
 
