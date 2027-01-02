@@ -20,7 +20,7 @@ const enumRoot = `HKLM\SYSTEM\CurrentControlSet\Enum`
 // values are generic driver descriptions ("HID Keyboard Device") rather than
 // hardware identity. PCI is included for the GPU entry (FriendlyName matches
 // the real adapter name); its hardware-ID keys themselves are left alone.
-var enumEnumerators = []string{"USB", "USBSTOR", "SCSI", "PCI", "HID", "DISPLAY"}
+var enumEnumerators = []string{"USB", "USBSTOR", "SCSI", "PCI", "HID", "DISPLAY", "MONITOR"}
 
 // EnumInstanceInput is one device-instance key enumerated from the Enum tree.
 type EnumInstanceInput struct {
@@ -126,7 +126,8 @@ func planEnumSpoof(instances []EnumInstanceInput, real, spoofed *model.Report) [
 					MatchingDeviceID: md,
 				})
 			}
-		case "DISPLAY":
+		case "DISPLAY", "MONITOR":
+			// MONITOR\<MFR####> uses the same EDID code as DISPLAY.
 			want = displaySpoofedName(in.ID, real, spoofed)
 		case "PCI":
 			want = gpuSpoofedName(in.FriendlyName, real, spoofed)
