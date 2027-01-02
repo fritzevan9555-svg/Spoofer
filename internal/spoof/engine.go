@@ -1164,6 +1164,18 @@ func RegistryChanges(r *model.Report) []Change {
 		if d.DataWrittenTB > 0 {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\DataWrittenTB`, "", fmt.Sprint(d.DataWrittenTB))
 		}
+		if d.DataReadTB > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\DataReadTB`, "", fmt.Sprint(d.DataReadTB))
+		}
+		if d.SmartEnabled {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\SmartEnabled`, "", "true")
+		}
+		if d.EncryptionCapable {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\EncryptionCapable`, "", "true")
+		}
+		if d.IsExternal {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\IsExternal`, "", "true")
+		}
 		if d.Partitions > 0 {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\Partitions`, "", fmt.Sprint(d.Partitions))
 		}
