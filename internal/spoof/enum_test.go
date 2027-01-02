@@ -92,6 +92,73 @@ func TestPlanEnumSpoofPCIHardwareID(t *testing.T) {
 	}
 }
 
+func TestPlanEnumSpoofPCIMatchingDeviceID(t *testing.T) {
+	in := []EnumInstanceInput{{
+		Enumerator:      "PCI",
+		ID:              `PCI\VEN_10DE&DEV_2684&SUBSYS_146210DE`,
+		Instance:        "1&2&0&0000",
+		FriendlyName:    "NVIDIA GeForce RTX 4070",
+		MatchingDeviceID: `PCI\VEN_10DE&DEV_2684&SUBSYS_146210DE&REV_A1`,
+	}}
+	real := &model.Report{GPU: model.GPU{Name: "NVIDIA GeForce RTX 4070"}}
+	spoofed := &model.Report{GPU: model.GPU{Name: "NVIDIA GeForce RTX 4060", VendorID: "10DE", DeviceID: "2882", SubSysVendorID: "1462", SubSysDeviceID: "878C"}}
+	recs := planEnumSpoof(in, real, spoofed)
+	var md string
+	for _, r := range recs {
+		if r.MatchingDeviceID != "" {
+			md = r.MatchingDeviceID
+		}
+	}
+	if md == "" {
+		t.Fatalf("no MatchingDeviceID rewrite in %+v", recs)
+	}
+	if !strings.Contains(md, "VEN_10DE&DEV_2882&SUBSYS_878C1462") {
+		t.Errorf("MatchingDeviceID = %q", md)
+	}
+	if strings.Contains(md, "DEV_2684") {
+		t.Errorf("real DEV_ left in %q", md)
+	}
+	found := false
+	for _, r := range recs {
+		for _, c := range enumChanges(r) {
+			if c.Type == "SZ" && strings.HasSuffix(c.Key, `\MatchingDeviceId`) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("enumChanges missing MatchingDeviceId change: %+v", recs)
+	}
+}
+
+func TestPlanEnumSpoofDiskMatchingDeviceID(t *testing.T) {
+	in := []EnumInstanceInput{{
+		Enumerator:      "SCSI",
+		ID:              `SCSI\Disk&Ven_SAMSUNG&Prod_SSD_980_1TB`,
+		Instance:        "1&0&0&0",
+		FriendlyName:    "Samsung SSD 980 1TB",
+		MatchingDeviceID: `SCSI\Disk&Ven_SAMSUNG&Prod_SSD_980_1TB&Rev_1.0`,
+	}}
+	real := &model.Report{Storage: model.Storage{Drives: []model.Drive{{Model: "Samsung SSD 980 1TB"}}}}
+	spoofed := &model.Report{Storage: model.Storage{Drives: []model.Drive{{Model: "WD Blue SN570 1TB"}}}}
+	recs := planEnumSpoof(in, real, spoofed)
+	var md string
+	for _, r := range recs {
+		if r.MatchingDeviceID != "" {
+			md = r.MatchingDeviceID
+		}
+	}
+	if md == "" {
+		t.Fatalf("no MatchingDeviceID rewrite in %+v", recs)
+	}
+	if !strings.Contains(md, "Prod_WD_BLUE_SN570_1TB") && !strings.Contains(md, "PROD_WD_BLUE_SN570_1TB") {
+		t.Errorf("MatchingDeviceID = %q", md)
+	}
+	if strings.Contains(md, "Prod_SSD_980") || strings.Contains(md, "PROD_SSD_980") {
+		t.Errorf("real Prod_ left in %q", md)
+	}
+}
+
 func TestPlanEnumSpoofDiskHardwareID(t *testing.T) {
 	in := []EnumInstanceInput{{
 		Enumerator:   "SCSI",
