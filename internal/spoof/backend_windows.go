@@ -143,6 +143,9 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	gpuUUIDChanges, gpuUUIDWarnings := applyGPUUUID(report, st)
 	changes = append(changes, gpuUUIDChanges...)
 	warnings = append(warnings, gpuUUIDWarnings...)
+	samChanges, samWarnings := applySAMMachineSID(report, st)
+	changes = append(changes, samChanges...)
+	warnings = append(warnings, samWarnings...)
 
 	// Monitor EDID base blocks under Enum\DISPLAY carry the monitor's
 	// manufacturer/product/serial; rewrite them to the spoofed display.
