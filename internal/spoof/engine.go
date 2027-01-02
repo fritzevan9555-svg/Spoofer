@@ -594,6 +594,9 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", d.Name)
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\FriendlyName`, "", d.Name)
+		if d.Serial != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classMonitorGUID+`\`+fmt.Sprint(i)+`\SerialNumber`, "", d.Serial)
+		}
 	}
 
 	// USB devices and HID peripherals
@@ -654,6 +657,9 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\DriverDesc`, "", d.Model)
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\FriendlyName`, "", d.Model)
+		if d.Serial != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\SerialNumber`, "", d.Serial)
+		}
 	}
 
 	// Vanguard / kernel-anti-cheat fingerprint targets.
