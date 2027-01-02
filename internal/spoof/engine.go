@@ -447,6 +447,14 @@ func spoofEnv(r *model.Report, st *State) []Change {
 	if r.NPU.Present {
 		set("SPOOF_NPU_MODEL", r.NPU.Name)
 		set("SPOOF_NPU_TOPS", fmt.Sprint(r.NPU.TOPS))
+		set("SPOOF_NPU_VENDOR", r.NPU.Vendor)
+		set("SPOOF_NPU_DEVICE_ID", r.NPU.DeviceID)
+		set("SPOOF_NPU_CLOCK_MHZ", fmt.Sprint(r.NPU.ClockMHz))
+		set("SPOOF_NPU_MEMORY_MB", fmt.Sprint(r.NPU.MemoryMB))
+		set("SPOOF_NPU_DRIVER_VERSION", r.NPU.DriverVersion)
+		set("SPOOF_NPU_TDP_W", fmt.Sprint(r.NPU.TDPW))
+		set("SPOOF_NPU_TEMP_C", fmt.Sprint(r.NPU.TempC))
+		set("SPOOF_NPU_ARCHITECTURE", r.NPU.Architecture)
 	}
 	set("SPOOF_MOTHERBOARD", r.Motherboard.Manufacturer+" "+r.Motherboard.Model)
 	set("SPOOF_MOTHERBOARD_SERIAL", r.Motherboard.Serial)
