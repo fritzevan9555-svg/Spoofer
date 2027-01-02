@@ -110,6 +110,8 @@ type State struct {
 	UEFIVars []UEFIVarRecord `json:"uefiVars,omitempty"`
 	// NetMACs records Enum\PCI instance-key MAC rewrites (permanent MAC).
 	NetMACs []NetMACRecord `json:"netMACs,omitempty"`
+	// RegisterProductsSpoofed records RegisterProducts subkey renames.
+	RegisterProductsSpoofed []RegisterProductRecord `json:"registerProductsSpoofed,omitempty"`
 	// CpuIdSpoofed records the CPUID leaf override plan applied through the
 	// hypervisor shim (msfirmware.sys), so verify can read the patched leaves
 	// back and restore can remove the plan. Nil when CPUID spoofing was not

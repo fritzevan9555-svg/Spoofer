@@ -177,6 +177,10 @@ func (b *windowsBackend) Apply(report *model.Report, st *State) ([]Change, []str
 	changes = append(changes, netChangesList...)
 	warnings = append(warnings, netWarnings...)
 
+	rpChangesList, rpWarnings := applyRegisterProducts(report, st)
+	changes = append(changes, rpChangesList...)
+	warnings = append(warnings, rpWarnings...)
+
 	// MountedDevices holds the mount manager's volume database: volume-GUID
 	// symbolic links and per-volume unique-id blobs (MBR disk signature +
 	// partition offset, or GPT partition GUID). Boot-time anti-cheat and disk
@@ -517,6 +521,9 @@ func (b *windowsBackend) Restore(st *State) ([]Change, []string, error) {
 	netChangesList, netWarnings := restorePermanentMACs(st)
 	changes = append(changes, netChangesList...)
 	warnings = append(warnings, netWarnings...)
+	rpChangesList, rpWarnings := restoreRegisterProducts(st)
+	changes = append(changes, rpChangesList...)
+	warnings = append(warnings, rpWarnings...)
 	broadcastEnvChange()
 	return changes, warnings, nil
 }
@@ -723,6 +730,9 @@ func (b *windowsBackend) Verify(st *State) ([]VerifyItem, []string) {
 	netItems, netWarnings := verifyPermanentMACs(st)
 	items = append(items, netItems...)
 	warnings = append(warnings, netWarnings...)
+	rpItems, rpWarnings := verifyRegisterProducts(st)
+	items = append(items, rpItems...)
+	warnings = append(warnings, rpWarnings...)
 
 	// Disk identity rewrites (storage filter): ok after the filter attaches at
 	// boot, skipped (reboot required) before it.
