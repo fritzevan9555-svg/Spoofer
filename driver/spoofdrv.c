@@ -73,6 +73,7 @@
 #define SPOOF_SECTION_MSDM    9u
 #define SPOOF_SECTION_MONITOR 10u
 #define SPOOF_SECTION_BIOS    11u
+#define SPOOF_SECTION_GPUUUID 12u
 
 #define SPOOF_CPU_PLAN_MAGIC0 'S'
 #define SPOOF_CPU_PLAN_MAGIC1 'C'
@@ -162,6 +163,10 @@ static BOOLEAN g_CpuApplied = FALSE;
 static UCHAR *g_BiosPlan = 0;
 static ULONG g_BiosPlanLen = 0;
 static BOOLEAN g_BiosApplied = FALSE;
+/* GPU AdapterUUID boot plan (SGPZ, per-entry key paths). */
+static UCHAR *g_GpuUUIDPlan = 0;
+static ULONG g_GpuUUIDPlanLen = 0;
+static BOOLEAN g_GpuUUIDApplied = FALSE;
 
 /* ---- small endian-safe readers (buffers are byte-addressed, may be unaligned) ---- */
 static ULONG ReadU32LE(const UCHAR *P) {
@@ -608,6 +613,84 @@ static VOID SetBiosPlan(const UCHAR *Data, ULONG Len) {
     if (Copy != 0 && ApplyBiosPlanNow() == STATUS_SUCCESS) g_BiosApplied = TRUE;
 }
 
+/* Apply the SGpZ GPU UUID plan: each entry carries its own key path
+ * (Control\Video\{GUID}\0000) and an SZ value (AdapterUUID). Keys may
+ * not exist until dxgkrnl starts, so callers retry on AddDevice. */
+static NTSTATUS ApplyGpuUUIDPlanNow(VOID) {
+    const UCHAR *Plan = g_GpuUUIDPlan;
+    ULONG Len = g_GpuUUIDPlanLen, off, count, i;
+    NTSTATUS Status = STATUS_SUCCESS;
+    if (Plan == 0 || Len < 12) return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (Plan[0] != 'S' || Plan[1] != 'G' || Plan[2] != 'P' || Plan[3] != 'Z')
+        return STATUS_INVALID_PARAMETER;
+    if (ReadU32LE(Plan + 4) != 1) return STATUS_INVALID_PARAMETER;
+    count = ReadU32LE(Plan + 8);
+    off = 12;
+    for (i = 0; i < count; i++) {
+        ULONG keyLen, nameLen, type, dataLen;
+        const UCHAR *key, *name, *data;
+        OBJECT_ATTRIBUTES_X64 oa;
+        UNICODE_STRING Path, ValName;
+        PVOID KeyHandle = 0;
+        if (off + 4 > Len) return STATUS_INVALID_PARAMETER;
+        keyLen = Plan[off];
+        nameLen = Plan[off + 1];
+        type = Plan[off + 2];
+        dataLen = ReadU16LE(Plan + off + 2);
+        off += 4;
+        if (off + keyLen + nameLen + dataLen > Len) return STATUS_INVALID_PARAMETER;
+        key = Plan + off;
+        name = key + keyLen;
+        data = name + nameLen;
+        off += keyLen + nameLen + dataLen;
+        if (type != REG_SZ) continue;
+        Path.Length = (USHORT)(keyLen > 0 ? keyLen - 2 : 0);
+        Path.MaximumLength = (USHORT)keyLen;
+        Path.Buffer = (PWSTR)key;
+        {
+            WCHAR wname[80];
+            ULONG n;
+            if (nameLen == 0 || nameLen >= 80) return STATUS_INVALID_PARAMETER;
+            for (n = 0; n < nameLen; n++) wname[n] = (WCHAR)name[n];
+            wname[nameLen] = 0;
+            ValName.Length = (USHORT)(nameLen * 2);
+            ValName.MaximumLength = (USHORT)((nameLen + 1) * 2);
+            ValName.Buffer = wname;
+        }
+        oa.Length = sizeof(OBJECT_ATTRIBUTES_X64);
+        oa.RootDirectory = 0;
+        oa.ObjectName = &Path;
+        oa.Attributes = OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE;
+        oa.SecurityDescriptor = 0;
+        oa.SecurityQualityOfService = 0;
+        Status = ZwOpenKey(&KeyHandle, KEY_WRITE, &oa);
+        if (Status != STATUS_SUCCESS) return Status;
+        Status = ZwSetValueKey(KeyHandle, &ValName, 0, REG_SZ, data, dataLen);
+        ZwClose(KeyHandle);
+        if (Status != STATUS_SUCCESS) return Status;
+    }
+    return STATUS_SUCCESS;
+}
+
+static VOID SetGpuUUIDPlan(const UCHAR *Data, ULONG Len) {
+    UCHAR *Copy = 0;
+    if (Len > 0) {
+        Copy = (UCHAR *)ExAllocatePoolWithTag(NonPagedPool, Len, SPOOF_DRIVER_TAG);
+        if (Copy == 0) return;
+        CopyMem(Copy, Data, Len);
+    }
+    g_GpuUUIDPlan = Copy;
+    g_GpuUUIDPlanLen = Len;
+    g_GpuUUIDApplied = FALSE;
+    if (Copy != 0 && ApplyGpuUUIDPlanNow() == STATUS_SUCCESS) g_GpuUUIDApplied = TRUE;
+}
+
+VOID SpoofTryApplyDeferredGpuUUID(VOID) {
+    if (g_GpuUUIDPlan != 0 && !g_GpuUUIDApplied) {
+        if (ApplyGpuUUIDPlanNow() == STATUS_SUCCESS) g_GpuUUIDApplied = TRUE;
+    }
+}
+
 /* ---- unified SPD2 plan parsing ---- */
 
 /* Parse an SPD2 envelope and apply/store every section. The buffer is plain
@@ -638,6 +721,9 @@ static NTSTATUS ApplyUnifiedPlan(PSPOOF_SMBIOS_EXTENSION Ext, UCHAR *Data, ULONG
     g_BiosPlan = 0;
     g_BiosPlanLen = 0;
     g_BiosApplied = FALSE;
+    g_GpuUUIDPlan = 0;
+    g_GpuUUIDPlanLen = 0;
+    g_GpuUUIDApplied = FALSE;
 
     off = 12;
     for (i = 0; i < count; i++) {
@@ -693,6 +779,9 @@ static NTSTATUS ApplyUnifiedPlan(PSPOOF_SMBIOS_EXTENSION Ext, UCHAR *Data, ULONG
             break;
         case SPOOF_SECTION_BIOS:
             SetBiosPlan(sec, slen);
+            break;
+        case SPOOF_SECTION_GPUUUID:
+            SetGpuUUIDPlan(sec, slen);
             break;
         default:
             break;

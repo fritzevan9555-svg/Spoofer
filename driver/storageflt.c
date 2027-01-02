@@ -1374,5 +1374,6 @@ NTSTATUS SpoofFilterAddDevice(PDRIVER_OBJECT_X64 DriverObject, PDEVICE_OBJECT_X6
     /* HKLM\HARDWARE exists by the time disk PnP startups run; retry the CPU
      * registry plan here if DriverEntry ran too early for it. */
     SpoofTryApplyDeferredCpu();
+    SpoofTryApplyDeferredGpuUUID();
     return STATUS_SUCCESS;
 }

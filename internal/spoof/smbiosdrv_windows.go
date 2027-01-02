@@ -2128,9 +2128,13 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	storageEntries := storagePlanEntries(real, spoofed)
 	var cpuPlan []byte
 	var biosPlan []byte
+	var gpuUUIDPlan []byte
 	if spoofed != nil {
 		cpuPlan = CPUPlanFor(spoofed.CPU)
 		biosPlan = BIOSPlanFor(spoofed.BIOS)
+		if insts := enumerateVideoInstances(); len(insts) > 0 {
+			gpuUUIDPlan = GPUUUIDPlanFor(planGPUUUID(spoofed), insts)
+		}
 	}
 	// Tier 2 sections: CPUID leaves, PCI config overrides, USB serials, and
 	// GPU identity (subsystem IDs + cable EDID). All pure planners; the GPU
@@ -2333,7 +2337,7 @@ func (b *windowsBackend) planSmbios(real, spoofed *model.Report, st *State, writ
 	if len(storageEntries) > 0 {
 		storageBlob = EncodeStoragePlan(storageEntries)
 	}
-	plain := BuildDriverData(smbiosBlob, storageBlob, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan, monPlan, biosPlan)
+	plain := BuildDriverData(smbiosBlob, storageBlob, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan, monPlan, biosPlan, gpuUUIDPlan)
 	stored := ObfuscateDriverData(plain)
 
 	// Persist the boot plan first: an APPLY failure still leaves a plan the

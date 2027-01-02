@@ -71,6 +71,7 @@ ULONG SpoofGpuPlanCount(VOID);
 
 /* spoofdrv.c exports */
 VOID SpoofTryApplyDeferredCpu(VOID);
+VOID SpoofTryApplyDeferredGpuUUID(VOID);
 
 /* PCI config access IOCTL (0x804) request/response, 16 bytes, METHOD_BUFFERED.
  * Addr = (bus<<16)|(dev<<11)|(fn<<8)|reg; wildcard bus/dev/fn 0xFFFF/0x1F/0x07

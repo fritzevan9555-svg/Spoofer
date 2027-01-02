@@ -31,7 +31,7 @@ func TestDriverDataEnvelopeRoundTrip(t *testing.T) {
 	pciPlan := []byte("SCFG-fake-pci")
 	usbPlan := []byte("SUSB-fake-usb")
 	gpuPlan := []byte("SGPU-fake-gpu")
-	blob := BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, nil, nil, nil, nil)
+	blob := BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, nil, nil, nil, nil, nil)
 	if len(blob) < driverDataHeaderSize {
 		t.Fatalf("blob too short: %d", len(blob))
 	}
@@ -48,7 +48,7 @@ func TestDriverDataEnvelopeRoundTrip(t *testing.T) {
 	}
 
 	// Empty sections are skipped (count matches the non-empty ones).
-	blob = BuildDriverData(nil, storagePlan, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	blob = BuildDriverData(nil, storagePlan, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if c := binary.LittleEndian.Uint32(blob[8:12]); c != 1 {
 		t.Errorf("section count = %d, want 1", c)
 	}
@@ -141,7 +141,7 @@ func TestBIOSPlanRoundTrip(t *testing.T) {
 		}
 	}
 	// Section 11 survives the envelope.
-	blob := BuildDriverData(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, data)
+	blob := BuildDriverData(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, data, nil)
 	secs, err := ParseDriverData(blob)
 	if err != nil {
 		t.Fatalf("ParseDriverData: %v", err)

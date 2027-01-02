@@ -48,6 +48,7 @@ const (
 	sectionMSDM    = 9
 	sectionMonitor = 10
 	sectionBIOS     = 11
+	sectionGPUUUID  = 12
 
 	cpuPlanMagic   = "SCPU"
 	cpuPlanVersion = 1
@@ -57,7 +58,7 @@ const (
 
 // BuildDriverData assembles the SPD2 envelope from the section payloads.
 // Empty sections are skipped so a registry-only/SMBIOS-only plan stays small.
-func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan, monPlan, biosPlan []byte) []byte {
+func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPlan, gpuPlan, acpiPlan, msdmPlan, monPlan, biosPlan, gpuUUIDPlan []byte) []byte {
 	sections := []struct {
 		typ  uint32
 		data []byte
@@ -73,6 +74,7 @@ func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPl
 		{sectionMSDM, msdmPlan},
 		{sectionMonitor, monPlan},
 		{sectionBIOS, biosPlan},
+		{sectionGPUUUID, gpuUUIDPlan},
 	}
 	count := 0
 	for _, s := range sections {
@@ -80,7 +82,7 @@ func BuildDriverData(smbiosPlan, storagePlan, cpuPlan, cpuIDPlan, pciPlan, usbPl
 			count++
 		}
 	}
-	total := len(smbiosPlan) + len(storagePlan) + len(cpuPlan) + len(cpuIDPlan) + len(pciPlan) + len(usbPlan) + len(gpuPlan) + len(acpiPlan) + len(msdmPlan) + len(monPlan) + len(biosPlan)
+	total := len(smbiosPlan) + len(storagePlan) + len(cpuPlan) + len(cpuIDPlan) + len(pciPlan) + len(usbPlan) + len(gpuPlan) + len(acpiPlan) + len(msdmPlan) + len(monPlan) + len(biosPlan) + len(gpuUUIDPlan)
 	out := make([]byte, 0, driverDataHeaderSize+count*driverSectionHeader+total)
 	hdr := make([]byte, driverDataHeaderSize)
 	copy(hdr[0:4], driverDataMagic)
@@ -113,6 +115,7 @@ type DriverDataSections struct {
 	MSDM    []byte
 	Mon     []byte
 	BIOS    []byte
+	GPUUUID []byte
 }
 
 // ParseDriverData decodes an SPD2 envelope.
@@ -164,6 +167,8 @@ func ParseDriverData(data []byte) (DriverDataSections, error) {
 			out.Mon = payload
 		case sectionBIOS:
 			out.BIOS = payload
+		case sectionGPUUUID:
+			out.GPUUUID = payload
 		}
 	}
 	return out, nil
@@ -249,6 +254,56 @@ func encodeSCPU(entries []CPUPlanEntry) []byte {
 		out = append(out, hdr...)
 		out = append(out, name...)
 		out = append(out, e.Data...)
+	}
+	return out
+}
+
+// GPUUUIDPlanFor builds the Control\Video AdapterUUID boot plan (section
+// 12, magic "SGPZ"). Unlike the CPU/BIOS plans the key path varies per
+// adapter instance, so each entry carries its own key path. The driver
+// applies it on every AddDevice until all instance keys exist.
+func GPUUUIDPlanFor(uuid string, instances []VideoInstanceInput) []byte {
+	type entry struct {
+		keyPath string
+		name    string
+		data    []byte
+	}
+	var entries []entry
+	u := utf16.Encode([]rune(uuid))
+	data := make([]byte, 2*len(u)+2)
+	for i, c := range u {
+		binary.LittleEndian.PutUint16(data[i*2:], c)
+	}
+	for _, inst := range instances {
+		for _, sub := range inst.Instances {
+			keyPath := `\Registry\Machine\SYSTEM\CurrentControlSet\Control\Video\` + inst.GUID + `\` + sub
+			entries = append(entries, entry{keyPath: keyPath, name: "AdapterUUID", data: data})
+		}
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]byte, 0, 12+len(entries)*64)
+	hdr := make([]byte, 12)
+	copy(hdr[0:4], "SGPZ")
+	binary.LittleEndian.PutUint32(hdr[4:8], 1)
+	binary.LittleEndian.PutUint32(hdr[8:12], uint32(len(entries)))
+	out = append(out, hdr...)
+	for _, e := range entries {
+		ku := utf16.Encode([]rune(e.keyPath))
+		keyBytes := make([]byte, 2*len(ku)+2)
+		for i, c := range ku {
+			binary.LittleEndian.PutUint16(keyBytes[i*2:], c)
+		}
+		out = append(out, byte(len(keyBytes)))
+		out = append(out, byte(len(e.name)))
+		out = append(out, cpuRegSZ)
+		var dl [2]byte
+		binary.LittleEndian.PutUint16(dl[:], uint16(len(e.data)))
+		out = append(out, dl[:]...)
+		out = append(out, keyBytes...)
+		out = append(out, []byte(e.name)...)
+		out = append(out, e.data...)
 	}
 	return out
 }
