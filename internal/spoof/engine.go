@@ -522,6 +522,11 @@ func RegistryChanges(r *model.Report) []Change {
 	// Identifiers
 	add("registry", `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`, "", r.Identifiers.MachineGUID)
 	add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName\ComputerName`, "", r.Identifiers.ComputerName)
+	if r.Identifiers.Domain != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName\Domain`, "", r.Identifiers.Domain)
+	} else if r.Identifiers.Workgroup != "" {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName\Domain`, "", r.Identifiers.Workgroup)
+	}
 	add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName\ComputerName`, "", r.Identifiers.ComputerName)
 	add("registry", `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProductName`, "", productName(r))
 
