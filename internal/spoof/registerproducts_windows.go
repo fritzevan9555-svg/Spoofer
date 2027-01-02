@@ -12,13 +12,6 @@ import (
 
 const registerProductsPath = `SOFTWARE\Microsoft\Windows NT\CurrentVersion\RegisterProducts`
 
-// RegisterProductRecord records one RegisterProducts subkey rename so restore
-// can put the original product name back.
-type RegisterProductRecord struct {
-	OldName string `json:"oldName"`
-	NewName string `json:"newName"`
-}
-
 // applyRegisterProducts renames every subkey under
 // HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\RegisterProducts to a
 // spoofed name derived from the spoofed MachineGUID. The subkey names are
