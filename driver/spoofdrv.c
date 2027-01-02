@@ -906,7 +906,6 @@ Fallback:
     RtlInitUnicodeString(&g_LinkName, SPOOF_DRIVER_LINK_NAME);
 }
 
-__declspec(dllexport)
 static VOID WriteDriverEntryStatus(PUNICODE_STRING RegistryPath, ULONG Stage, NTSTATUS Status) {
     OBJECT_ATTRIBUTES_X64 oa;
     PVOID KeyHandle = 0;
@@ -928,6 +927,7 @@ static VOID WriteDriverEntryStatus(PUNICODE_STRING RegistryPath, ULONG Stage, NT
     ZwClose(KeyHandle);
 }
 
+__declspec(dllexport)
 NTSTATUS DriverEntry(PDRIVER_OBJECT_X64 DriverObject, PUNICODE_STRING RegistryPath) {
     NTSTATUS Status;
     PDEVICE_OBJECT_X64 DeviceObject = 0;
