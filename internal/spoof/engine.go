@@ -527,6 +527,15 @@ func RegistryChanges(r *model.Report) []Change {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classNetGUID+`\`+idx+`\PermanentAddress`, "", strings.ReplaceAll(a.PermanentMAC, "-", ""))
 		}
 	}
+	// Bluetooth class: separate instance keys from the NDIS network class.
+	btIdx := 0
+	for _, a := range r.Network.Adapters {
+		if !strings.EqualFold(strings.TrimSpace(a.AdapterType), "Bluetooth") {
+			continue
+		}
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\DriverDesc`, "", a.Name)
+		btIdx++
+	}
 	// Display adapters
 	add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\DriverDesc`, "", r.GPU.Name)
 	// ProviderName / DriverVersion / DriverDate leak the real driver vendor
