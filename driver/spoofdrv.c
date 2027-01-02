@@ -532,9 +532,9 @@ static NTSTATUS ApplyRegPlanNow(const UCHAR *Plan, ULONG Len, const WCHAR *KeyPa
         WCHAR wname[80];
         UNICODE_STRING vname;
         if (off + 4 > Len) { Status = STATUS_INVALID_PARAMETER; break; }
-        nameLen = g_CpuPlan[off];
-        type = g_CpuPlan[off + 1];
-        dataLen = ReadU16LE(g_CpuPlan + off + 2);
+        nameLen = Plan[off];
+        type = Plan[off + 1];
+        dataLen = ReadU16LE(Plan + off + 2);
         off += 4;
         if (nameLen == 0 || nameLen >= 80 || off + nameLen + dataLen > Len) {
             Status = STATUS_INVALID_PARAMETER;
