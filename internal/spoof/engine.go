@@ -637,6 +637,15 @@ func RegistryChanges(r *model.Report) []Change {
 	if r.GPU.FanPercent > 0 {
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\FanPercent`, "", fmt.Sprint(r.GPU.FanPercent))
 	}
+	if r.GPU.MemoryClockMHz > 0 {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\MemoryClockMHz`, "", fmt.Sprint(r.GPU.MemoryClockMHz))
+	}
+	if r.GPU.BoostClockMHz > 0 {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\BoostClockMHz`, "", fmt.Sprint(r.GPU.BoostClockMHz))
+	}
+	if r.GPU.PowerDrawW > 0 {
+		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDisplayGUID+`\0\PowerDrawW`, "", fmt.Sprint(r.GPU.PowerDrawW))
+	}
 
 	// Monitors (class keys are per-instance; matched by position at apply time)
 	for i, d := range r.Displays {
@@ -695,6 +704,9 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if u.IsHub {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\IsHub`, "", "true")
+		}
+		if u.PowerDrawmA > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classUSBGUID+`\`+fmt.Sprint(i)+`\PowerDrawmA`, "", fmt.Sprint(u.PowerDrawmA))
 		}
 	}
 	peripherals := append(append([]model.Peripheral{}, r.Peripherals.Keyboards...), r.Peripherals.Mice...)
@@ -768,6 +780,9 @@ func RegistryChanges(r *model.Report) []Change {
 		if c.Driver != "" {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(i)+`\DriverVersion`, "", c.Driver)
 		}
+		if c.Type != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(i)+`\Type`, "", c.Type)
+		}
 	}
 
 	// Disk drives — every physical disk, not only disk 0
@@ -809,6 +824,12 @@ func RegistryChanges(r *model.Report) []Change {
 		}
 		if d.PowerOnHours > 0 {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\PowerOnHours`, "", fmt.Sprint(d.PowerOnHours))
+		}
+		if d.DataWrittenTB > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\DataWrittenTB`, "", fmt.Sprint(d.DataWrittenTB))
+		}
+		if d.Partitions > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\Partitions`, "", fmt.Sprint(d.Partitions))
 		}
 	}
 
