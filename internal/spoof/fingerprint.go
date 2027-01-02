@@ -121,6 +121,13 @@ func FingerprintRegistryChanges(r *model.Report) []Change {
 		add(regWinNTVersion+`\EditionID`, "SZ", "Professional")
 	}
 
+	// Winlogon DefaultDomainName leaks the real domain/workgroup.
+	if d := strings.TrimSpace(r.Identifiers.Domain); d != "" {
+		add(`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\DefaultDomainName`, "SZ", d)
+	} else if w := strings.TrimSpace(r.Identifiers.Workgroup); w != "" {
+		add(`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\DefaultDomainName`, "SZ", w)
+	}
+
 	// Per-adapter network identity keyed by the real interface GUID. These
 	// keys already exist on the machine, so the writes update values in place
 	// instead of creating orphan keys. Adapters without a usable GUID are
