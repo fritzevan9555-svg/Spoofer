@@ -886,6 +886,15 @@ func RegistryChanges(r *model.Report) []Change {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\BluetoothVersion`, "", a.BluetoothVersion)
 		}
 		add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\Name`, "", a.Name)
+		if a.MAC != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\MAC`, "", a.MAC)
+		}
+		if a.PermanentMAC != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\PermanentMAC`, "", a.PermanentMAC)
+		}
+		if a.GUID != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e6d1-e325-11ce-bfc1-08002be10318}\`+fmt.Sprint(btIdx)+`\InterfaceGUID`, "", a.GUID)
+		}
 		btIdx++
 	}
 	// Display adapters
