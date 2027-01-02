@@ -861,6 +861,12 @@ func RegistryChanges(r *model.Report) []Change {
 		if d.Partitions > 0 {
 			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\Partitions`, "", fmt.Sprint(d.Partitions))
 		}
+		if d.PowerDrawW > 0 {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\PowerDrawW`, "", fmt.Sprint(d.PowerDrawW))
+		}
+		if d.Name != "" {
+			add("registry", `HKLM\SYSTEM\CurrentControlSet\Control\Class\`+classDiskGUID+`\`+fmt.Sprint(i)+`\Name`, "", d.Name)
+		}
 	}
 
 	// Vanguard / kernel-anti-cheat fingerprint targets.
